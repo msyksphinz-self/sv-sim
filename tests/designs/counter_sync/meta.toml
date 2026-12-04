@@ -1,0 +1,4 @@
+# 見本 (M1-T9a)。キーの意味は crates/svsim-difftest/src/meta.rs の doc を参照。
+top = "top"
+description = "4-bit counter with synchronous reset and load (sample design of M1-T9a)"
+covers = ["counter-sync-reset", "counter-load", "task-display"]

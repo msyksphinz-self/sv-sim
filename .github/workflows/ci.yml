@@ -18,6 +18,18 @@ on:
     # proptest-long を毎日 (UTC 18:00 = JST 03:00) 実行する
     - cron: "0 18 * * *"
   workflow_dispatch:
+    # icarus-designs (M1-T9a) が使う。手順は scripts/difftest/README.md (gh api の REST で起動する)
+    inputs:
+      filter:
+        description: "icarus-designs: design names to run (comma/space separated substrings; empty = all)"
+        required: false
+        default: ""
+        type: string
+      icarus_only:
+        description: "Run only the Icarus jobs (icarus-designs, icarus-vcs-check); skip proptest-long and corpus-fetch"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -115,7 +127,7 @@ jobs:
       - run: cargo deny --locked check licenses bans sources
 
   proptest-long:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.icarus_only)
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -138,7 +150,7 @@ jobs:
   # sv-tests を固定コミットで取得し、ケースを列挙する。キャッシュのキーはマニフェストのハッシュ。
   # 手動起動 (workflow_dispatch) でも動かす (M0-T15、TC82 の確認用)。
   corpus-fetch:
-    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.icarus_only)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -163,3 +175,112 @@ jobs:
       # 厳格モード: 解析エラー・警告が 1 件でもあるか、件数が 1028 でなければ失敗 (M1 plan.md §8.6 K-1、M1-T21)
       - name: Discover sv-tests (strict, 1028 cases)
         run: cargo corpus discover sv-tests --strict --expect-count 1028
+
+  # 差分テストの期待出力 (docs/milestones/M1/plan.md §9.1, §9.4、タスク M1-T9a、TC40)。
+  # 設計集 (tests/designs) を Icarus で実行して期待出力を作り直し、コミット済みのものと一致するかを
+  # git diff で検査する。expected.icarus.txt の無い設計は「未作成」として成果物だけ作る (初回モード)。
+  # Icarus は CI だけで使う (U-2)。版は apt のもの (ログに iverilog -V と dpkg の版を出す)。
+  icarus-golden:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install --no-self-update
+          rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Icarus Verilog
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends iverilog
+          iverilog -V > "$RUNNER_TEMP/iverilog-version.txt" 2>&1 || true
+          head -n 3 "$RUNNER_TEMP/iverilog-version.txt"
+          dpkg-query -W iverilog
+      - run: cargo build -p svsim-difftest --locked
+      - name: Generate expected outputs (golden mode)
+        run: sh scripts/difftest/gen-icarus.sh --mode golden --out target/difftest/icarus
+      - name: Committed expected outputs are up to date
+        run: git diff --exit-code tests/designs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: icarus-golden
+          path: |
+            target/difftest/icarus
+            !target/difftest/icarus/*/work/sim.vvp
+          if-no-files-found: warn
+          retention-days: 14
+
+  # 設計集を作るための手動ジョブ (plan.md §9.1 A'、R-10、TC40)。入力 filter の設計だけを Icarus で
+  # 実行し、出力・ログ・コンパイルエラーを成果物 icarus-designs にする。設計集には書かず、落とさない。
+  # 起動と成果物の取得は scripts/difftest/README.md (gh api の REST)。
+  icarus-designs:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install --no-self-update
+          rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Icarus Verilog
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends iverilog
+          iverilog -V > "$RUNNER_TEMP/iverilog-version.txt" 2>&1 || true
+          head -n 3 "$RUNNER_TEMP/iverilog-version.txt"
+          dpkg-query -W iverilog
+      - name: Run the selected designs (designs mode)
+        continue-on-error: true
+        env:
+          # 入力はシェルに直接埋め込まず、環境変数で渡す
+          FILTER: ${{ inputs.filter }}
+        run: sh scripts/difftest/gen-icarus.sh --mode designs --filter "$FILTER" --out target/difftest/icarus
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: icarus-designs
+          path: |
+            target/difftest/icarus
+            !target/difftest/icarus/*/work/sim.vvp
+          if-no-files-found: warn
+          retention-days: 14
+
+  # VCS 確認用テスト集 (tests/vcs-check、M1-T8) を Icarus でコンパイル・実行し、VCSCHK の行を
+  # 成果物 icarus-vcs-check に残す (plan.md §9.4, §11、TC36-9, TC37、マネージャ決定「M1-T8 構文未確認」)。
+  # コンパイルエラーになること自体が確認内容の実行もあるので、ジョブは落とさない (差は記録だけ)。
+  icarus-vcs-check:
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Icarus Verilog
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends iverilog
+          iverilog -V > "$RUNNER_TEMP/iverilog-version.txt" 2>&1 || true
+          head -n 3 "$RUNNER_TEMP/iverilog-version.txt"
+          dpkg-query -W iverilog
+      - name: Compile and run tests/vcs-check with Icarus
+        continue-on-error: true
+        run: sh scripts/difftest/icarus-vcs-check.sh target/difftest/vcs-check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: icarus-vcs-check
+          path: |
+            target/difftest/vcs-check
+            !target/difftest/vcs-check/*.vvp
+          if-no-files-found: warn
+          retention-days: 14

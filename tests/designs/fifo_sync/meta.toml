@@ -1,0 +1,5 @@
+# 見本 (M1-T9a)。VCD を比べる設計の例 (vcd = 設計が $dumpfile で書くファイル)。
+top = "top"
+description = "synchronous FIFO (depth 4) with full/empty and a VCD dump (sample design of M1-T9a)"
+vcd = "dump.vcd"
+covers = ["fifo-sync", "memory-array", "parameter-override-named", "vcd"]

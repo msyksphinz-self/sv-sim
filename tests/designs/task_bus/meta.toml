@@ -1,0 +1,6 @@
+# 見本 (M1-T9a)。files で渡す順を決め、plusargs で実行時の引数を渡す例。
+top = "top"
+description = "testbench tasks driving a register file bus, named event, plusargs (sample design of M1-T9a)"
+files = ["regfile.v", "top.v"]
+plusargs = ["+verbose", "+base=40"]
+covers = ["task-bus-driver", "named-event", "plusargs", "multi-file"]
