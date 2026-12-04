@@ -52,7 +52,9 @@
 | M1-T3b | プリプロセッサの小修正 (pragma protect、SV_COV_*) | implementer | done |
 | M1-T9b | 差分テスト用の設計集 30 本以上 (別個体) | implementer | doing |
 | M1-T9c | CI の Icarus 出力をジョブログ経由で取り込む仕組み | implementer | done |
-| M1-T5 | 式・型・宣言・属性のパーサ (波4) | implementer | doing |
+| M1-T5 | 式・型・宣言・属性のパーサ (波4) | implementer | done |
+| M1-T6a | 文のパーサ (波5) | implementer | doing |
+| M1-T6b | モジュールのパーサ (波5) | implementer | doing |
 | M1-T13 | ランタイムの核 (波4) | implementer | doing |
 | M1-T6〜T20 | 波4〜12 (plan.md §13.2) | implementer | todo |
 | M1-TR | テスト実行 | test-runner | todo |
@@ -146,6 +148,7 @@
 | 2026-12-04 | M1-T3b | `pragma protect の encoding 単独は警告 (暗号化データを持たないため)。SV_COV_* は通常マクロと同じく `undef/`define/`undefineall で変更可。値と扱いは V-43 として VCS 確認リストに追加 (次回の VCS テスト集更新時) | マネージャ |
 | 2026-12-04 | VCS テスト集の Icarus 確認 (ログ経由で詳細取得) | コンパイル失敗はテスト集の誤りではない: kw_v (.v で logic/bit/int/string を識別子に使用) は Icarus 12 の -g2005 が SV キーワードを予約するための Icarus 側の差 (VCS の -sverilog なしの挙動を見るのが目的)、kw_v_sv / kw_sv / kw37_* は意図した失敗、fl_F は Icarus に -F が無い、fl_env1 は Icarus が $VAR (波かっこ無し) を展開しない。テスト集はこのまま VCS で実行してもらえる状態 | マネージャ |
 | 2026-12-04 | ログ経由の取り込み | 実際の CI ログで import-from-log.sh が動作 (vcs-check の summary、golden の 17 ファイル)。見本 3 本の expected.icarus.txt / VCD を取り込んでコミット | マネージャ |
+| 2026-12-04 | M1-T5 | `**` は Table 11-2 どおり左結合、単項は `**` より強い (sv-tests では決まらず)。V-44 (`**` の連鎖・`-a**b`) と V-45 (入れ子の複製 {2{3{a}}}) を VCS 確認に追加予定。UN もファイルごとのエラー上限に数える (SV ファイルは最初の UN で Unsupported と分かるので可)。syntax_kind.rs の doc の差分 (キーワード無しの ParamDecl、SV の [size]、DataType 内の Unsupported 等) は T6c で doc を更新 | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
