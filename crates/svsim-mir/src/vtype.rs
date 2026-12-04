@@ -77,9 +77,104 @@ impl VType {
     }
 }
 
+impl VType {
+    /// この型の値 1 個が占めるワード (`u64`) 数 (plan.md §5.3。M1-T14a で追加)。
+    ///
+    /// - 整数: M0 の配置の契約どおり、4 値は `2·nw`、2 値は `nw` (`nw = ceil(width / 64)`)。
+    /// - 実数: 1 ワード (`f64` のビット列)。
+    /// - イベント: 1 ワード (起動の世代カウンタ。plan.md §5.2 の名前付きイベント)。
+    /// - 値なし: 0。
+    pub const fn storage_words(self) -> u32 {
+        match self {
+            VType::Int {
+                width, four_state, ..
+            } => {
+                let nw = width.div_ceil(64);
+                if four_state { 2 * nw } else { nw }
+            }
+            VType::Real | VType::Event => 1,
+            VType::Void => 0,
+        }
+    }
+
+    /// 符号を無視して同じ形か (幅・2/4 値・実数/イベント/値なしの別が同じ)。
+    ///
+    /// ポートコラプスでは両側の符号が違ってよい (plan.md §5.6、R-22)。命令の符号は演算の側が持つので、
+    /// 検証器は型をこの関係で比べる。
+    pub const fn same_shape(self, other: VType) -> bool {
+        match (self, other) {
+            (
+                VType::Int {
+                    width: w1,
+                    four_state: f1,
+                    ..
+                },
+                VType::Int {
+                    width: w2,
+                    four_state: f2,
+                    ..
+                },
+            ) => w1 == w2 && f1 == f2,
+            (VType::Real, VType::Real)
+            | (VType::Event, VType::Event)
+            | (VType::Void, VType::Void) => true,
+            _ => false,
+        }
+    }
+}
+
+/// テキスト表示 (MIR の表示に使う。決定的)。`logic[8]`、`logic signed[32]`、`bit[1]`、`real`、`event`、`void`。
+impl std::fmt::Display for VType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            VType::Int {
+                width,
+                signed,
+                four_state,
+            } => {
+                let base = if four_state { "logic" } else { "bit" };
+                let s = if signed { " signed" } else { "" };
+                write!(f, "{base}{s}[{width}]")
+            }
+            VType::Real => f.write_str("real"),
+            VType::Event => f.write_str("event"),
+            VType::Void => f.write_str("void"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 配置の契約 (M0 plan §3.2) のワード数。
+    #[test]
+    fn storage_words_follow_layout_contract() {
+        assert_eq!(VType::int(1, false, true).storage_words(), 2);
+        assert_eq!(VType::int(64, false, true).storage_words(), 2);
+        assert_eq!(VType::int(65, false, true).storage_words(), 4);
+        assert_eq!(VType::int(65, false, false).storage_words(), 2);
+        assert_eq!(VType::int(0, false, false).storage_words(), 0);
+        assert_eq!(VType::Real.storage_words(), 1);
+        assert_eq!(VType::Event.storage_words(), 1);
+        assert_eq!(VType::Void.storage_words(), 0);
+    }
+
+    #[test]
+    fn same_shape_ignores_sign_only() {
+        assert!(VType::int(8, true, true).same_shape(VType::int(8, false, true)));
+        assert!(!VType::int(8, true, true).same_shape(VType::int(8, true, false)));
+        assert!(!VType::int(8, true, true).same_shape(VType::int(9, true, true)));
+        assert!(VType::Real.same_shape(VType::Real));
+        assert!(!VType::Real.same_shape(VType::INT));
+    }
+
+    #[test]
+    fn display_is_stable() {
+        assert_eq!(VType::int(8, false, true).to_string(), "logic[8]");
+        assert_eq!(VType::INT.to_string(), "bit signed[32]");
+        assert_eq!(VType::Real.to_string(), "real");
+    }
 
     /// §6.11 表 6-8 の整数型の幅・符号・2/4 値。
     #[test]

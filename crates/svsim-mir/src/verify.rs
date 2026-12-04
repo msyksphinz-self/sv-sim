@@ -1,1 +1,1786 @@
 //! MIR の検証器 (plan.md §5.7、M1-T14a)。
+//!
+//! mirgen が作ったすべての MIR に対してテストで走らせる (T14c)。検査項目:
+//! - 表の整合: インスタンスの信号表 (`inst_slots`/`inst_refs`) の長さと範囲、`SlotEntry.off` の写し、
+//!   特殊化・スコープ・プロセスの実体・静的な感度・ドライバ・初期化の参照の範囲 ([`VerifyErrorKind::Structure`]、
+//!   [`VerifyErrorKind::OutOfRange`])。
+//! - 本体の中の参照の範囲: ブロック、一時値、automatic 変数、スロット、感度リスト、関数、書式、定数、
+//!   `Body::args` の範囲 ([`VerifyErrorKind::OutOfRange`])。
+//! - 命令の型と幅の整合 ([`VerifyErrorKind::TypeMismatch`])。型は符号を無視して比べる ([`VType::same_shape`])。
+//! - 関数 (`FuncKind::Function`) と `SysArgs` の本体に中断点 (`Delay`/`WaitEvent`/`Fork`/タスクの `Call`) が無い
+//!   (§5.2。[`VerifyErrorKind::SuspendInFunction`])。
+//! - `SysArgs` の本体に `Store` (`SubrStatic` 以外の信号へ。`Place::Sig` への書き込みを含む)・`ScheduleNba`・
+//!   `Trigger`・`Strobe`・`Monitor` が無い (B-2。[`VerifyErrorKind::SysArgsSideEffect`])。
+//! - `AutoPlace.up` が env の段数を超えない ([`VerifyErrorKind::AutoUpTooDeep`])。
+//! - `Call` の引数の数と型が `Func.params` と合う ([`VerifyErrorKind::CallArity`]、[`VerifyErrorKind::CallArgType`])。
+//! - `WaitStatic` は `ContAssign`/`PortConn` の本体だけ、`Return` は `Func` の本体だけ、`Halt` は `Proc` の本体だけ、
+//!   `Fork.children` の各 `Proc` が `ForkChild` でその `parent` が自分 (N-13)。
+//! - システムタスク・関数の引数の数と書式、`Strobe`/`Monitor` の相手が合成関数であること。
+//!
+//! `sens` が空の `WaitEvent` (`wait (0)` 等) はエラーにしない (mirgen が警告を出す。N-2)。
+
+use std::fmt;
+
+use svsim_common::{Idx, IndexVec};
+
+use crate::ids::{BlockId, LocalSigId, MirSpecId, SensId, TempId};
+use crate::ir::{
+    AutoPlace, BitSel, Body, CallTarget, CodeRef, FuncKind, InitAction, Inst, Lifetime, MirDesign,
+    MirOp, Operand, ParamPlace, Place, ProcKind, Sel, SigPlace, SignalKind, Terminator,
+};
+use crate::layout::{ArrayLayout, FRAME_HEADER_WORDS};
+use crate::systask::TaskExec;
+use crate::vtype::VType;
+
+/// 検証の誤りの種類 (テストはこれで照合する)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum VerifyErrorKind {
+    /// 表の不整合。
+    Structure,
+    /// 参照が範囲外。
+    OutOfRange,
+    /// 型・幅の不一致。
+    TypeMismatch,
+    /// 関数・`SysArgs` の本体に中断点。
+    SuspendInFunction,
+    /// `SysArgs` の本体に禁止された副作用。
+    SysArgsSideEffect,
+    /// `AutoPlace.up` が env の段数を超える。
+    AutoUpTooDeep,
+    /// `Call` の引数の数が合わない (戻り値の有無を含む)。
+    CallArity,
+    /// `Call` の引数・戻り値・書き戻しの型が合わない、または書き戻しの番号が不正。
+    CallArgType,
+    /// `WaitStatic` が `ContAssign`/`PortConn` 以外の本体にある。
+    MisplacedWaitStatic,
+    /// `Return` が `Proc` の本体にある。
+    MisplacedReturn,
+    /// `Halt` が `Func` の本体にある。
+    MisplacedHalt,
+    /// `Fork.children` の子が `ForkChild` でない。
+    ForkChildNotChild,
+    /// `Fork.children` の子の `parent` が自分でない。
+    ForkChildWrongParent,
+    /// システムタスク・関数の引数の数・書式が表と合わない。
+    SysCallArgs,
+    /// `Strobe`/`Monitor` の相手が合成関数でない、または表示系のタスクの下ろし方が違う。
+    StrobeTarget,
+}
+
+/// 検証の誤り 1 件。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct VerifyError {
+    /// 本体 (表の誤りは `None`)。
+    pub code: Option<CodeRef>,
+    /// ブロック。
+    pub block: Option<BlockId>,
+    /// ブロックの中の命令の番号 (`insts.len()` は終端命令)。
+    pub index: Option<u32>,
+    /// 種類。
+    pub kind: VerifyErrorKind,
+    /// 説明。
+    pub detail: String,
+}
+
+impl fmt::Display for VerifyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.code {
+            Some(CodeRef::Proc(p)) => write!(f, "proc{}", p.as_u32())?,
+            Some(CodeRef::Func(x)) => write!(f, "func{}", x.as_u32())?,
+            None => write!(f, "design")?,
+        }
+        if let Some(b) = self.block {
+            write!(f, " bb{}", b.as_u32())?;
+        }
+        if let Some(i) = self.index {
+            write!(f, "[{i}]")?;
+        }
+        write!(f, ": {:?}: {}", self.kind, self.detail)
+    }
+}
+
+/// 設計全体を検証する。誤りがあれば全部 (見つけた順。決定的) を返す。
+pub fn verify(d: &MirDesign) -> Result<(), Vec<VerifyError>> {
+    let mut v = Verifier {
+        d,
+        errs: Vec::new(),
+        slot_views: IndexVec::new(),
+    };
+    v.check_tables();
+    for (p, _) in d.procs.iter_enumerated() {
+        v.check_code(CodeRef::Proc(p));
+    }
+    for (f, _) in d.funcs.iter_enumerated() {
+        v.check_code(CodeRef::Func(f));
+    }
+    if v.errs.is_empty() {
+        Ok(())
+    } else {
+        Err(v.errs)
+    }
+}
+
+/// 特殊化の中の局所番号から見た信号 (最初のインスタンスの実体から作る)。
+#[derive(Clone, Debug)]
+struct SlotView {
+    ty: VType,
+    kind: SignalKind,
+    array: Option<ArrayLayout>,
+}
+
+struct Verifier<'a> {
+    d: &'a MirDesign,
+    errs: Vec<VerifyError>,
+    /// 特殊化ごとの局所番号の見え方 (インスタンスが無い特殊化は `None`: 型の検査を省く)。
+    slot_views: IndexVec<MirSpecId, Option<Vec<SlotView>>>,
+}
+
+/// 本体の検査の文脈。
+#[derive(Clone, Copy)]
+enum BodyRole<'a> {
+    Proc(ProcKind),
+    Func(&'a FuncKind),
+}
+
+struct BodyCx<'a> {
+    code: CodeRef,
+    spec: MirSpecId,
+    role: BodyRole<'a>,
+    /// env の鎖: [0] は自分の本体、[1] は親 (fork の子の親) …。
+    chain: Vec<&'a Body>,
+    block: BlockId,
+    index: u32,
+}
+
+impl BodyCx<'_> {
+    fn body(&self) -> &Body {
+        self.chain[0]
+    }
+
+    /// 関数 (`Function`) か `SysArgs` の本体か (中断してはいけない)。
+    fn no_suspend(&self) -> bool {
+        matches!(
+            self.role,
+            BodyRole::Func(FuncKind::Function | FuncKind::SysArgs { .. })
+        )
+    }
+
+    fn is_sysargs(&self) -> bool {
+        matches!(self.role, BodyRole::Func(FuncKind::SysArgs { .. }))
+    }
+}
+
+fn int_parts(t: VType) -> Option<(u32, bool)> {
+    match t {
+        VType::Int {
+            width, four_state, ..
+        } => Some((width, four_state)),
+        _ => None,
+    }
+}
+
+/// 整数どうしで幅が同じで、4 値のオペランドを 2 値の結果に入れていない。
+fn compat(arg: VType, res: VType) -> bool {
+    match (int_parts(arg), int_parts(res)) {
+        (Some((wa, fa)), Some((wr, fr))) => wa == wr && (!fa || fr),
+        _ => false,
+    }
+}
+
+fn is_num(t: VType) -> bool {
+    matches!(t, VType::Int { .. } | VType::Real)
+}
+
+/// 1 ビットの結果で、4 値のオペランドがあれば 4 値。
+fn bool_result(args: &[VType], res: VType) -> Result<(), String> {
+    match int_parts(res) {
+        Some((1, four)) => {
+            if !four && args.iter().any(|a| a.is_four_state()) {
+                Err(format!("2-state 1-bit result {res} with 4-state operand"))
+            } else {
+                Ok(())
+            }
+        }
+        _ => Err(format!("result must be 1-bit integer, got {res}")),
+    }
+}
+
+/// 演算の型の規則 (ir.rs の [`MirOp`] の doc)。
+fn check_op(op: MirOp, a: &[VType], res: VType) -> Result<(), String> {
+    let arity = |n: usize| -> Result<(), String> {
+        if a.len() == n {
+            Ok(())
+        } else {
+            Err(format!("{op:?} takes {n} operand(s), got {}", a.len()))
+        }
+    };
+    let all_compat = || -> Result<(), String> {
+        if a.iter().all(|&t| compat(t, res)) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{op:?}: operands {a:?} incompatible with result {res}"
+            ))
+        }
+    };
+    let arith = || -> Result<(), String> {
+        if res == VType::Real && a.iter().all(|&t| t == VType::Real) {
+            Ok(())
+        } else {
+            all_compat()
+        }
+    };
+    match op {
+        MirOp::Copy => {
+            arity(1)?;
+            if a[0].same_shape(res) {
+                Ok(())
+            } else {
+                Err(format!("Copy {} -> {res}", a[0]))
+            }
+        }
+        MirOp::Not => {
+            arity(1)?;
+            all_compat()
+        }
+        MirOp::Neg => {
+            arity(1)?;
+            arith()
+        }
+        MirOp::Add | MirOp::Sub | MirOp::Mul | MirOp::Div { .. } => {
+            arity(2)?;
+            arith()
+        }
+        MirOp::Rem { .. } | MirOp::And | MirOp::Or | MirOp::Xor | MirOp::Xnor => {
+            arity(2)?;
+            all_compat()
+        }
+        MirOp::Pow { .. } => {
+            arity(2)?;
+            if res == VType::Real {
+                return if a[0] == VType::Real && a[1] == VType::Real {
+                    Ok(())
+                } else {
+                    Err("real ** needs real operands".into())
+                };
+            }
+            if !compat(a[0], res)
+                || !a[1].is_int()
+                || (a[1].is_four_state() && !res.is_four_state())
+            {
+                return Err(format!("Pow: {a:?} -> {res}"));
+            }
+            Ok(())
+        }
+        MirOp::Shl | MirOp::Shr | MirOp::Ashr { .. } => {
+            arity(2)?;
+            if !compat(a[0], res)
+                || !a[1].is_int()
+                || (a[1].is_four_state() && !res.is_four_state())
+            {
+                return Err(format!("shift: {a:?} -> {res}"));
+            }
+            Ok(())
+        }
+        MirOp::Eq
+        | MirOp::Ne
+        | MirOp::Lt { .. }
+        | MirOp::Le { .. }
+        | MirOp::Gt { .. }
+        | MirOp::Ge { .. } => {
+            arity(2)?;
+            let ok = (a[0] == VType::Real && a[1] == VType::Real)
+                || matches!((a[0].width(), a[1].width()), (Some(x), Some(y)) if x == y);
+            if !ok {
+                return Err(format!("compare operands differ: {} vs {}", a[0], a[1]));
+            }
+            bool_result(a, res)
+        }
+        MirOp::CaseEq | MirOp::CaseNe => {
+            arity(2)?;
+            if !matches!((a[0].width(), a[1].width()), (Some(x), Some(y)) if x == y) {
+                return Err(format!(
+                    "case equality operands differ: {} vs {}",
+                    a[0], a[1]
+                ));
+            }
+            match res.width() {
+                Some(1) => Ok(()),
+                _ => Err(format!("case equality result must be 1-bit, got {res}")),
+            }
+        }
+        MirOp::LogNot | MirOp::Truth => {
+            arity(1)?;
+            if !is_num(a[0]) {
+                return Err(format!("{op:?} operand {}", a[0]));
+            }
+            bool_result(a, res)
+        }
+        MirOp::LogAnd | MirOp::LogOr => {
+            arity(2)?;
+            if !a.iter().all(|&t| is_num(t)) {
+                return Err(format!("{op:?} operands {a:?}"));
+            }
+            bool_result(a, res)
+        }
+        MirOp::Reduce(_) => {
+            arity(1)?;
+            if !a[0].is_int() {
+                return Err(format!("reduction operand {}", a[0]));
+            }
+            bool_result(a, res)
+        }
+        MirOp::Cond => {
+            arity(3)?;
+            if !is_num(a[0]) {
+                return Err(format!("condition {}", a[0]));
+            }
+            if a[0].is_four_state() && res.is_int() && !res.is_four_state() {
+                return Err("4-state condition with 2-state result".into());
+            }
+            if res == VType::Real && a[1] == VType::Real && a[2] == VType::Real {
+                return Ok(());
+            }
+            if compat(a[1], res) && compat(a[2], res) {
+                Ok(())
+            } else {
+                Err(format!("?: arms {} / {} -> {res}", a[1], a[2]))
+            }
+        }
+        MirOp::Concat => {
+            if a.is_empty() {
+                return Err("empty concatenation".into());
+            }
+            let mut sum: u64 = 0;
+            for &t in a {
+                let Some((w, f)) = int_parts(t) else {
+                    return Err(format!("concat operand {t}"));
+                };
+                if f && !res.is_four_state() {
+                    return Err("4-state concat operand with 2-state result".into());
+                }
+                sum += u64::from(w);
+            }
+            if res.width().map(u64::from) == Some(sum) {
+                Ok(())
+            } else {
+                Err(format!("concat width {sum} vs result {res}"))
+            }
+        }
+        MirOp::Repl { count } => {
+            arity(1)?;
+            let Some((w, f)) = int_parts(a[0]) else {
+                return Err(format!("replication operand {}", a[0]));
+            };
+            if count == 0 || (f && !res.is_four_state()) {
+                return Err(format!("replication count {count} / {} -> {res}", a[0]));
+            }
+            if res.width().map(u64::from) == Some(u64::from(w) * u64::from(count)) {
+                Ok(())
+            } else {
+                Err(format!("replication width {w}x{count} vs {res}"))
+            }
+        }
+        MirOp::Extend { .. } | MirOp::Truncate => {
+            arity(1)?;
+            match (int_parts(a[0]), int_parts(res)) {
+                (Some((wa, fa)), Some((wr, fr))) if !fa || fr => {
+                    let ok = if matches!(op, MirOp::Truncate) {
+                        wr <= wa
+                    } else {
+                        wr >= wa
+                    };
+                    if ok {
+                        Ok(())
+                    } else {
+                        Err(format!("{op:?} {} -> {res}", a[0]))
+                    }
+                }
+                _ => Err(format!("{op:?} {} -> {res}", a[0])),
+            }
+        }
+        MirOp::ToReal { .. } => {
+            arity(1)?;
+            if a[0].is_int() && res == VType::Real {
+                Ok(())
+            } else {
+                Err(format!("ToReal {} -> {res}", a[0]))
+            }
+        }
+        MirOp::RealToInt => {
+            arity(1)?;
+            if a[0] == VType::Real && res.is_int() {
+                Ok(())
+            } else {
+                Err(format!("RealToInt {} -> {res}", a[0]))
+            }
+        }
+        MirOp::ToFourState | MirOp::ToTwoState => {
+            arity(1)?;
+            let want4 = matches!(op, MirOp::ToFourState);
+            match (int_parts(a[0]), int_parts(res)) {
+                (Some((wa, _)), Some((wr, fr))) if wa == wr && fr == want4 => Ok(()),
+                _ => Err(format!("{op:?} {} -> {res}", a[0])),
+            }
+        }
+        MirOp::EdgeMatch(_) => {
+            arity(2)?;
+            if a[0].is_int() && a[0].same_shape(a[1]) && res.width() == Some(1) {
+                Ok(())
+            } else {
+                Err(format!("EdgeMatch {a:?} -> {res}"))
+            }
+        }
+    }
+}
+
+impl<'a> Verifier<'a> {
+    fn err_at(
+        &mut self,
+        cx: Option<&BodyCx<'_>>,
+        kind: VerifyErrorKind,
+        detail: impl Into<String>,
+    ) {
+        let (code, block, index) = match cx {
+            Some(c) => (Some(c.code), Some(c.block), Some(c.index)),
+            None => (None, None, None),
+        };
+        self.errs.push(VerifyError {
+            code,
+            block,
+            index,
+            kind,
+            detail: detail.into(),
+        });
+    }
+
+    fn derr(&mut self, kind: VerifyErrorKind, detail: impl Into<String>) {
+        self.err_at(None, kind, detail);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // 表
+    // -----------------------------------------------------------------------------------------
+
+    fn check_tables(&mut self) {
+        use VerifyErrorKind::{OutOfRange as R, Structure as S};
+        let d = self.d;
+        let n_sig = d.signals.len();
+
+        for (sid, s) in d.specs.iter_enumerated() {
+            for &p in &s.procs {
+                match d.procs.get(p) {
+                    None => self.derr(
+                        R,
+                        format!("spec{} lists missing proc{}", sid.as_u32(), p.as_u32()),
+                    ),
+                    Some(pp) if pp.spec != sid => self.derr(
+                        S,
+                        format!(
+                            "proc{} listed in spec{} belongs to another spec",
+                            p.as_u32(),
+                            sid.as_u32()
+                        ),
+                    ),
+                    _ => {}
+                }
+            }
+            for &f in &s.funcs {
+                match d.funcs.get(f) {
+                    None => self.derr(
+                        R,
+                        format!("spec{} lists missing func{}", sid.as_u32(), f.as_u32()),
+                    ),
+                    Some(ff) if ff.spec != sid => self.derr(
+                        S,
+                        format!(
+                            "func{} listed in spec{} belongs to another spec",
+                            f.as_u32(),
+                            sid.as_u32()
+                        ),
+                    ),
+                    _ => {}
+                }
+            }
+            match d.scopes.get(s.root_scope) {
+                None => self.derr(R, format!("spec{} root scope out of range", sid.as_u32())),
+                Some(sc) if sc.spec != sid || sc.parent.is_some() => self.derr(
+                    S,
+                    format!(
+                        "spec{} root scope is not a top scope of the spec",
+                        sid.as_u32()
+                    ),
+                ),
+                _ => {}
+            }
+        }
+        for (i, sc) in d.scopes.iter_enumerated() {
+            if sc.spec.index() >= d.specs.len() {
+                self.derr(R, format!("scope{} spec out of range", i.as_u32()));
+            }
+            if let Some(p) = sc.parent
+                && p.index() >= d.scopes.len()
+            {
+                self.derr(R, format!("scope{} parent out of range", i.as_u32()));
+            }
+        }
+        for (i, s) in d.signals.iter_enumerated() {
+            if s.inst.index() >= d.insts.len() || s.scope.index() >= d.scopes.len() {
+                self.derr(R, format!("signal{} inst/scope out of range", i.as_u32()));
+            }
+            if s.drivers.iter().any(|x| x.index() >= d.drivers.len()) {
+                self.derr(R, format!("signal{} driver out of range", i.as_u32()));
+            }
+            if let Some(a) = &s.storage.array
+                && let Err(e) = a.total_words()
+            {
+                self.derr(S, format!("signal{} array layout: {e}", i.as_u32()));
+            }
+            if matches!(s.kind, SignalKind::Event) != matches!(s.ty, VType::Event) {
+                self.derr(
+                    S,
+                    format!("signal{} kind {:?} with type {}", i.as_u32(), s.kind, s.ty),
+                );
+            }
+        }
+        for (i, s) in d.inst_slots.iter().enumerate() {
+            match d.signals.get(s.sig) {
+                None => self.derr(R, format!("inst_slots[{i}] signal out of range")),
+                Some(sig) if sig.storage.off != s.off => self.derr(
+                    S,
+                    format!(
+                        "inst_slots[{i}].off differs from signal{}.storage.off",
+                        s.sig.as_u32()
+                    ),
+                ),
+                _ => {}
+            }
+        }
+        for (i, r) in d.inst_refs.iter().enumerate() {
+            if r.index() >= d.insts.len() {
+                self.derr(R, format!("inst_refs[{i}] out of range"));
+            }
+        }
+        for (iid, inst) in d.insts.iter_enumerated() {
+            let Some(spec) = d.specs.get(inst.spec) else {
+                self.derr(R, format!("inst{} spec out of range", iid.as_u32()));
+                continue;
+            };
+            if let Some(p) = inst.parent
+                && p >= iid
+            {
+                self.derr(
+                    S,
+                    format!("inst{} parent is not before it (pre-order)", iid.as_u32()),
+                );
+            }
+            let sl = &inst.slots;
+            if sl.end < sl.start
+                || sl.end - sl.start != spec.n_slots
+                || sl.end as usize > d.inst_slots.len()
+            {
+                self.derr(
+                    S,
+                    format!(
+                        "inst{} slot range {:?} does not match n_slots {}",
+                        iid.as_u32(),
+                        sl,
+                        spec.n_slots
+                    ),
+                );
+            }
+            let rr = &inst.refs;
+            if rr.end < rr.start
+                || rr.end - rr.start != spec.n_refs
+                || rr.end as usize > d.inst_refs.len()
+            {
+                self.derr(
+                    S,
+                    format!(
+                        "inst{} ref range {:?} does not match n_refs {}",
+                        iid.as_u32(),
+                        rr,
+                        spec.n_refs
+                    ),
+                );
+            }
+        }
+        // 局所番号の見え方 (特殊化ごと)。
+        self.slot_views = d.specs.iter().map(|_| None).collect();
+        for (iid, inst) in d.insts.iter_enumerated() {
+            let Some(spec) = d.specs.get(inst.spec) else {
+                continue;
+            };
+            let sl = &inst.slots;
+            if sl.end < sl.start
+                || sl.end - sl.start != spec.n_slots
+                || sl.end as usize > d.inst_slots.len()
+            {
+                continue;
+            }
+            let view: Option<Vec<SlotView>> = d.inst_slots[sl.start as usize..sl.end as usize]
+                .iter()
+                .map(|e| {
+                    d.signals.get(e.sig).map(|s| SlotView {
+                        ty: s.ty,
+                        kind: s.kind,
+                        array: s.storage.array.clone(),
+                    })
+                })
+                .collect();
+            let Some(view) = view else { continue };
+            let mut mismatch = Vec::new();
+            match &self.slot_views[inst.spec] {
+                None => self.slot_views[inst.spec] = Some(view),
+                Some(prev) => {
+                    for (k, (a, b)) in prev.iter().zip(view.iter()).enumerate() {
+                        let same_arr = match (&a.array, &b.array) {
+                            (None, None) => true,
+                            (Some(x), Some(y)) => x.dims == y.dims && x.elem_words == y.elem_words,
+                            _ => false,
+                        };
+                        if !a.ty.same_shape(b.ty) || !same_arr {
+                            mismatch.push(k);
+                        }
+                    }
+                }
+            }
+            for k in mismatch {
+                self.derr(
+                    S,
+                    format!(
+                        "inst{} slot {k}: shape differs from other instances of the same spec",
+                        iid.as_u32()
+                    ),
+                );
+            }
+        }
+        for (i, pi) in d.proc_insts.iter_enumerated() {
+            match (d.procs.get(pi.proc), d.insts.get(pi.inst)) {
+                (Some(p), Some(inst)) => {
+                    if p.spec != inst.spec {
+                        self.derr(
+                            S,
+                            format!(
+                                "proc_insts[{}]: proc spec differs from inst spec",
+                                i.as_u32()
+                            ),
+                        );
+                    }
+                    if matches!(p.kind, ProcKind::ForkChild { .. }) {
+                        self.derr(
+                            S,
+                            format!(
+                                "proc_insts[{}]: fork child must not be started at time 0",
+                                i.as_u32()
+                            ),
+                        );
+                    }
+                }
+                _ => self.derr(R, format!("proc_insts[{}] out of range", i.as_u32())),
+            }
+        }
+        let ss = &d.static_sens;
+        if !ss.starts.is_empty() {
+            if ss.starts.len() != n_sig + 1
+                || ss.starts.last().copied() != Some(ss.procs.len() as u32)
+            {
+                self.derr(S, "static_sens.starts has wrong length");
+            } else {
+                for w in 0..n_sig {
+                    let (a, b) = (ss.starts[w] as usize, ss.starts[w + 1] as usize);
+                    if a > b {
+                        self.derr(S, "static_sens.starts not monotone");
+                        break;
+                    }
+                    let l = &ss.procs[a..b];
+                    if l.windows(2).any(|x| x[0] >= x[1]) {
+                        self.derr(
+                            S,
+                            format!("static_sens of signal{w} not sorted by ProcInstId"),
+                        );
+                    }
+                }
+            }
+        } else if !ss.procs.is_empty() {
+            self.derr(S, "static_sens.procs without starts");
+        }
+        if ss.procs.iter().any(|p| p.index() >= d.proc_insts.len()) {
+            self.derr(R, "static_sens proc out of range");
+        }
+        for (i, dr) in d.drivers.iter_enumerated() {
+            if dr.target.index() >= n_sig
+                || dr.proc.is_some_and(|p| p.index() >= d.proc_insts.len())
+            {
+                self.derr(R, format!("driver{} out of range", i.as_u32()));
+            }
+        }
+        for (i, a) in d.init.iter().enumerate() {
+            match a {
+                InitAction::Fill { sig, .. } => {
+                    if sig.index() >= n_sig {
+                        self.derr(R, format!("init[{i}] signal out of range"));
+                    }
+                }
+                InitAction::Const { sig, elem, value } => {
+                    let (Some(s), true) = (d.signals.get(*sig), d.consts.contains(*value)) else {
+                        self.derr(R, format!("init[{i}] signal/const out of range"));
+                        continue;
+                    };
+                    if !d.consts.ty(*value).same_shape(s.ty) {
+                        self.derr(
+                            VerifyErrorKind::TypeMismatch,
+                            format!("init[{i}] constant type differs from signal"),
+                        );
+                    }
+                    match (elem, &s.storage.array) {
+                        (None, None) => {}
+                        (Some(e), Some(arr)) if arr.elem_count().is_some_and(|n| *e < n) => {}
+                        _ => self.derr(S, format!("init[{i}] element does not match array shape")),
+                    }
+                }
+                InitAction::Run { func, inst } => {
+                    match (d.funcs.get(*func), d.insts.get(*inst)) {
+                        (Some(f), Some(n)) => {
+                            if f.kind != FuncKind::Function
+                                || !f.params.is_empty()
+                                || f.spec != n.spec
+                            {
+                                self.derr(S, format!("init[{i}] must run a parameterless function of the inst's spec"));
+                            }
+                        }
+                        _ => self.derr(R, format!("init[{i}] func/inst out of range")),
+                    }
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // 本体
+    // -----------------------------------------------------------------------------------------
+
+    fn check_code(&mut self, code: CodeRef) {
+        let d = self.d;
+        let (spec, role, body) = match code {
+            CodeRef::Proc(p) => (
+                d.procs[p].spec,
+                BodyRole::Proc(d.procs[p].kind),
+                &d.procs[p].body,
+            ),
+            CodeRef::Func(f) => (
+                d.funcs[f].spec,
+                BodyRole::Func(&d.funcs[f].kind),
+                &d.funcs[f].body,
+            ),
+        };
+        if spec.index() >= d.specs.len() {
+            self.derr(
+                VerifyErrorKind::OutOfRange,
+                format!("{code:?} spec out of range"),
+            );
+            return;
+        }
+        let scope = match code {
+            CodeRef::Proc(p) => d.procs[p].scope,
+            CodeRef::Func(f) => d.funcs[f].scope,
+        };
+        if scope.index() >= d.scopes.len() {
+            self.derr(
+                VerifyErrorKind::OutOfRange,
+                format!("{code:?} scope out of range"),
+            );
+        }
+        // env の鎖 (fork の子 → 親 → …)。
+        let mut chain = vec![body];
+        let mut cur = role;
+        let mut guard = 0usize;
+        while let BodyRole::Proc(ProcKind::ForkChild { parent }) = cur {
+            guard += 1;
+            if guard > d.procs.len() + 1 || chain.len() > usize::from(u8::MAX) {
+                self.derr(
+                    VerifyErrorKind::Structure,
+                    format!("{code:?}: fork parent chain has a cycle"),
+                );
+                break;
+            }
+            match parent {
+                CodeRef::Proc(p) if p.index() < d.procs.len() => {
+                    chain.push(&d.procs[p].body);
+                    cur = BodyRole::Proc(d.procs[p].kind);
+                }
+                CodeRef::Func(f) if f.index() < d.funcs.len() => {
+                    chain.push(&d.funcs[f].body);
+                    cur = BodyRole::Func(&d.funcs[f].kind);
+                }
+                _ => {
+                    self.derr(
+                        VerifyErrorKind::OutOfRange,
+                        format!("{code:?}: fork parent out of range"),
+                    );
+                    break;
+                }
+            }
+        }
+        let mut cx = BodyCx {
+            code,
+            spec,
+            role,
+            chain,
+            block: BlockId::new(0),
+            index: 0,
+        };
+        self.check_body_frame(&cx);
+        match role {
+            BodyRole::Proc(ProcKind::ContAssign { sens } | ProcKind::PortConn { sens }) => {
+                self.check_sens(&cx, sens);
+            }
+            BodyRole::Func(k) => self.check_func_header(&cx, code, k),
+            _ => {}
+        }
+        for (b, blk) in body.blocks.iter_enumerated() {
+            cx.block = b;
+            for (i, inst) in blk.insts.iter().enumerate() {
+                cx.index = i as u32;
+                self.check_inst(&cx, inst);
+            }
+            cx.index = blk.insts.len() as u32;
+            self.check_term(&cx, &blk.term);
+        }
+    }
+
+    fn check_body_frame(&mut self, cx: &BodyCx<'_>) {
+        let body = cx.body();
+        if body.blocks.is_empty() || body.entry.index() >= body.blocks.len() {
+            self.err_at(
+                None,
+                VerifyErrorKind::OutOfRange,
+                format!("{:?}: entry block out of range", cx.code),
+            );
+        }
+        let fw = body.frame.words;
+        if fw < FRAME_HEADER_WORDS {
+            self.err_at(
+                None,
+                VerifyErrorKind::Structure,
+                format!("{:?}: frame smaller than header", cx.code),
+            );
+        }
+        let fits = |off: u32, words: u32| {
+            off >= FRAME_HEADER_WORDS && u64::from(off) + u64::from(words) <= u64::from(fw)
+        };
+        for (t, ti) in body.temps.iter_enumerated() {
+            if !fits(ti.off, ti.ty.storage_words()) {
+                self.err_at(
+                    None,
+                    VerifyErrorKind::Structure,
+                    format!("{:?}: temp t{} outside frame", cx.code, t.as_u32()),
+                );
+            }
+        }
+        for (a, ai) in body.autos.iter_enumerated() {
+            let words = match &ai.array {
+                Some(arr) => arr.total_words().unwrap_or(u32::MAX),
+                None => ai.ty.storage_words(),
+            };
+            if !fits(ai.off, words) {
+                self.err_at(
+                    None,
+                    VerifyErrorKind::Structure,
+                    format!("{:?}: auto a{} outside frame", cx.code, a.as_u32()),
+                );
+            }
+        }
+    }
+
+    fn check_func_header(&mut self, cx: &BodyCx<'_>, code: CodeRef, kind: &FuncKind) {
+        let CodeRef::Func(fid) = code else { return };
+        let f = &self.d.funcs[fid];
+        let mut places: Vec<(VType, ParamPlace)> =
+            f.params.iter().map(|p| (p.ty, p.place)).collect();
+        places.extend(f.ret);
+        for (ty, place) in places {
+            let pty = match place {
+                ParamPlace::Static(s) => {
+                    if f.lifetime != Lifetime::Static {
+                        self.err_at(
+                            None,
+                            VerifyErrorKind::Structure,
+                            format!("func{}: static place in automatic function", fid.as_u32()),
+                        );
+                    }
+                    self.slot_ty(cx, s)
+                }
+                ParamPlace::Auto(a) => {
+                    if f.lifetime != Lifetime::Automatic {
+                        self.err_at(
+                            None,
+                            VerifyErrorKind::Structure,
+                            format!("func{}: auto place in static function", fid.as_u32()),
+                        );
+                    }
+                    match f.body.autos.get(a) {
+                        Some(ai) => Some(ai.ty),
+                        None => {
+                            self.err_at(
+                                None,
+                                VerifyErrorKind::OutOfRange,
+                                format!(
+                                    "func{}: param auto a{} out of range",
+                                    fid.as_u32(),
+                                    a.as_u32()
+                                ),
+                            );
+                            None
+                        }
+                    }
+                }
+            };
+            if let Some(pty) = pty
+                && !pty.same_shape(ty)
+            {
+                self.err_at(
+                    None,
+                    VerifyErrorKind::TypeMismatch,
+                    format!("func{}: param type {ty} vs place {pty}", fid.as_u32()),
+                );
+            }
+        }
+        if let FuncKind::SysArgs { sys, fmt, args } = kind {
+            if matches!(sys.info().exec, TaskExec::Immediate) {
+                self.err_at(
+                    None,
+                    VerifyErrorKind::StrobeTarget,
+                    format!(
+                        "func{}: SysArgs for non-strobe/monitor task {}",
+                        fid.as_u32(),
+                        sys.name()
+                    ),
+                );
+            }
+            if let Some(fm) = fmt {
+                match self.d.formats.get(*fm) {
+                    None => self.err_at(
+                        None,
+                        VerifyErrorKind::OutOfRange,
+                        format!("func{}: format out of range", fid.as_u32()),
+                    ),
+                    Some(spec) if spec.n_args as usize != args.len() => self.err_at(
+                        None,
+                        VerifyErrorKind::SysCallArgs,
+                        format!(
+                            "func{}: format expects {} args, SysArgs has {}",
+                            fid.as_u32(),
+                            spec.n_args,
+                            args.len()
+                        ),
+                    ),
+                    _ => {}
+                }
+            }
+            for a in args {
+                match f.body.temps.get(a.temp) {
+                    None => self.err_at(
+                        None,
+                        VerifyErrorKind::OutOfRange,
+                        format!("func{}: SysArgs temp out of range", fid.as_u32()),
+                    ),
+                    Some(t) if !t.ty.same_shape(a.ty) => self.err_at(
+                        None,
+                        VerifyErrorKind::TypeMismatch,
+                        format!("func{}: SysArgs slot type", fid.as_u32()),
+                    ),
+                    _ => {}
+                }
+            }
+            if !f.params.is_empty() || f.ret.is_some() {
+                self.err_at(
+                    None,
+                    VerifyErrorKind::Structure,
+                    format!("func{}: SysArgs must not have params", fid.as_u32()),
+                );
+            }
+        }
+    }
+
+    fn check_sens(&mut self, cx: &BodyCx<'_>, sens: SensId) {
+        let Some(list) = self.d.sens.get(sens) else {
+            self.err_at(
+                Some(cx),
+                VerifyErrorKind::OutOfRange,
+                format!("sens{} out of range", sens.as_u32()),
+            );
+            return;
+        };
+        let n = self.d.specs[cx.spec].n_slots;
+        for it in &list.items {
+            if it.slot.as_u32() >= n {
+                self.err_at(
+                    Some(cx),
+                    VerifyErrorKind::OutOfRange,
+                    format!(
+                        "sens{}: slot s{} out of range",
+                        sens.as_u32(),
+                        it.slot.as_u32()
+                    ),
+                );
+            }
+        }
+    }
+
+    // ---- 型の取得 ----
+
+    fn view(&self, spec: MirSpecId, s: LocalSigId) -> Option<&SlotView> {
+        self.slot_views.get(spec)?.as_ref()?.get(s.index())
+    }
+
+    /// スロットの (要素の) 型。範囲外は誤りを記録して `None`。
+    fn slot_ty(&mut self, cx: &BodyCx<'_>, s: LocalSigId) -> Option<VType> {
+        if s.as_u32() >= self.d.specs[cx.spec].n_slots {
+            self.err_at(
+                Some(cx),
+                VerifyErrorKind::OutOfRange,
+                format!("slot s{} out of range", s.as_u32()),
+            );
+            return None;
+        }
+        self.view(cx.spec, s).map(|v| v.ty)
+    }
+
+    fn temp_ty(&mut self, cx: &BodyCx<'_>, t: TempId) -> Option<VType> {
+        match cx.body().temps.get(t) {
+            Some(ti) => Some(ti.ty),
+            None => {
+                self.err_at(
+                    Some(cx),
+                    VerifyErrorKind::OutOfRange,
+                    format!("temp t{} out of range", t.as_u32()),
+                );
+                None
+            }
+        }
+    }
+
+    /// 選択を適用した型。`base` は要素の型、`array` は配列の配置。
+    fn sel_ty(
+        &mut self,
+        cx: &BodyCx<'_>,
+        base: Option<VType>,
+        array: Option<Option<&ArrayLayout>>,
+        sel: &Sel,
+        allow_array: bool,
+    ) -> Option<VType> {
+        let mut ty = base;
+        if let Some(r) = sel.elem {
+            match r.get(&cx.body().args) {
+                None => {
+                    self.err_at(
+                        Some(cx),
+                        VerifyErrorKind::OutOfRange,
+                        "element index range out of Body::args",
+                    );
+                    ty = None;
+                }
+                Some(idx) => {
+                    for op in idx {
+                        let t = match op {
+                            Operand::Const(c) => {
+                                if self.d.consts.contains(*c) {
+                                    Some(self.d.consts.ty(*c))
+                                } else {
+                                    self.err_at(
+                                        Some(cx),
+                                        VerifyErrorKind::OutOfRange,
+                                        "const out of range",
+                                    );
+                                    None
+                                }
+                            }
+                            Operand::Temp(t) => self.temp_ty(cx, *t),
+                            _ => {
+                                self.err_at(
+                                    Some(cx),
+                                    VerifyErrorKind::TypeMismatch,
+                                    "element index must be a const or temp",
+                                );
+                                None
+                            }
+                        };
+                        if let Some(t) = t
+                            && !t.is_int()
+                        {
+                            self.err_at(
+                                Some(cx),
+                                VerifyErrorKind::TypeMismatch,
+                                format!("element index type {t}"),
+                            );
+                        }
+                    }
+                    match array {
+                        Some(None) => {
+                            self.err_at(
+                                Some(cx),
+                                VerifyErrorKind::TypeMismatch,
+                                "element select on a non-array",
+                            );
+                            ty = None;
+                        }
+                        Some(Some(arr)) if arr.dims.len() != idx.len() => {
+                            self.err_at(
+                                Some(cx),
+                                VerifyErrorKind::TypeMismatch,
+                                format!("{} indices for {}-dim array", idx.len(), arr.dims.len()),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        } else if let Some(Some(_)) = array {
+            if !allow_array {
+                self.err_at(
+                    Some(cx),
+                    VerifyErrorKind::TypeMismatch,
+                    "whole unpacked array used as a value",
+                );
+            }
+            return None;
+        }
+        match sel.bits {
+            BitSel::All => ty,
+            BitSel::Const { width, .. } | BitSel::Dyn { width, .. } => {
+                if let BitSel::Dyn { lo, .. } = sel.bits
+                    && let Some(t) = self.temp_ty(cx, lo)
+                    && !t.is_int()
+                {
+                    self.err_at(
+                        Some(cx),
+                        VerifyErrorKind::TypeMismatch,
+                        format!("bit select index type {t}"),
+                    );
+                }
+                if width == 0 {
+                    self.err_at(
+                        Some(cx),
+                        VerifyErrorKind::TypeMismatch,
+                        "zero-width bit select",
+                    );
+                }
+                match ty {
+                    Some(VType::Int { four_state, .. }) => {
+                        Some(VType::int(width, false, four_state))
+                    }
+                    Some(t) => {
+                        self.err_at(
+                            Some(cx),
+                            VerifyErrorKind::TypeMismatch,
+                            format!("bit select of {t}"),
+                        );
+                        None
+                    }
+                    None => None,
+                }
+            }
+        }
+    }
+
+    fn sig_ty(&mut self, cx: &BodyCx<'_>, p: &SigPlace, allow_array: bool) -> Option<VType> {
+        if p.slot.as_u32() >= self.d.specs[cx.spec].n_slots {
+            self.err_at(
+                Some(cx),
+                VerifyErrorKind::OutOfRange,
+                format!("slot s{} out of range", p.slot.as_u32()),
+            );
+            return None;
+        }
+        let v = self.view(cx.spec, p.slot).cloned();
+        match v {
+            Some(v) => self.sel_ty(cx, Some(v.ty), Some(v.array.as_ref()), &p.sel, allow_array),
+            None => self.sel_ty(cx, None, None, &p.sel, allow_array),
+        }
+    }
+
+    fn auto_ty(&mut self, cx: &BodyCx<'_>, p: &AutoPlace, allow_array: bool) -> Option<VType> {
+        let up = usize::from(p.up);
+        if up >= cx.chain.len() {
+            self.err_at(
+                Some(cx),
+                VerifyErrorKind::AutoUpTooDeep,
+                format!(
+                    "AutoPlace.up = {} but env depth is {}",
+                    p.up,
+                    cx.chain.len() - 1
+                ),
+            );
+            return None;
+        }
+        let Some(ai) = cx.chain[up].autos.get(p.id) else {
+            self.err_at(
+                Some(cx),
+                VerifyErrorKind::OutOfRange,
+                format!("auto a{} (up {}) out of range", p.id.as_u32(), p.up),
+            );
+            return None;
+        };
+        let (ty, arr) = (ai.ty, ai.array.clone());
+        self.sel_ty(cx, Some(ty), Some(arr.as_ref()), &p.sel, allow_array)
+    }
+
+    fn operand_ty(&mut self, cx: &BodyCx<'_>, op: &Operand, allow_array: bool) -> Option<VType> {
+        match op {
+            Operand::Const(c) => {
+                if self.d.consts.contains(*c) {
+                    Some(self.d.consts.ty(*c))
+                } else {
+                    self.err_at(
+                        Some(cx),
+                        VerifyErrorKind::OutOfRange,
+                        format!("const c{} out of range", c.as_u32()),
+                    );
+                    None
+                }
+            }
+            Operand::Sig(p) => self.sig_ty(cx, p, allow_array),
+            Operand::Temp(t) => self.temp_ty(cx, *t),
+            Operand::Auto(p) => self.auto_ty(cx, p, allow_array),
+        }
+    }
+
+    fn place_ty(&mut self, cx: &BodyCx<'_>, p: &Place) -> Option<VType> {
+        match p {
+            Place::Sig(s) => {
+                if cx.is_sysargs() {
+                    self.check_sysargs_store(cx, s.slot);
+                }
+                self.sig_ty(cx, s, false)
+            }
+            Place::Temp(t) => self.temp_ty(cx, *t),
+            Place::Auto(a) => self.auto_ty(cx, a, false),
+        }
+    }
+
+    fn check_sysargs_store(&mut self, cx: &BodyCx<'_>, s: LocalSigId) {
+        let kind = self.view(cx.spec, s).map(|v| v.kind);
+        if kind != Some(SignalKind::SubrStatic) {
+            self.err_at(
+                Some(cx),
+                VerifyErrorKind::SysArgsSideEffect,
+                format!("SysArgs body writes non-SubrStatic signal s{}", s.as_u32()),
+            );
+        }
+    }
+
+    fn expect_shape(
+        &mut self,
+        cx: &BodyCx<'_>,
+        what: &str,
+        got: Option<VType>,
+        want: Option<VType>,
+    ) {
+        if let (Some(g), Some(w)) = (got, want)
+            && !g.same_shape(w)
+        {
+            self.err_at(
+                Some(cx),
+                VerifyErrorKind::TypeMismatch,
+                format!("{what}: {g} vs {w}"),
+            );
+        }
+    }
+
+    fn args_of<'b>(&mut self, cx: &'b BodyCx<'_>, r: crate::ir::ArgRange) -> Option<&'b [Operand]> {
+        let a = r.get(&cx.chain[0].args);
+        if a.is_none() {
+            self.err_at(
+                Some(cx),
+                VerifyErrorKind::OutOfRange,
+                format!("argument range {}..+{} out of Body::args", r.start, r.len),
+            );
+        }
+        a
+    }
+
+    // ---- 命令 ----
+
+    fn check_inst(&mut self, cx: &BodyCx<'_>, inst: &Inst) {
+        use VerifyErrorKind as K;
+        match inst {
+            Inst::Op { dst, op, args, ty } => {
+                let Some(ops) = args.get(&cx.chain[0].args) else {
+                    self.err_at(
+                        Some(cx),
+                        K::OutOfRange,
+                        "Op argument range out of Body::args",
+                    );
+                    return;
+                };
+                let tys: Vec<Option<VType>> =
+                    ops.iter().map(|o| self.operand_ty(cx, o, false)).collect();
+                let dt = self.place_ty(cx, dst);
+                self.expect_shape(cx, "Op dst", dt, Some(*ty));
+                if let Some(tys) = tys.into_iter().collect::<Option<Vec<_>>>()
+                    && let Err(e) = check_op(*op, &tys, *ty)
+                {
+                    self.err_at(Some(cx), K::TypeMismatch, e);
+                }
+            }
+            Inst::Store { dst, src, driver } => {
+                if cx.is_sysargs() {
+                    self.check_sysargs_store(cx, dst.slot);
+                }
+                let dt = self.sig_ty(cx, dst, false);
+                let st = self.operand_ty(cx, src, false);
+                self.expect_shape(cx, "Store", st, dt);
+                if driver.is_some_and(|x| x.index() >= self.d.drivers.len()) {
+                    self.err_at(Some(cx), K::OutOfRange, "driver out of range");
+                }
+            }
+            Inst::ScheduleNba { dst, src, delay } => {
+                if cx.is_sysargs() {
+                    self.err_at(
+                        Some(cx),
+                        K::SysArgsSideEffect,
+                        "ScheduleNba in SysArgs body",
+                    );
+                }
+                let dt = self.sig_ty(cx, dst, false);
+                let st = self.operand_ty(cx, src, false);
+                self.expect_shape(cx, "ScheduleNba", st, dt);
+                if let Some(dl) = delay
+                    && let Some(t) = self.operand_ty(cx, dl, false)
+                    && !is_num(t)
+                {
+                    self.err_at(Some(cx), K::TypeMismatch, format!("NBA delay type {t}"));
+                }
+            }
+            Inst::Trigger { ev } => {
+                if cx.is_sysargs() {
+                    self.err_at(Some(cx), K::SysArgsSideEffect, "Trigger in SysArgs body");
+                }
+                if let Some(t) = self.slot_ty(cx, *ev)
+                    && t != VType::Event
+                {
+                    self.err_at(
+                        Some(cx),
+                        K::TypeMismatch,
+                        format!("Trigger of non-event ({t})"),
+                    );
+                }
+            }
+            Inst::SysTask { id, fmt, args } => {
+                let info = id.info();
+                if !matches!(info.exec, TaskExec::Immediate) {
+                    self.err_at(
+                        Some(cx),
+                        K::StrobeTarget,
+                        format!("{} must be lowered to Strobe/Monitor", info.name),
+                    );
+                }
+                let Some(ops) = self.args_of(cx, *args) else {
+                    return;
+                };
+                for o in ops {
+                    self.operand_ty(cx, o, true);
+                }
+                if !info.args.accepts_count(ops.len()) {
+                    self.err_at(
+                        Some(cx),
+                        K::SysCallArgs,
+                        format!("{}: {} arguments", info.name, ops.len()),
+                    );
+                }
+                match (fmt, info.args.format_start()) {
+                    (Some(f), Some(start)) => match self.d.formats.get(*f) {
+                        None => self.err_at(Some(cx), K::OutOfRange, "format out of range"),
+                        Some(spec) => {
+                            if spec.n_args as usize + start != ops.len() {
+                                self.err_at(
+                                    Some(cx),
+                                    K::SysCallArgs,
+                                    format!(
+                                        "{}: format has {} args, call has {}",
+                                        info.name,
+                                        spec.n_args,
+                                        ops.len()
+                                    ),
+                                );
+                            }
+                        }
+                    },
+                    (Some(_), None) => {
+                        self.err_at(
+                            Some(cx),
+                            K::SysCallArgs,
+                            format!("{} takes no format", info.name),
+                        );
+                    }
+                    // 書式が定数でない (`$sformat` の変数の書式) ときは実行時に解析するので `None` でよい。
+                    (None, Some(0)) => {
+                        self.err_at(
+                            Some(cx),
+                            K::SysCallArgs,
+                            format!("{} needs a FormatSpec", info.name),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            Inst::SysFunc { id, dst, args } => {
+                let info = id.info();
+                let Some(ops) = self.args_of(cx, *args) else {
+                    return;
+                };
+                let tys: Vec<Option<VType>> =
+                    ops.iter().map(|o| self.operand_ty(cx, o, false)).collect();
+                if !info.args.accepts_count(ops.len()) {
+                    self.err_at(
+                        Some(cx),
+                        K::SysCallArgs,
+                        format!("{}: {} arguments", info.name, ops.len()),
+                    );
+                }
+                let dt = self.place_ty(cx, dst);
+                let arg0 = tys.first().copied().flatten();
+                if tys.is_empty() || arg0.is_some() {
+                    match info.ret_type(arg0) {
+                        Some(rt) => self.expect_shape(cx, info.name, dt, Some(rt)),
+                        None => self.err_at(
+                            Some(cx),
+                            K::TypeMismatch,
+                            format!("{}: bad argument type", info.name),
+                        ),
+                    }
+                }
+            }
+            Inst::Strobe { func } | Inst::Monitor { func } => {
+                if cx.is_sysargs() {
+                    self.err_at(
+                        Some(cx),
+                        K::SysArgsSideEffect,
+                        "Strobe/Monitor in SysArgs body",
+                    );
+                }
+                let want = if matches!(inst, Inst::Strobe { .. }) {
+                    TaskExec::Strobe
+                } else {
+                    TaskExec::Monitor
+                };
+                match self.d.funcs.get(*func) {
+                    None => {
+                        self.err_at(Some(cx), K::OutOfRange, "Strobe/Monitor func out of range")
+                    }
+                    Some(f) => {
+                        let ok = matches!(&f.kind, FuncKind::SysArgs { sys, .. } if sys.info().exec == want);
+                        if !ok {
+                            self.err_at(
+                                Some(cx),
+                                K::StrobeTarget,
+                                format!("func{} is not a {want:?} SysArgs", func.as_u32()),
+                            );
+                        }
+                        if f.spec != cx.spec {
+                            self.err_at(
+                                Some(cx),
+                                K::Structure,
+                                "Strobe/Monitor func of another spec",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_block(&mut self, cx: &BodyCx<'_>, b: BlockId) {
+        if b.index() >= cx.body().blocks.len() {
+            self.err_at(
+                Some(cx),
+                VerifyErrorKind::OutOfRange,
+                format!("block bb{} out of range", b.as_u32()),
+            );
+        }
+    }
+
+    fn suspend_here(&mut self, cx: &BodyCx<'_>, what: &str) {
+        if cx.no_suspend() {
+            self.err_at(
+                Some(cx),
+                VerifyErrorKind::SuspendInFunction,
+                format!("{what} in function/SysArgs body"),
+            );
+        }
+    }
+
+    fn check_term(&mut self, cx: &BodyCx<'_>, t: &Terminator) {
+        use VerifyErrorKind as K;
+        for s in t.successors() {
+            self.check_block(cx, s);
+        }
+        match t {
+            Terminator::Jump(_) => {}
+            Terminator::Branch { cond, .. } => {
+                if let Some(ct) = self.operand_ty(cx, cond, false)
+                    && ct.width() != Some(1)
+                {
+                    self.err_at(
+                        Some(cx),
+                        K::TypeMismatch,
+                        format!("branch condition must be 1-bit, got {ct}"),
+                    );
+                }
+            }
+            Terminator::Switch { sel, arms, .. } => {
+                let st = self.operand_ty(cx, sel, false);
+                for (items, _) in arms {
+                    for it in items {
+                        let ty = self.operand_ty(cx, it, false);
+                        if let (Some(a), Some(b)) = (st, ty) {
+                            let ok = (a == VType::Real && b == VType::Real)
+                                || matches!((a.width(), b.width()), (Some(x), Some(y)) if x == y);
+                            if !ok {
+                                self.err_at(
+                                    Some(cx),
+                                    K::TypeMismatch,
+                                    format!("case item {b} vs selector {a}"),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Terminator::Call {
+                func,
+                target,
+                args,
+                ret,
+                outs,
+                ..
+            } => self.check_call(cx, *func, *target, *args, ret.as_ref(), outs),
+            Terminator::Return => {
+                if !matches!(cx.role, BodyRole::Func(_)) {
+                    self.err_at(Some(cx), K::MisplacedReturn, "Return in a process body");
+                }
+            }
+            Terminator::Delay { amount, .. } => {
+                self.suspend_here(cx, "Delay");
+                if let Some(at) = self.operand_ty(cx, amount, false)
+                    && !is_num(at)
+                {
+                    self.err_at(Some(cx), K::TypeMismatch, format!("delay type {at}"));
+                }
+            }
+            Terminator::WaitEvent { sens, .. } => {
+                self.suspend_here(cx, "WaitEvent");
+                self.check_sens(cx, *sens);
+            }
+            Terminator::WaitStatic => {
+                if !matches!(
+                    cx.role,
+                    BodyRole::Proc(ProcKind::ContAssign { .. } | ProcKind::PortConn { .. })
+                ) {
+                    self.err_at(
+                        Some(cx),
+                        K::MisplacedWaitStatic,
+                        "WaitStatic outside ContAssign/PortConn body",
+                    );
+                }
+            }
+            Terminator::Fork { children, .. } => {
+                self.suspend_here(cx, "Fork");
+                for &c in children {
+                    match self.d.procs.get(c) {
+                        None => self.err_at(
+                            Some(cx),
+                            K::OutOfRange,
+                            format!("fork child proc{} out of range", c.as_u32()),
+                        ),
+                        Some(p) => match p.kind {
+                            ProcKind::ForkChild { parent } => {
+                                if parent != cx.code {
+                                    self.err_at(
+                                        Some(cx),
+                                        K::ForkChildWrongParent,
+                                        format!(
+                                            "fork child proc{} has parent {parent:?}",
+                                            c.as_u32()
+                                        ),
+                                    );
+                                }
+                                if p.spec != cx.spec {
+                                    self.err_at(
+                                        Some(cx),
+                                        K::Structure,
+                                        "fork child of another spec",
+                                    );
+                                }
+                            }
+                            _ => self.err_at(
+                                Some(cx),
+                                K::ForkChildNotChild,
+                                format!("fork child proc{} is {:?}", c.as_u32(), p.kind),
+                            ),
+                        },
+                    }
+                }
+            }
+            Terminator::Halt => {
+                if !matches!(cx.role, BodyRole::Proc(_)) {
+                    self.err_at(Some(cx), K::MisplacedHalt, "Halt in a function/task body");
+                }
+            }
+        }
+    }
+
+    fn check_call(
+        &mut self,
+        cx: &BodyCx<'_>,
+        func: crate::ids::FuncId,
+        target: CallTarget,
+        args: crate::ir::ArgRange,
+        ret: Option<&Place>,
+        outs: &[(u32, Place)],
+    ) {
+        use VerifyErrorKind as K;
+        let d = self.d;
+        let Some(f) = d.funcs.get(func) else {
+            self.err_at(
+                Some(cx),
+                K::OutOfRange,
+                format!("call of func{} out of range", func.as_u32()),
+            );
+            return;
+        };
+        match &f.kind {
+            FuncKind::SysArgs { .. } => {
+                self.err_at(
+                    Some(cx),
+                    K::StrobeTarget,
+                    "SysArgs function is called only by the runtime",
+                );
+                return;
+            }
+            FuncKind::Task => self.suspend_here(cx, "task call"),
+            FuncKind::Function => {}
+        }
+        match target {
+            CallTarget::Same => {
+                if f.spec != cx.spec {
+                    self.err_at(
+                        Some(cx),
+                        K::Structure,
+                        "Call(Same) of a function of another spec",
+                    );
+                }
+            }
+            CallTarget::Hier(r) => {
+                if r.as_u32() >= d.specs[cx.spec].n_refs {
+                    self.err_at(
+                        Some(cx),
+                        K::OutOfRange,
+                        format!("inst ref r{} out of range", r.as_u32()),
+                    );
+                } else {
+                    for (iid, inst) in d.insts.iter_enumerated() {
+                        if inst.spec != cx.spec {
+                            continue;
+                        }
+                        let k = (inst.refs.start + r.as_u32()) as usize;
+                        if let Some(&target) = d.inst_refs.get(k)
+                            && d.insts.get(target).is_some_and(|t| t.spec != f.spec)
+                        {
+                            self.err_at(
+                                Some(cx),
+                                K::Structure,
+                                format!(
+                                    "inst{}: hierarchical call target has a different spec",
+                                    iid.as_u32()
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let Some(ops) = self.args_of(cx, args) else {
+            return;
+        };
+        let ins: Vec<_> = f.params.iter().filter(|p| p.dir.passes_in()).collect();
+        if ops.len() != ins.len() {
+            self.err_at(
+                Some(cx),
+                K::CallArity,
+                format!(
+                    "call of func{}: {} arguments for {} input/inout params",
+                    func.as_u32(),
+                    ops.len(),
+                    ins.len()
+                ),
+            );
+        } else {
+            for (i, (o, p)) in ops.iter().zip(ins.iter()).enumerate() {
+                if let Some(t) = self.operand_ty(cx, o, false)
+                    && !t.same_shape(p.ty)
+                {
+                    self.err_at(
+                        Some(cx),
+                        K::CallArgType,
+                        format!("argument {i}: {t} vs param {}", p.ty),
+                    );
+                }
+            }
+        }
+        match (ret, f.ret) {
+            (Some(_), None) => self.err_at(
+                Some(cx),
+                K::CallArity,
+                "return value of a function without one",
+            ),
+            (Some(p), Some((rt, _))) => {
+                if let Some(t) = self.place_ty(cx, p)
+                    && !t.same_shape(rt)
+                {
+                    self.err_at(
+                        Some(cx),
+                        K::CallArgType,
+                        format!("return place {t} vs {rt}"),
+                    );
+                }
+            }
+            _ => {}
+        }
+        let mut seen = vec![false; f.params.len()];
+        for (k, p) in outs {
+            let Some(param) = f.params.get(*k as usize) else {
+                self.err_at(
+                    Some(cx),
+                    K::CallArgType,
+                    format!("output index {k} out of range"),
+                );
+                continue;
+            };
+            if !param.dir.passes_out() {
+                self.err_at(
+                    Some(cx),
+                    K::CallArgType,
+                    format!("param {k} is not output/inout"),
+                );
+            }
+            if std::mem::replace(&mut seen[*k as usize], true) {
+                self.err_at(
+                    Some(cx),
+                    K::CallArgType,
+                    format!("param {k} written back twice"),
+                );
+            }
+            if let Some(t) = self.place_ty(cx, p)
+                && !t.same_shape(param.ty)
+            {
+                self.err_at(
+                    Some(cx),
+                    K::CallArgType,
+                    format!("output {k}: place {t} vs param {}", param.ty),
+                );
+            }
+        }
+    }
+}

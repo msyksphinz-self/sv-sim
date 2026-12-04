@@ -5,7 +5,7 @@
 //!
 //! - [`ids`] — ID 型 (plan.md §5.1。M1-T1)
 //! - [`vtype`] — 値の型 [`VType`] (plan.md §4.3、Q-3。M1-T1)
-//! - [`ir`]、[`layout`]、[`fmt`]、[`systask`]、[`verify`]、[`print`](mod@print) — M1-T14a
+//! - [`ir`]、[`layout`]、[`fmt`]、[`systask`]、[`verify`](mod@verify)、[`print`](mod@print) — M1-T14a
 
 #![forbid(unsafe_code)]
 
@@ -18,8 +18,30 @@ pub mod systask;
 pub mod verify;
 pub mod vtype;
 
-pub use ids::{
-    AutoId, BlockId, DriverId, FmtId, FuncId, InstId, InstRefId, LocalSigId, MirScopeId, MirSpecId,
-    ProcId, ProcInstId, SensId, SignalId, TempId,
+pub use fmt::{
+    ConvSpec, FmtArg, FmtConv, FmtItem, FmtPiece, FmtSyntax, FormatError, FormatErrorKind,
+    FormatSpec, ParsedFormat, parse_format, unescape,
 };
+pub use ids::{
+    AutoId, BlockId, ConstRef, DriverId, FmtId, FuncId, InstId, InstRefId, LocalSigId, MirScopeId,
+    MirSpecId, ProcId, ProcInstId, SensId, SignalId, TempId,
+};
+pub use ir::{
+    ArgRange, AutoInfo, AutoPlace, BitSel, Block, Body, CallTarget, CaseKind, CodeRef, DebugInfo,
+    DriverInfo, DriverKind, EdgeFilter, Func, FuncKind, InitAction, InitFill, Inst, InstInfo,
+    InstLoc, Lifetime, MirDesign, MirOp, Operand, ParamDir, ParamInfo, ParamPlace, Place, Proc,
+    ProcInst, ProcKind, ReduceOp, ScopeInfo, ScopeKind, Sel, SensItem, SensList, SigPlace,
+    SignalInfo, SignalKind, SlotEntry, SmallArgs, SpecInfo, StaticSensTable, Storage, SysArgSlot,
+    TempInfo, Terminator, TimeExp, Timescale,
+};
+pub use layout::{
+    ArrayLayout, ConstEntry, ConstPool, ElemPacking, FRAME_HEADER_WORDS, FrameBuilder,
+    FrameClasses, FrameLayout, LayoutError,
+};
+pub use print::print_design;
+pub use systask::{
+    ArgKind, ArgRule, SYS_FUNCS, SYS_TASKS, Support, SysFuncId, SysFuncInfo, SysRet, SysTaskId,
+    SysTaskInfo, TaskExec,
+};
+pub use verify::{VerifyError, VerifyErrorKind, verify};
 pub use vtype::VType;

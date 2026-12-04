@@ -66,6 +66,10 @@ define_index! {
     /// 事前に解析した書式 (`MirDesign.formats` の添字。`FormatSpec`)。
     pub struct FmtId;
 }
+define_index! {
+    /// 定数プール (`MirDesign.consts`、[`crate::layout::ConstPool`]) の中の定数 (M1-T14a で追加)。
+    pub struct ConstRef;
+}
 
 #[cfg(test)]
 mod tests {
@@ -104,5 +108,6 @@ mod tests {
         assert_eq!(size_of::<DriverId>(), 4);
         assert_eq!(size_of::<MirScopeId>(), 4);
         assert_eq!(size_of::<FmtId>(), 4);
+        assert_eq!(size_of::<ConstRef>(), 4);
     }
 }
