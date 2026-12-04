@@ -50,14 +50,14 @@
 | M1-T14a | MIR の定義・FormatSpec・システムタスク表・検証器 (波3) | implementer | done |
 | M1-T9a | 差分テストの基盤 + VCS テスト集の Icarus 構文確認 (波3) | implementer | done |
 | M1-T3b | プリプロセッサの小修正 (pragma protect、SV_COV_*) | implementer | done |
-| M1-T9b | 差分テスト用の設計集 30 本以上 (別個体) | implementer | doing |
+| M1-T9b | 差分テスト用の設計集 (40 本、別個体) — Icarus 期待出力の取り込み待ち | implementer | review |
 | M1-T9c | CI の Icarus 出力をジョブログ経由で取り込む仕組み | implementer | done |
 | M1-T5 | 式・型・宣言・属性のパーサ (波4) | implementer | done |
 | M1-T6a | 文のパーサ (波5) | implementer | doing |
 | M1-T6b | モジュールのパーサ (波5) | implementer | doing |
 | M1-T13 | ランタイムの核 (波4) | implementer | done |
 | M1-T15a | インタプリタ (1) 命令と演算 (波5) | implementer | doing |
-| M1-T16 | システムタスク (波5) | implementer | todo |
+| M1-T16 | システムタスク (波5) | implementer | doing |
 | M1-T6c〜T20 | 波6〜12 (plan.md §13.2) | implementer | todo |
 | M1-TR | テスト実行 | test-runner | todo |
 
@@ -152,6 +152,7 @@
 | 2026-12-04 | ログ経由の取り込み | 実際の CI ログで import-from-log.sh が動作 (vcs-check の summary、golden の 17 ファイル)。見本 3 本の expected.icarus.txt / VCD を取り込んでコミット | マネージャ |
 | 2026-12-04 | M1-T5 | `**` は Table 11-2 どおり左結合、単項は `**` より強い (sv-tests では決まらず)。V-44 (`**` の連鎖・`-a**b`) と V-45 (入れ子の複製 {2{3{a}}}) を VCS 確認に追加予定。UN もファイルごとのエラー上限に数える (SV ファイルは最初の UN で Unsupported と分かるので可)。syntax_kind.rs の doc の差分 (キーワード無しの ParamDecl、SV の [size]、DataType 内の Unsupported 等) は T6c で doc を更新 | マネージャ |
 | 2026-12-04 | M1-T13 | RtCtx::sys_task / systask::sys_task に `loc: InstLoc` を追加 (マネージャ修正済み)。RT 番号は runtime RT0xxx、interp RT1xxx。sys_task/sys_func の引数は backend の作業領域にコピーしてから渡す (T15a)。Call では alloc_frame の後に frames_mut().init_autos を呼ぶ (T15b)。CtxMode::Init を採用。$monitor の比較を表示の前に行う (V-28 暫定) | マネージャ |
+| 2026-12-04 | M1-T9b | disable/defparam/generate (M2 の構文のみ扱い) と $stop (vvp -n の出力が正規化されない) は設計集に入れない、を了承 | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
