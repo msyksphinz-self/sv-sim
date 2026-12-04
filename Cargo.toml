@@ -26,6 +26,18 @@ svsim-common = { path = "crates/svsim-common", version = "0.1.0" }
 svsim-logic = { path = "crates/svsim-logic", version = "0.1.0" }
 svsim-logic-ref = { path = "crates/svsim-logic-ref", version = "0.1.0" }
 svsim-corpus = { path = "crates/svsim-corpus", version = "0.1.0" }
+# M1 で追加 (docs/milestones/M1/plan.md §2.1)
+svsim-syntax = { path = "crates/svsim-syntax", version = "0.1.0" }
+svsim-preproc = { path = "crates/svsim-preproc", version = "0.1.0" }
+svsim-mir = { path = "crates/svsim-mir", version = "0.1.0" }
+svsim-sema = { path = "crates/svsim-sema", version = "0.1.0" }
+svsim-elab = { path = "crates/svsim-elab", version = "0.1.0" }
+svsim-mirgen = { path = "crates/svsim-mirgen", version = "0.1.0" }
+svsim-runtime = { path = "crates/svsim-runtime", version = "0.1.0" }
+svsim-interp = { path = "crates/svsim-interp", version = "0.1.0" }
+svsim-driver = { path = "crates/svsim-driver", version = "0.1.0" }
+svsim-cli = { path = "crates/svsim-cli", version = "0.1.0" }
+svsim-difftest = { path = "crates/svsim-difftest", version = "0.1.0" }
 
 # 外部 crate
 clap = { version = "4.6.10", features = ["derive"] }        # MIT OR Apache-2.0

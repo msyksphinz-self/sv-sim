@@ -1,0 +1,14 @@
+[package]
+name = "svsim-preproc"
+description = "sv-sim preprocessor (compiler directives and macros)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+svsim-common.workspace = true
+svsim-syntax.workspace = true
+
+[lints]
+workspace = true

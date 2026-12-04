@@ -1,0 +1,13 @@
+[package]
+name = "svsim-syntax"
+description = "sv-sim lexer, keyword tables, lossless CST and parser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+svsim-common.workspace = true
+
+[lints]
+workspace = true

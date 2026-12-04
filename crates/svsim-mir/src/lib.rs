@@ -1,0 +1,25 @@
+//! sv-sim の MIR の定義: `VType`、ID 型、命令、`Body`、配置、書式、システムタスク・関数の表、検証器、表示 (M1b)。
+//!
+//! 設計は `docs/milestones/M1/plan.md` §5 を参照。この crate は**定義だけ**を持ち (Q-3、R-4)、
+//! ELAB → MIR の変換は svsim-mirgen が行う。sema・elab・runtime・interp・(M5 の) jit がこの crate に依存する。
+//!
+//! - [`ids`] — ID 型 (plan.md §5.1。M1-T1)
+//! - [`vtype`] — 値の型 [`VType`] (plan.md §4.3、Q-3。M1-T1)
+//! - [`ir`]、[`layout`]、[`fmt`]、[`systask`]、[`verify`]、[`print`](mod@print) — M1-T14a
+
+#![forbid(unsafe_code)]
+
+pub mod fmt;
+pub mod ids;
+pub mod ir;
+pub mod layout;
+pub mod print;
+pub mod systask;
+pub mod verify;
+pub mod vtype;
+
+pub use ids::{
+    AutoId, BlockId, DriverId, FmtId, FuncId, InstId, InstRefId, LocalSigId, MirScopeId, MirSpecId,
+    ProcId, ProcInstId, SensId, SignalId, TempId,
+};
+pub use vtype::VType;

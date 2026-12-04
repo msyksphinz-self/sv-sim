@@ -1,0 +1,22 @@
+[package]
+name = "svsim-driver"
+description = "sv-sim compilation and simulation pipeline (library used by the CLI and the corpus runner)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+svsim-common.workspace = true
+svsim-logic.workspace = true
+svsim-syntax.workspace = true
+svsim-preproc.workspace = true
+svsim-mir.workspace = true
+svsim-sema.workspace = true
+svsim-elab.workspace = true
+svsim-mirgen.workspace = true
+svsim-runtime.workspace = true
+svsim-interp.workspace = true
+
+[lints]
+workspace = true

@@ -518,6 +518,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
+name = "svsim-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "svsim-driver",
+]
+
+[[package]]
 name = "svsim-common"
 version = "0.1.0"
 dependencies = [
@@ -540,6 +548,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "svsim-difftest"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "svsim-driver"
+version = "0.1.0"
+dependencies = [
+ "svsim-common",
+ "svsim-elab",
+ "svsim-interp",
+ "svsim-logic",
+ "svsim-mir",
+ "svsim-mirgen",
+ "svsim-preproc",
+ "svsim-runtime",
+ "svsim-sema",
+ "svsim-syntax",
+]
+
+[[package]]
+name = "svsim-elab"
+version = "0.1.0"
+dependencies = [
+ "svsim-common",
+ "svsim-logic",
+ "svsim-mir",
+ "svsim-sema",
+]
+
+[[package]]
+name = "svsim-interp"
+version = "0.1.0"
+dependencies = [
+ "svsim-common",
+ "svsim-logic",
+ "svsim-mir",
+ "svsim-runtime",
+]
+
+[[package]]
 name = "svsim-logic"
 version = "0.1.0"
 dependencies = [
@@ -553,6 +605,59 @@ version = "0.1.0"
 dependencies = [
  "num-bigint",
  "num-traits",
+]
+
+[[package]]
+name = "svsim-mir"
+version = "0.1.0"
+dependencies = [
+ "svsim-common",
+ "svsim-logic",
+]
+
+[[package]]
+name = "svsim-mirgen"
+version = "0.1.0"
+dependencies = [
+ "svsim-common",
+ "svsim-elab",
+ "svsim-logic",
+ "svsim-mir",
+ "svsim-sema",
+]
+
+[[package]]
+name = "svsim-preproc"
+version = "0.1.0"
+dependencies = [
+ "svsim-common",
+ "svsim-syntax",
+]
+
+[[package]]
+name = "svsim-runtime"
+version = "0.1.0"
+dependencies = [
+ "svsim-common",
+ "svsim-logic",
+ "svsim-mir",
+]
+
+[[package]]
+name = "svsim-sema"
+version = "0.1.0"
+dependencies = [
+ "svsim-common",
+ "svsim-logic",
+ "svsim-mir",
+ "svsim-syntax",
+]
+
+[[package]]
+name = "svsim-syntax"
+version = "0.1.0"
+dependencies = [
+ "svsim-common",
 ]
 
 [[package]]
