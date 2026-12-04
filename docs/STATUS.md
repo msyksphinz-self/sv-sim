@@ -35,7 +35,8 @@
 | タスク | 内容 | 担当 | 状態 |
 |---|---|---|---|
 | M1-P | M1 詳細計画 (v1、M1a/M1b に分割) | planner | done |
-| M1-R | 計画レビュー | plan-reviewer | doing |
+| M1-R | 計画レビュー (差し戻し → v2 改訂中) | plan-reviewer | done |
+| M1-P2 | M1 計画 v2 (レビュー反映) | planner | doing |
 | M1-TP | テスト計画 | test-planner | todo |
 | M1-T* | 実装 (計画で分解) | implementer | todo |
 | M1-TR | テスト実行 | test-runner | todo |
@@ -105,3 +106,10 @@
 | VCS 確認用 SV テスト集 (plan.md §11 の V-1〜V-18、test-plan 付録 A) を作成し、ユーザに業務環境の VCS で実行してもらう | U-7 |
 | FileOrigin::Include の設計見直し、全角文字の表示幅 | T10 |
 | リテラル幅 > MAX_WIDTH の診断 (警告/エラー) | T7 |
+| 2026-12-04 | M1 分割 | M1a (フロントエンド・コーパス P/Parse・VCS テスト集・差分テスト基盤) / M1b (sema〜interp・システムタスク・VCD・CLI) の 2 段階に分ける。PLAN §11 を更新 | ユーザ |
+| 2026-12-04 | Icarus/Verilator の手元実行 | 入れない。差分比較は CI (GitHub Actions に apt で iverilog) だけ。設計集作成用に workflow_dispatch の軽いジョブを用意 (M1-R R-10) | ユーザ |
+| 2026-12-04 | M1-R | 差し戻し (部分改訂)。B-1/B-2 と major R-1〜R-11 を全採用。minor は planner が v2 に反映 (タスク指示に回すものは明記) | マネージャ |
+| 2026-12-04 | M1-R Q-1 | マクロ本体のキーワード化は slang 方式 (定義時の字句種別、連結結果だけ使用位置の版)。VCS 確認に追加 | マネージャ |
+| 2026-12-04 | M1-R Q-2 | fork の子は親フレームの automatic 変数を参照できる (§9.3.2)。B-1 の設計に含める | マネージャ |
+| 2026-12-04 | M1-R Q-3 | VType は svsim-mir に置く (mir/runtime/jit を sema に依存させない) | マネージャ |
+| 2026-12-04 | M1-R Q-4 | ivtest は取得・計測のみ M1、取り込み (ゴールド照合) は M2。verilator-diff ジョブは M1 から外す | マネージャ |

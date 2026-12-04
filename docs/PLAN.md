@@ -334,7 +334,8 @@ Rust で一から書く SystemVerilog シミュレータ。
 | M | 内容 | 完了条件 |
 |---|---|---|
 | **M0** 基盤 | workspace、`svsim-logic`、診断、アリーナ型状態管理、CI、コーパスマネージャの雛形 | logic の差分テスト合格、sv-tests を取得・列挙できる (パース計測は M1) |
-| **M1** Verilog コア | プリプロセッサ、Verilog-2005 主要構文、イベントキュー、インタプリタ、`$display` 等 | 簡単な設計で Icarus と出力一致 |
+| **M1a** フロントエンド | プリプロセッサ、手書きパーサ (ロスレス CST)、sv-tests の Preprocess/Parse 計測、VCS 確認用テスト集、差分テスト基盤 (CI で Icarus 照合) | sv-tests の Preprocess/Parse の段階判定で目標合格率、panic 0 |
+| **M1b** シミュレーション | 意味解析 (幅・符号)、エラボレーション、MIR、イベントキュー、インタプリタ、`$display` 等、VCD、CLI | 設計集 (30 本以上) が Icarus と出力一致 |
 | **M2** ネットと inout | 多重ドライバ、強度、全ネット種別、`tran`、generate、parameter、function/task | open-drain バス等の inout テストに合格、ivtest の該当部分に合格 |
 | **M3** SV 設計記述 + DPI 基本 | `logic`、`always_*`、struct/enum/union、packed/unpacked 配列、package、interface/modport、**DPI-C import** | ibex / picorv32 等が動く。擬似メモリ相当の DPI モデルで CPU がプログラムを実行できる |
 | **M4** 波形レスデバッグ v1 | チェックポイント、再実行、問い合わせ API、CLI、MCP、**waveview (wavesrv)** 連携、Surfer (WCP) 連携 | 失敗テストに対し、ダンプなしで waveview から任意の信号を表示できる |
