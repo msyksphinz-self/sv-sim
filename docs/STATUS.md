@@ -38,9 +38,10 @@
 | M1-R | 計画レビュー (差し戻し → v2 改訂中) | plan-reviewer | done |
 | M1-P2 | M1 計画 v2 (レビュー反映) | planner | done |
 | M1-R2 | 計画 v2 の再レビュー (条件付き承認) | plan-reviewer | done |
-| M1-P3 | 計画 v2.1 (N-1〜N-5, N-7, N-9) | planner | doing |
-| M1-TP | テスト計画 | test-planner | todo |
-| M1-T* | 実装 (計画で分解) | implementer | todo |
+| M1-P3 | 計画 v2.1 (N-1〜N-5, N-7, N-9) — マネージャ照合済み、確定 | planner | done |
+| M1-TP | テスト計画 | test-planner | doing |
+| M1-T1 | 新 crate の骨組み (波1) | implementer | doing |
+| M1-T2〜T22 | 波2〜12 (plan.md §13.2) | implementer | todo |
 | M1-TR | テスト実行 | test-runner | todo |
 
 ## 決定事項ログ

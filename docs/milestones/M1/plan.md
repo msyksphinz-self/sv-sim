@@ -3,13 +3,14 @@
 - 作成: 計画エージェント (planner)、2026-12-04
 - 対象: `docs/PLAN.md` §1, §2, §5, §8, §10, §10.4, §11 の M1 (M1a/M1b)
 - 前提: M0 完了 (2026-11-27)。`docs/STATUS.md` の決定事項ログと「M1 に持ち越す作業」、`docs/milestones/M0/plan.md` §11 (V-1〜V-18)、`test-plan.md` 付録 A
-- 状態: **v2** (計画レビュー M1-R「差し戻し (部分改訂)」を反映。再レビュー待ち)
+- 状態: **v2.1** (再レビュー M1-R2「条件付き承認」の条件 N-1〜N-5 と minor N-6〜N-20 を反映。マネージャが修正案と照合する)
 
 ## 改訂履歴
 | 版 | 日付 | 内容 |
 |---|---|---|
 | v1 | 2026-12-04 | 初版 |
 | v2 | 2026-12-04 | M1-R の反映 (M1-P2)。**B-1**: 実行の単位を「スレッド」にし、一時値・automatic 変数・再開位置を呼び出しごとのフレーム (空きリストの `FrameArena`) に移した。fork の子は親のフレームを参照する (§5.2, §5.4, §6.2, §6.3)。**B-2**: `wait`/`@(expr)` を MIR のループに下ろし、`$strobe`/`$monitor` は合成関数 (`FuncId`) + `Backend::run_func` で評価する (§5.2, §6.2, §6.4)。`RtCtx` と `Backend` の API 一覧を §6.2 に書いた。**R-1**: コーパスの段階判定 (§8.2) と P-2/S-1 の書き直し (§10.2)。**R-3**: 本体は特殊化ごとに 1 つ、信号はインスタンスごとの信号表 `inst_slots` で引く (§5.1)。**R-4**: `VType`・`FormatSpec`・システムタスクの表を svsim-mir に置き (Q-3)、ELAB → MIR を新 crate `svsim-mirgen` に分けて依存の循環を解消、`T14a` を `T13` より前の波に (§2.1, §13)。R-7 の帰結として**関数呼び出しも終端命令**にした (§5.2)。R-2, R-5, R-6, R-8〜R-11 と minor R-12〜R-33 (§15 の対応表)。Q-1〜Q-4 の回答と U-1〜U-9 の決定 (§14.1)。ivtest は取得・計測のみ、`verilator-diff` は M1 から外した (Q-4)。ローカルの Icarus は使わず CI だけ (U-2) |
+| v2.1 | 2026-12-04 | M1-R2 (条件付き承認) の反映 (M1-P3)。**N-1**: 待ち合わせの世代をスレッド ID の枠に持たせ `u64` で単調増加 (§6.3)。**N-2** (Q2-1): automatic 変数をイベント式・`wait` の条件で参照するものは sema で `UN` (M3/M7 で対応。§4.4, §5.2, §9.2)。**N-3**: `TExpr.effects` に副作用のあるシステム関数を含め、システム関数の表に `has_side_effects` (§4.3, §5.2, T14a)。**N-4**: 逆順モードは「挿入は通常順、取り出しだけ LIFO」(§6.5 規則 7, B-4)。**N-5**: 式の木の深さの上限 `max_expr_depth`、フロントエンド〜mirgen を大きなスタックのスレッドで実行、上限ちょうどの式を全段に通すテスト (§3.5, §7.1, S-7)。**N-7/N-9**: §6.2 の API (`schedule_nba`/`trigger` も `Result`、`run_func` は `FuncOutcome` を返す、Postponed の `SubrStatic` への書き込みは起こさない、systask のスタブは T13 が確定)。N-8: S-1 の分母の見込み (158 件) と段階判定の行の優先順位。minor N-6, N-10〜N-20 (§15 に追記) |
 
 > **条番号について**: M0 と同じく、規格本文は計画作成時に参照できなかった。条番号は 1800-2017 の章立てを元にしている。
 > - **sv-tests のファイル名・タグで番号を確認できたもの**: 5.6.4, 5.7.1, 5.7.2, 9.4.2, 9.4.5, 11.3.6, 11.5.1, 20.8, 20.15, 21.2, 21.3, 22.3〜22.12 (22.4, 22.5.1〜22.5.3, 22.6, 22.7, 22.8, 22.9, 22.10, 22.11, 22.12)。
@@ -36,6 +37,7 @@
 | R-11 クリティカルパス | T10 の依存を T6a/T6b に、T6 を 3 分割、T15 を 2 分割、波を明示 | §13 |
 | R-12〜R-33 (minor) | §15 の対応表 | §15 |
 | Q-1〜Q-4 | §14.1 に回答を記録 (マネージャ決定 2026-12-04) | §3.1, §5.4, §2.1, §8.5 |
+| N-1〜N-20 (再レビュー M1-R2、v2.1) | §15.2 の対応表 | §15.2 |
 ---
 
 ## 1. 目的とスコープ
@@ -82,7 +84,7 @@ M1 は 1 マイルストーンとしては大きすぎる (新 crate 11 個、�
 | `defparam` (§23.10.1)、generate (§27)、`genvar` | | 構文のみ | M2 |
 | 手続き (§9.2) | `initial`、`always` | 実行 | `always_*` は M3 |
 | ブロック (§9.3) | `begin`/`end` (名前付き、局所宣言)、`fork`/`join` (§9.3.2。automatic のサブルーチンの中の fork を含む) | 実行 | `join_any`/`join_none` は M7 |
-| タイミング (§9.4) | `#delay` (§9.4.1、実行時に 0 になる遅延を含む)、`@(...)` と `posedge`/`negedge`/`or`/`,` (§9.4.2)、イベント式の一般の式 (`@(a + b)`、`@(posedge a[i])`)、`@*`/`@(*)` (§9.4.2.2)、`wait (expr)` (§9.4.3)、代入内の遅延 `a = #d b;` `a <= #d b;` (§9.4.5)、名前付きイベント `->ev` / `@ev` (§15.5) | 実行 | `repeat (n) @(...)` 形式の代入内イベント制御は M2 |
+| タイミング (§9.4) | `#delay` (§9.4.1、実行時に 0 になる遅延を含む)、`@(...)` と `posedge`/`negedge`/`or`/`,` (§9.4.2)、イベント式の一般の式 (`@(a + b)`、`@(posedge a[i])`)、`@*`/`@(*)` (§9.4.2.2)、`wait (expr)` (§9.4.3)、代入内の遅延 `a = #d b;` `a <= #d b;` (§9.4.5)、名前付きイベント `->ev` / `@ev` (§15.5) | 実行。`repeat` なしの代入内イベント制御は、ブロッキング (`a = @(posedge clk) b;`) は実行、ノンブロッキング (`a <= @(posedge clk) b;`) は `UN` (N-11) | `repeat (n) @(...)` 形式の代入内イベント制御と、ノンブロッキングの代入内イベント制御は M2 |
 | 代入 (§10.4) | ブロッキング `=`、ノンブロッキング `<=` | 実行 | — |
 | 手続き的連続代入 (§10.6) | `assign`/`deassign`/`force`/`release` | 構文のみ | M2 |
 | `disable` (§9.6.2) | | 構文のみ | M2 |
@@ -217,7 +219,7 @@ svsim-difftest [M1a] 差分テストの補助 (設計集の列挙、外部ツー
 M1 は正しさを優先する。ただし、作り直しが要る形は避ける。
 - パーサとプリプロセッサは、生成した 10 万行のファイルを release で 3 秒以内に処理する (受け入れ基準 S-6。3 回の中央値)。
 - インタプリタは、100 万サイクルのカウンタの実行が release で **10 秒以内** (B-11。R-12: 病的な遅さを検出するための上限。実測値を test-report に記録する)。
-- 実行時の確保をしない: 命令の中の `Vec` (引数の列など) は MIR を作るときに確保済みのものを読むだけ。実行時に確保してよいのはフレーム (§5.4) と、キュー・待ち合わせのリストの伸長だけ。
+- 実行時の確保をしない: 命令の中の `Vec` (引数の列など) は MIR を作るときに確保済みのものを読むだけ。実行時に確保してよいのは、フレーム (§5.4)、キュー・待ち合わせのリストの伸長、スレッドの活性化の列 (`Thread.stack`) と登録の列 (`Thread.registered`) の伸長 (容量は使い回す) だけ (N-12)。
 - 「待っているスレッドが無く、静的な感度も無い信号」への書き込みは、旧値との比較を省く (`waits[sig]` と `static_sens` を先に見る)。
 
 ### 2.7 診断コードの体系 (M0 で「M1 で決める」とした件)
@@ -363,6 +365,8 @@ pub struct ParseOptions {
     pub fuel: u64,
     /// 入れ子の深さの上限 (括弧、式、文、ブロック、generate の入れ子を合わせて数える)。既定 512 (R-7)。
     pub max_nesting: u32,
+    /// 式の木の深さの上限 (括弧の入れ子に加え、2 項演算の左結合の連鎖 `a+b+c+…` の長さも数える)。既定 2048 (N-5)。
+    pub max_expr_depth: u32,
     /// 1 ファイルの構文エラーの上限。既定 100。
     pub max_errors_per_file: u32,
 }
@@ -374,6 +378,7 @@ pub fn parse_file(input: PreprocessedTokens<'_>, opts: &ParseOptions, diags: &mu
 - **属性** `(* ... *)` (§5.12、R-6): 字句解析では `(` `*` のまま切り、パーサが属性の位置 (Annex A で属性を書ける位置: モジュール項目、文、ポート接続、演算子の後 等) で `(*` を見たら属性として読み、`Attribute` ノードにする (意味は無視)。`@(*)`・`@( * )`・`@*` はイベント制御の位置で先に判定するので衝突しない (`@` の直後の `(` `*` `)` は `@*` と同じ)。
 - **min:typ:max 式** (§11.11、R-6): 括弧の中と遅延の位置で `a:b:c` を `MinTypMax` ノードにする。sema は既定で typ を使う ([要VCS確認 V-38])。
 - **入れ子の深さ** (R-7): 再帰下降の入口ごとに深さを数え、`max_nesting` を超えたら `SY` 診断を 1 件出して、その構文を `Error` ノードにして閉じ記号まで読み飛ばす。Rust のスタックを溢れさせない (溢れはプロセスの abort で `catch_unwind` では捕まらない)。既定値 512 は、2 MiB のスタックのスレッド (cargo test の既定) で上限ちょうどの入力が通ることをテストで確かめて決める (通らなければ下げる。T4)。
+- **式の木の深さ** (N-5): `max_nesting` はパーサの再帰の深さで、Pratt のループで作る左結合の連鎖 (`a + b + c + …`) の**木の深さ**を制限しない。HIR への変換・名前解決・typeck・consteval・mirgen は式の木を再帰でたどるので、パーサは式のノードを作るたびに木の深さ (= 子の深さの最大 + 1) を数え、`max_expr_depth` (既定 2048) を超えたら `SY` 診断を出してその式を `Error` ノードにする (連鎖をフラットな n 項ノードにする案は `TExpr` の設計が変わるので採らない)。sema 以降の再帰の深さは、この上限と `max_nesting` で抑えられる。driver はフロントエンド〜mirgen を大きなスタックのスレッドで実行する (§7.1)。
 - **ファイル構成** (並列実装のための分割): `parser/mod.rs` (カーソル、期待、回復、イベント、深さ)、`parser/expr.rs` (式、範囲、リテラル、連結、呼び出し、min:typ:max)、`parser/types.rs` (データ型、ネット型、宣言、パラメータ)、`parser/stmt.rs` (文、タイミング制御)、`parser/module.rs` (モジュール、ポート、インスタンスとその配列、generate、ゲート、specify/specparam の読み飛ばし、関数・タスク)、`parser/attr.rs` (属性)。型付きのビューは `ast/{expr,stmt,module}.rs` に分ける。
 - **エラー回復**:
   1. 期待したトークンが無い場合、それが `;` `)` `end` 等の閉じ記号なら「挿入したことにして」続ける (fix-it 付きの診断)。
@@ -444,7 +449,8 @@ pub fn eval_const(cx: &TyCx<'_>, e: TExprId) -> Result<ConstValue, ConstError>;
 // VType は svsim-mir に定義し (Q-3)、sema はそれを使う。
 pub use svsim_mir::VType; // enum VType { Int { width: u32, signed: bool, four_state: bool }, Real, Event, Void }
 pub struct TExpr { pub kind: TExprKind, pub ty: VType, pub span: Span,
-                   /// 部分木に利用者の関数呼び出し (副作用の可能性) を含むか。MIR の ?: と &&/|| の下ろし方に使う (R-8)
+                   /// 部分木に、利用者の関数呼び出し、または副作用を持つシステム関数 ($random、$value$plusargs 等。
+                   /// svsim-mir のシステム関数の表の SysFuncInfo.has_side_effects) を含むか。?: と &&/|| の下ろし方に使う (R-8、N-3)
                    pub effects: bool }
 pub enum TExprKind {
     Const(ConstId), Signal(SigRef), Unary { op, arg }, Binary { op, lhs, rhs },
@@ -482,6 +488,7 @@ pub fn typeck_expr(cx: &mut TyCx<'_>, e: ExprId, ctx: Ctx) -> TExprId;
 - 関数の中のタイミング制御、関数からのタスク呼び出しは `SM` エラー (§13.4)。
 - 手続きの中のネットへの代入、連続代入の左辺の変数は `SM` エラー (§10.3, §10.4)。
 - **automatic 変数の参照の制限** (R-17、記憶。条番号未検証): automatic 変数は、ノンブロッキング代入の左辺、手続き的連続代入 (M1 は構文のみ)、`$strobe`/`$monitor` の引数で参照できない。違反は `SM` エラー。この制限により、`$strobe`/`$monitor` の合成関数 (§5.2) はフレームの外の値 (信号) だけを読む。
+- **automatic 変数の変化待ち** (N-2、Q2-1 マネージャ決定): イベント式 (`@(...)`)、`wait` の条件、`@*` の対象に automatic 変数 (フレーム上の値: automatic のサブルーチンの引数・局所変数、fork の子から見た親の automatic 変数) が現れたら、M1 では `UN` 診断 (「automatic 変数の変化待ちは M3/M7 で対応」) にする。一時値・automatic 変数の書き込みは `RtCtx::store` を通らず変化事象を起こさないので、そのまま実行すると診断なしに永久に待つため。規格はこれを禁止していない (記憶) ので、M3 (クラスのメンバ) と M7 (join_none) の設計と合わせて、フレームの位置への待ち合わせを M3/M7 で実装する。`@*` の対象にだけ現れる場合も同じ扱い。
 
 ### 4.5 エラボレーション (`svsim-elab`)
 ```rust
@@ -595,8 +602,10 @@ pub enum FuncKind {
     Function, Task,
     /// $strobe/$monitor の呼び出し箇所ごとに合成する、引数を評価するだけの関数 (B-2)。
     /// 本体は引数を評価して temps に置き Return する。runtime が Postponed に run_func で呼ぶ。
-    SysArgs { sys: SysTaskId, fmt: Option<FmtId>, args: Vec<(TempId, VType)> },
+    /// args の compare は $monitor の比較に含めるか ($time/$stime/$realtime の引数は false。mirgen が決める。N-20)。
+    SysArgs { sys: SysTaskId, fmt: Option<FmtId>, args: Vec<SysArgSlot> },
 }
+pub struct SysArgSlot { pub temp: TempId, pub ty: VType, pub compare: bool }
 pub struct Body {
     pub blocks: IndexVec<BlockId, Block>, pub entry: BlockId,
     pub temps: IndexVec<TempId, TempInfo>,   // フレームの中のオフセットと型
@@ -666,11 +675,15 @@ pub struct SensItem { pub slot: LocalSigId, pub edge: EdgeFilter /* Any | Pos | 
      `match` は、edge なしなら「値が変わった」(`!==`、§9.4.2)、`posedge`/`negedge` なら LSB の遷移 (M0 `ops::edge`)。`o_k` は一時値なのでフレームにある (B-1)。
   - `o_k` の評価と `WaitEvent` の登録は同じ実行の中 (間に中断が無い) なので、その間の変化を取りこぼさない。
 - **`wait (c)`** (§9.4.3、B-2): `L: t = c; Branch t → 次の文, else → W (unknown: None なので X/Z は偽); W: WaitEvent(sens(c), Any) → L`。v1 の `WaitCond` は削除した。runtime は「信号が (edge の条件を満たして) 変化したらスレッドを起こす」ことだけを知る。
+- **待てるのは信号だけ** (N-2): `SensItem` は `LocalSigId` しか持たない。automatic 変数を参照するイベント式・`wait` の条件は sema が `UN` にする (§4.4) ので mirgen には来ない。`sens` が空になる `WaitEvent` (定数の `wait (0)`、`@(1)` 等) は mirgen が警告を出す (検証器ではエラーにしない)。
+- **`@(posedge a[i])` で `i` だけが変わった場合** (N-17): 形 2 の定義どおり、式の値の LSB が 0→1 になれば posedge として起きる。実装で分かれうるので [要VCS確認 V-41] (設計集には入れない)。
 - **`@*`** (§9.4.2.2): 文の中で読まれる信号 (関数の引数の式を含み、関数の本体の中は含まない、未検証) と、**左辺の添字・部分選択の式で読む信号** (`a[i] = …` の `i`。R-27、記憶) を `SensList` にする。全部が信号の直接参照なので形 1 になる。
 - **名前付きイベント** (§15.5): event は値を持たない信号で、`Trigger` は「変化」として扱い (アリーナの世代カウンタを 1 増やす)、`@ev` の待ちを起こす。
+- **`effects`** は利用者関数と、副作用を持つシステム関数 (`$random`、`$value$plusargs`、M2 以降のファイル I/O) を含む (N-3)。`data = en ? $random : 0;` で選ばれない枝の `$random` を呼ばない (seed が進まない)。
 - **`?:`** (§11.4.11、R-8): 両方の枝の `TExpr.effects` が偽なら、両方を評価して M0 の選択カーネル (条件 X ならビットごとの合成)。どちらかが真なら `Branch { unknown: Some(Bx) }` にし、0/1 なら片方の枝だけ、X/Z なら両方を評価して合成カーネルで合わせる。
 - **`&&`/`||`** (§11.4.7、R-8): 右の `effects` が偽なら、両方を評価して M0 の論理カーネル (`0 && X = 0` 等)。真なら `Branch { unknown: Some(..) }` で、左が確定 0 (`&&`)/確定 1 (`||`) のときだけ右を評価せずに短絡し、1/0 のときと X/Z のときは右も評価して論理カーネルで合わせる。
-- **代入内遅延** (§9.4.5): `a = #d b;` は「`t = b` (フレームの一時値) → `Delay d` → `Store a = t`」。`a <= #d b;` は `ScheduleNba { delay: Some(d) }` (右辺と左辺の添字はその場で評価)。
+- **output/inout の書き戻し先の動的な添字** (`t(mem[i])`、N-16): 添字は**呼び出し時**に評価して一時値に置き、戻るときはその添字で書く (時間を消費するタスクでは、その間に `i` が変わっても呼び出し時の添字)。[要VCS確認 V-40]
+- **代入内遅延** (§9.4.5): `a = #d b;` は「`t = b` (フレームの一時値) → `Delay d` → `Store a = t`」。`a <= #d b;` は `ScheduleNba { delay: Some(d) }` (右辺と左辺の添字はその場で評価)。ブロッキングの代入内イベント制御 `a = @(posedge clk) b;` は「`t = b` → イベント制御 (形 1/形 2) → `Store a = t`」。ノンブロッキングの代入内イベント制御は `UN` (M2。隠れたスレッドが要るため、N-11)。
 - **連続代入** (§10.3) は `ProcKind::ContAssign` の小さな本体 (右辺を評価して `Store`、`WaitStatic`)。時刻 0 に 1 回評価する (§10.3、未検証)。**ネット宣言の代入** (`wire a = b;`) も連続代入 (§10.3.1、R-26)。
 - **命令の中の `Vec`** は MIR を作るときに確保したものを読むだけで、interp は実行時に確保しない (引数は `Body.args` の範囲で指す)。
 
@@ -702,11 +715,12 @@ pub struct SensItem { pub slot: LocalSigId, pub edge: EdgeFilter /* Any | Pos | 
 #[derive(Clone)]
 pub struct FrameArena {
     words: Vec<u64>,
-    free: BTreeMap<u32 /* ワード数 */, Vec<FrameRef>>,  // サイズ別の空きリスト。LIFO で再利用 (決定的)
+    free: Vec<Vec<FrameRef>>,  // 空きリスト。区分 = FrameLayout.class (mirgen が本体ごとに振る番号。同じワード数の本体は同じ区分)。O(1)、LIFO で再利用 (決定的。N-12)
     live_words: u64, limit_words: u64,
 }
 impl FrameArena {
-    /// ヘッダ (env, refs, size) を書き、autos を初期値 (4 値は X、2 値と実数は 0) に、temps は不定のままにする。
+    /// ヘッダ (env, refs, size) を書き、autos を初期値 (4 値は X、2 値と実数は 0) に、temps を 0 で埋める
+    /// (再利用したフレームの古い値が content_hash に入らず、書き込み漏れの不具合も隠れない。N-6)。
     pub fn alloc(&mut self, layout: &FrameLayout, env: FrameRef) -> Result<FrameRef, FrameError>; // 上限超過は Err
     pub fn retain(&mut self, f: FrameRef);    // refs += 1 (fork の子が親のフレームを参照するとき)
     pub fn release(&mut self, f: FrameRef);   // refs -= 1。0 になったら空きリストへ (env の参照も 1 つ返す)
@@ -715,7 +729,7 @@ impl FrameArena {
     pub fn words_mut(&mut self, f: FrameRef, off: u32, len: u32) -> &mut [u64];
     pub fn content_hash(&self) -> u64;
 }
-pub struct FrameLayout { pub words: u32 /* ヘッダ 2 ワードを含む */ }  // svsim-mir に定義
+pub struct FrameLayout { pub words: u32 /* ヘッダ 2 ワードを含む */, pub class: u32 /* 空きリストの区分 */ }  // svsim-mir に定義
 ```
 - **フレームの中身**: ヘッダ 2 ワード (`env: FrameRef`、`refs: u32`、`size: u32`)、automatic 変数 (automatic のサブルーチンの引数・戻り値・局所変数、その中の名前付きブロックの局所変数)、一時値 (すべての本体)。
 - **割り当ては決定的**: 空きリストはサイズ別で LIFO、空きが無ければ末尾に伸ばす。スレッドの実行順が決定的なので `FrameRef` の値も決定的で、`content_hash` を決定性テスト (B-5) に使える。呼び出しはスレッドをまたいで入れ子にならないので、スタックではなく空きリストにする (M1-R B-1)。
@@ -723,7 +737,7 @@ pub struct FrameLayout { pub words: u32 /* ヘッダ 2 ワードを含む */ }  
 - **サブルーチンの呼び出し** (`Call`): (1) 呼び出し先のフレームを確保 (`env = NONE`。サブルーチンは呼び出し側の automatic 変数を見ない)、(2) 入力・inout の引数を引数の置き場所に書く (static のサブルーチンは `SubrStatic` の信号に `store`、automatic はフレームに)、(3) 活性化を積んで entry へ。`Return` で、戻り値と output/inout の引数を呼び出し側の `ret`/`outs` に書き (§13.3 の戻るときの書き戻し、未検証)、フレームを返して活性化を降ろす。
 - **static のサブルーチン**: 引数・戻り値・局所変数はインスタンスごとに共有 (`SubrStatic`、§5.3)。一時値は呼び出しごとのフレームなので、`repeat` の回数や代入内遅延の値は呼び出しごとに別になる (M1-R B-1 の 2)。static の関数を再帰させた場合は、引数が共有される Verilog の意味論のまま動く (落ちない)。
 - **automatic のサブルーチン** (§13.4.2, §13.3.1): 引数・局所変数もフレームに置き、呼び出しのたびに初期値にする (§6.21、未検証)。再帰でも並行呼び出しでも衝突しない。
-- **fork の子** (§9.3.2、Q-2 マネージャ決定): 子の本体は `ProcKind::ForkChild` の別の `Proc`。起動時に子のフレーム (子の一時値と、子の begin-end の局所変数) を `env = 親のフレーム` で確保し、親のフレームを `retain` する。子は親 (とさらに外側) の automatic 変数を `AutoPlace { up: 1.. }` で読み書きできる。子の終了で `release` する。M1 は `join` だけなので親は子より長く生きるが、参照数は `join_none` (M7) で親が先に終わる場合のために最初から持つ。
+- **fork の子** (§9.3.2、Q-2 マネージャ決定): 子の本体は `ProcKind::ForkChild` の別の `Proc`。起動時に子のフレーム (子の一時値と、automatic の文脈 (automatic のサブルーチンの中) のときだけ子の begin-end の局所変数。`initial` や static のタスクの中の fork の子の名前付きブロックの変数は static で、信号として置く。N-15) を `env = 親のフレーム` で確保し、親のフレームを `retain` する。子は親 (とさらに外側) の automatic 変数を `AutoPlace { up: 1.. }` で読み書きできる。子の終了で `release` する。M1 は `join` だけなので親は子より長く生きるが、参照数は `join_none` (M7) で親が先に終わる場合のために最初から持つ。
 - **上限** (R-7): スレッドごとの呼び出しの深さ (`--max-call-depth`、既定 10000) と、`FrameArena` の合計 (`--max-frame-words`、既定 2^26 ワード = 512 MiB) を超えたら `RT` エラー (終了コード 3)。interp は Rust の再帰を使わない (§6.6) ので、深い再帰でもプロセスが落ちない。
 - 関数呼び出しもタスク呼び出しも `Terminator::Call` (§5.2)。違いは、タスクの本体には中断点がありうることだけ。
 
@@ -746,7 +760,7 @@ pub struct DriverInfo { pub target: SignalId, pub kind: DriverKind /* ContAssign
   - `inout` は M1 では `UN` 診断 (M2)。
 
 ### 5.7 MIR の検証器 (`svsim-mir::verify`)
-mirgen が作ったすべての MIR に対してテストで走らせる (T14c)。検査項目: 命令の型と幅の整合、ブロック・一時値・automatic・スロットの参照の範囲、関数と `SysArgs` の本体に中断点が無い (§5.2)、`SysArgs` の本体に `Store` (`SubrStatic` 以外の信号へ)・`ScheduleNba`・`Trigger`・`Strobe`・`Monitor` が無い (B-2)、`AutoPlace.up` が env の段数を超えない、`Call` の引数の数と型が `Func.params` と合う。
+mirgen が作ったすべての MIR に対してテストで走らせる (T14c)。検査項目: 命令の型と幅の整合、ブロック・一時値・automatic・スロットの参照の範囲、関数と `SysArgs` の本体に中断点が無い (§5.2)、`SysArgs` の本体に `Store` (`SubrStatic` 以外の信号へ)・`ScheduleNba`・`Trigger`・`Strobe`・`Monitor` が無い (B-2)、`AutoPlace.up` が env の段数を超えない、`Call` の引数の数と型が `Func.params` と合う。`WaitStatic` は `ContAssign`/`PortConn` の本体だけ、`Return` は `Func` の本体だけ、`Halt` は `Proc` の本体だけ、`Fork.children` の各 `Proc` が `ForkChild` でその `parent` が自分 (N-13)。
 
 ---
 
@@ -795,13 +809,16 @@ pub trait Backend {
     /// 中断しない関数 (M1 では FuncKind::SysArgs) を、確保済みのフレーム frame の上で最後まで実行する (B-2)。
     /// runtime は Postponed からこれを呼び、結果の一時値 (FuncKind::SysArgs の args) を書式化する。
     /// 呼び出し先の利用者関数の活性化は backend 内部のスタックで扱う (中断しないのでスナップショットに入らない)。
-    fn run_func(&mut self, f: FuncId, inst: InstId, frame: FrameRef, cx: &mut RtCtx<'_>) -> Result<(), RuntimeError>;
+    /// 利用者関数の中の $finish/$stop は FuncOutcome で返す (N-7)。
+    fn run_func(&mut self, f: FuncId, inst: InstId, frame: FrameRef, cx: &mut RtCtx<'_>) -> Result<FuncOutcome, RuntimeError>;
 }
+pub enum FuncOutcome { Done, Finish { verbosity: u8 }, Stop }
 pub enum Suspend {
     Delay { ticks: u64 },     // R-14: 0 なら Inactive、>0 なら now+ticks のスロットの Active
     Wait { sens: SensId },    // 動的な待ち合わせ。SensList はスレッドの最上位の活性化の inst で実体に変える
     WaitStatic,               // 連続代入・ポート接続: 静的な感度で起こされるまで眠る (resume は entry)
-    Join,                     // Fork: 子は cx.spawn で起動済み。join_pending が 0 になったら Active へ
+    Join,                     // Fork: 子は cx.spawn で起動済み。join_pending が 0 になったら Active へ。
+                              // 返した時点で 0 (子が 0 個の fork) なら runtime は即座に Active の末尾へ入れる (N-6)
     Done,                     // Halt。fork の子なら親の join_pending を 1 減らす。スレッドとフレームを返す
     Finish { verbosity: u8 }, // $finish(n) (§20.2)
     Stop,                     // $stop (バッチ、§6.4)
@@ -825,10 +842,13 @@ impl RtCtx<'_> {
     // ---- 信号 ----
     /// 値が変われば、静的な感度 (ProcInstId 順) → 動的な待ち合わせ (登録順) の順にスレッドを起こす (§6.5 規則 2)。
     /// Postponed モードでは SubrStatic 以外の信号への書き込みを RT エラーにする (書かない)。
+    /// SubrStatic への書き込みは値を書くだけで、待ち合わせも静的な感度も起こさない (N-7)。
     pub fn store(&mut self, dst: ResolvedPlace, src: ValueRef<'_>) -> Result<(), RuntimeError>;
     /// delay = 0 なら今のスロットの NBA、> 0 なら now+delay のスロットの NBA に予約する。
-    pub fn schedule_nba(&mut self, dst: ResolvedPlace, src: ValueRef<'_>, delay: u64);
-    pub fn trigger(&mut self, ev: SignalId);
+    /// Postponed モードでは RT エラー (予約しない)。now+delay が SimTime を溢れたら予約せず RT 警告を 1 回 (N-7, N-14)。
+    pub fn schedule_nba(&mut self, dst: ResolvedPlace, src: ValueRef<'_>, delay: u64) -> Result<(), RuntimeError>;
+    /// Postponed モードでは RT エラー (起こさない。N-7)。
+    pub fn trigger(&mut self, ev: SignalId) -> Result<(), RuntimeError>;
     // ---- スレッドと活性化 (B-1) ----
     pub fn current(&self) -> ThreadId;
     pub fn top(&self, th: ThreadId) -> &Activation;
@@ -862,6 +882,10 @@ impl<B: Backend> Simulation<B> {
 pub struct SimOptions { pub sched_order: SchedOrder /* Fifo | Reverse、§6.5 */, pub fuel: u64, pub max_delta: u64,
                         pub max_call_depth: u32, pub max_frame_words: u64, pub max_time: Option<SimTime> }
 ```
+- **値の型** (N-19。中身は T13 が決めて §6.2 の API とともに固定する): `ValueRef<'a> { ty: VType, words: &'a [u64] }`、`ValueMut<'a> { ty: VType, words: &'a mut [u64] }` は M0 のプレーン分離の配置のまま (4 値は aval/bval の 2 プレーン、2 値は 1 プレーン、実数は 1 ワード)。アリーナ上かフレーム上かは区別しない (呼ぶ側がスライスを渡す)。`SysArgValue<'a>` は `Value(ValueRef)` / `Str(&[u8])` (文字列リテラル) / `Scope(MirScopeId)` (`%m` 用) / `Empty` (`$display(a,,b)` の空の引数)。`SysOutcome` は `Continue` / `Finish { verbosity }` / `Stop` / `Error(RuntimeError)`。
+- **Postponed での利用者関数の副作用** (N-7): 合成関数 (`SysArgs`) の本体の禁止事項は検証器 (§5.7) が見るが、そこから呼んだ利用者関数の中の NBA・`->ev` は実行時に到達しうる。上記のとおり `schedule_nba`/`trigger` は Postponed で `RT` エラーを返し、`$finish`/`$stop` は `FuncOutcome` で runtime に伝わる (runtime はそのスロットの残りの Postponed の処理をせずに終える。V-22 と同じ扱い)。
+- **システムタスクの委譲先** (N-9): `RtCtx::sys_task`/`sys_func`/`strobe`/`monitor` と Postponed の手順は、`svsim-runtime::systask` (T16 の担当) の関数に委譲する。委譲先のシグネチャ (`systask::run_postponed` 等) は `RtCtx`・`MirDesign` の型が決まった後でないと書けないので、T1 ではなく **T13 が `systask/mod.rs` にスタブとして確定**させ、T16 が中身を書く。
+- **VCD のフック** (N-10): `store` と NBA の反映で変化した信号を記録する dirty リスト (VCD が有効なときだけ記録し、無効なら費用 0) と、Postponed の最後に VCD を呼ぶフックは T13 が作る。T17 はそれを使うだけ。`$dumpvars` 等 (T16) は `vcd.rs` (T1 のスタブ、T17 の中身) の関数を呼ぶ。
 **責任の分担** (R-4 の 3):
 | 持ち物 | runtime (`SchedState`/`FrameArena`) | backend (interp/JIT) |
 |---|---|---|
@@ -887,8 +911,7 @@ pub struct Thread {
     pub stack: Vec<Activation>,        // [0] はプロセス本体か fork の子。以降はサブルーチンの呼び出し
     pub parent: Option<ThreadId>,      // fork の子なら親
     pub join_pending: u32,             // Fork で起動して、まだ終わっていない子の数
-    pub wait_gen: u32,                 // 待ち合わせの世代 (起きるたびに 1 増やす)
-    pub registered: Vec<SignalId>,     // 今の待ち合わせで登録した信号 (R-2)
+    pub registered: Vec<SignalId>,     // 今の待ち合わせで登録した信号 (R-2)。世代は Thread ではなく ID の枠 (gens) に持つ (N-1)
     pub permanent: bool,               // プロセス本体のスレッド (initial 以外は終わらない)
 }
 #[derive(Clone)]
@@ -898,7 +921,8 @@ pub struct SchedState {
     nba: Vec<NbaUpdate>, nba_values: Vec<u64>,          // 値はワード列にコピー (ポインタを持たない)
     future: BTreeMap<SimTime, TimeSlot>,                 // TimeSlot { active: Vec<ThreadId>, nba: Vec<NbaUpdate>, values } (M1。時間ホイールは M5)
     threads: IndexVec<ThreadId, Option<Thread>>, free_threads: Vec<ThreadId>,  // 空きの ID は LIFO で再利用 (決定的)
-    proc_threads: IndexVec<ProcInstId, ThreadId>,
+    gens: IndexVec<ThreadId, u64>,   // 待ち合わせの世代。ID の枠ごとに持ち、ID を再利用しても戻さない。単調増加の u64 (N-1)
+    proc_threads: IndexVec<ProcInstId, Option<ThreadId>>, // 終わったスレッド (initial) は None (N-6)
     waits: IndexVec<SignalId, WaitList>,
     queued: Vec<bool>,                                   // ThreadId ごと: 同じスレッドを Active に二重に入れない
     postponed: Vec<(FuncId, InstId)>,                    // このスロットの $strobe (予約順)
@@ -906,10 +930,11 @@ pub struct SchedState {
     delta: u64,
 }
 #[derive(Clone)] pub struct WaitList { entries: Vec<WaitEntry>, dead: u32 }
-#[derive(Clone)] pub struct WaitEntry { th: ThreadId, gen: u32, edge: EdgeFilter }
+#[derive(Clone)] pub struct WaitEntry { th: ThreadId, gen: u64, edge: EdgeFilter }
 ```
-- **スレッド**: プロセス本体のスレッドは時刻 0 に `proc_insts` の順に作る。fork の子は `spawn` で作り、`Done` で ID とフレームを返す。待ち合わせ・キューの要素はすべて `ThreadId` (B-1)。
-- **待ち合わせ** (R-2): `Suspend::Wait { sens }` を受けたら、`SensList` の各項目を最上位の活性化の `inst` で実体の信号に変えて、その信号の `WaitList` の末尾に `(th, wait_gen, edge)` を足し、`registered` に記録する。信号が (edge の条件を満たして) 変化したら、世代が一致する登録のスレッドを登録順に起こし、そのスレッドの `wait_gen` を 1 増やし、`registered` の各信号の `dead` を 1 増やす (他の信号の登録は世代の不一致で無効になる)。
+- **スレッド**: プロセス本体のスレッドは時刻 0 に `proc_insts` の順に作る。fork の子は `spawn` で作り、`Done` で ID とフレームを返す。`initial` のスレッドが終わったら `proc_threads` を `None` にする (静的な感度で起こすのは終わらない連続代入・ポート接続のスレッドだけ。N-6)。待ち合わせ・キューの要素はすべて `ThreadId` (B-1)。
+- **待ち合わせ** (R-2): `Suspend::Wait { sens }` を受けたら、`SensList` の各項目を最上位の活性化の `inst` で実体の信号に変えて、その信号の `WaitList` の末尾に `(th, gens[th], edge)` を足し、`registered` に記録する。信号が (edge の条件を満たして) 変化したら、世代が一致する登録のスレッドを登録順に起こし、`gens[th]` を 1 増やし、`registered` の各信号の `dead` を 1 増やして `registered` を空にする (他の信号の登録は世代の不一致で無効になる)。
+  - **世代は ID の枠に持つ** (N-1): `gens` は `threads` と別の表で、スレッドが `Done` になって ID を返しても値を戻さず、同じ ID で作り直したスレッドは続きの値から使う。`Done` のときも `gens[th]` を 1 増やし、`registered` の各信号の `dead` を増やす。これで、終わったスレッドの古い登録が同じ ID の新しいスレッドを起こすことはない。`u64` なので一周しない (毎ナノ秒 1 回起きても 500 年以上)。v2 の `Thread.wait_gen: u32` は削除した。B-4 に「`@(a or b)` で `a` で起きて終わった fork の子の ID を再利用したスレッドが、`b` の変化で起きない」を入れる。
   - **詰め直し**: 登録を足すとき、または走査するときに `dead * 2 > entries.len()` かつ `entries.len() >= 8` なら、無効な登録を順序を保って取り除く (`retain`。`swap_remove` は使わない)。これで各リストの長さは「有効な登録の 2 倍 + 8」以下に保たれる。決定的。B-4 に「`always @(a or b)` で `a` だけが 10^5 回変化しても `b` のリストの長さが一定以下」を入れる。
 - **静的な感度**: `static_sens[sig]` の `ProcInstId` のスレッドを、まだ入っていなければ Active に入れる (`queued`)。起きたら `entry` から再実行する。
 - **代入内遅延の NBA** (`a <= #d b`) は `future[now+d].nba` に入れ、そのスロットの NBA 領域で反映する。
@@ -937,7 +962,7 @@ pub struct SchedState {
 4. NBA は予約した順に一括で反映する (§4.6 の要求を含む。§6.2)。
 5. Postponed は `$strobe` を予約順、その後に `$monitor`。
 6. fork の子は `spawn` の順 (ソースの順) で Active の末尾に入る。親は `Join` で中断し、子が全部 `Done` になったら Active の末尾に入る。
-7. **逆順モード** `--sched-order=reverse` (R-10): 競合 (race) の検出用。Active からの取り出しを末尾から (LIFO) にし、Inactive → Active の移し替えと、1 回の書き込みで起きるスレッドの並びを逆にする。**NBA の反映順 (規則 4) と begin-end の中の順は変えない** (§4.6 は守る)。§4.7 の範囲の別の決定的な順序なので、競合の無い設計なら出力は通常順と同じになる。差分テストは全設計を両方の順で実行し、出力が同じことを確かめる (§9.3、B-5)。
+7. **逆順モード** `--sched-order=reverse` (R-10、N-4): 競合 (race) の検出用。**挿入は通常順と同じ** (規則 2・3・6 の並びのまま Active の末尾に入れる) で、**Active からの取り出しだけを末尾から (LIFO)** にする。並びを逆にしてから LIFO で取り出すと打ち消し合って通常順に戻る (v2 の誤り) ので、並びは逆にしない。これで、1 回の書き込みで起きたスレッドどうしも、Inactive から移したスレッドどうしも、通常順と逆の順で実行される (実装は `SchedState` の取り出し 1 か所)。**NBA の反映順 (規則 4) と begin-end の中の順は変えない** (§4.6 は守る)。§4.7 の範囲の別の決定的な順序なので、競合の無い設計なら出力は通常順と同じになる。差分テストは全設計を両方の順で実行し、出力が同じことを確かめる (§9.3、B-5)。`--sched-order=shuffle:<seed>` (同じ領域の中を決定的な乱数で並べ替える) は任意 (余裕があれば T13)。
 
 この順序は Icarus と一致するとは限らない。差分テストの設計は**競合のないもの**にし (§9.2)、逆順モードで機械的に検査する。M6 では、この規則をパーティションの番号を含むキーに一般化し、シングルスレッドでも同じキーで実行する。
 
@@ -952,7 +977,7 @@ impl Backend for Interp {
 - MIR のブロックを順に実行する (MIR 自体が線形の命令列なので、別のバイトコードには変換しない)。
 - **Rust の再帰を使わない** (R-7): 実行はスレッドの最上位の活性化を見るループで、`Call` は「引数を評価 → フレームを確保 → 引数を書く → `push_call` → 呼び出し先の entry へ」、`Return` は「戻り値・output を `call_block` の `Call` の `ret`/`outs` に書く → `release_frame` → `pop_call` → `next` へ」。最下段の活性化の `Halt` で `Suspend::Done`。`run_func` では活性化を `func_stack` に積む (中断しないので `SchedState` に置かない)。
 - 幅 ≤ 64 は層 1 (`L64` と `_l64` 関数)、幅 > 64 は層 2 のスライスカーネルを、アリーナまたはフレーム上のビューで呼ぶ (`WordArena::disjoint_mut` で dst と src を同時に取る。フレームどうし・アリーナとフレームの組も同様の補助を `FrameArena` に用意する)。
-- 燃料 (命令数) を持ち、0 になったら `Suspend::Error(Fuel)` を返す。**同じ時刻のデルタの回数の上限** (`--max-delta`、既定 10^6) も設け、0 遅延の無限ループを `RT` エラーにする (Icarus はこの場合止まらない)。
+- 燃料 (命令数) を持ち、0 になったら `Suspend::Error(Fuel)` を返す。**同じ時刻のデルタの回数の上限** (`--max-delta`、既定 10^6) も設け、0 遅延の無限ループを `RT` エラーにする (Icarus はこの場合止まらない)。デルタ 1 回 = 同じ時刻のスロットで Inactive または NBA を Active に移した (反映した) 1 回 (N-14。数えるのは runtime)。`now + ticks` が `SimTime` を溢れる遅延 (負の遅延を符号なしとして解釈した場合等、V-31) は、未来のスロットに入れず (その事象は起きない) `RT` 警告を 1 回出す (N-14)。
 - インタプリタは状態を持たない (`Scratch` と `func_stack` は作業領域だけ)。スレッドの状態はすべてアリーナ・フレーム・`SchedState` にある。
 - 実行時に確保しない (§2.6)。
 
@@ -990,6 +1015,7 @@ svsim mir [オプション] <ファイル>... [--dump]             MIR の表示
 - **filelist の書き方** (R-18): 行注釈 `//` とブロック注釈 `/* */`、環境変数 `$VAR`・`${VAR}` の展開 (未定義はエラー `DR`)、空白・改行区切り。`#` で始まる行の扱い (暫定: 行注釈) と、`-f` の中の相対パス (ファイル名と `+incdir+`) の基準 (暫定: `-f` はカレントディレクトリ、`-F` は filelist のディレクトリ) は [要VCS確認 V-39]。
 - 意味のない VCS のオプション (`-full64`、`-debug_access+all`、`-kdb`、`-lca` 等) は警告して無視する (PLAN §10.4)。それ以外の未知のオプションはエラー (終了コード 2)。
 - `+` で始まり上のどれでもない引数は plusarg として `$test$plusargs`/`$value$plusargs` に渡す。
+- **フロントエンドのスタック** (N-5): driver はプリプロセス〜パース〜sema〜エラボ〜mirgen を、大きなスタックのスレッド (`std::thread::Builder::stack_size`、既定 256 MiB。仮想メモリの予約なので安い) で実行する。並列パースのワーカーも同じ大きさにする。コーパスの runner も driver の同じ関数を通すので同じ。上限ちょうどの式が debug ビルドで全段を 8 倍以上の余裕で通る大きさを T7 が測って決める。
 - **大きな入力** (R-24): driver はファイルを読む前に大きさを確かめ、`SourceFile` の上限 (4 GiB) を超えるものは `DR` 診断にする (panic させない)。
 - **診断の総数** (R-31): 全段階のエラー診断が `--max-errors` に達したら、その段階の終わりで打ち切り、件数を 1 行で報告する。
 
@@ -1035,6 +1061,7 @@ M0 の `judge` は `target` までの全段階で 1 つの判定を出すので�
 | `should_fail`、`s < target` | `Pass` | `AsExpected` (後の段階で落ちるのが正しい) |
 | `should_fail`、`s < target` | `Fail` | **`EarlyFail`** (早すぎる失敗。`AsExpected` に数えない。ケース ID と最初の診断をログに残す) |
 
+- **行の優先順位** (N-8): 表は**上から順に、最初に一致した行**で判定する。したがって UVM の `Skipped` は「対象外」、それ以外の `Skipped` は `Undetermined` (分母に入る)。
 - 段階 s の**合格率** = `AsExpected` の件数 / 対象 (`s ≤ target`、UVM 以外) の件数。
 - `Verdict` に `EarlyFail` を足す (段階判定だけで使う)。
 - `summary.json` に段階別の集計 (`stage_verdicts: { "preprocess": { "as_expected": n, "unexpected": n, "early_fail": n, "undetermined": n, "excluded": n }, "parse": {...}, ... }`) と、ケースごとの段階判定を足す。test-planner が独立に検算できるよう、規則はこの表だけで決まる。
@@ -1051,7 +1078,8 @@ sv-tests は大半が SV の機能のテストで、M1 のパーサの範囲 (Ve
 - **規則**: ファイルを 1800-2023 のキーワード表で字句解析し、(a) 1364-2005 に無いキーワード、(b) SV にしか無い演算子・区切り (`++ -- += -= *= /= %= &= |= ^= <<= >>= <<<= >>>= :: '{ ' ( (キャスト) ->> ==? !=? ##` 等)、(c) `'0 '1 'x 'z` のどれも含まないケース。`uvm` タグのケースは除く。
 - svsim-corpus に `svsim-corpus subset sv-tests --rule m1 > corpus/subsets/sv-tests-m1.txt` を足し、結果 (ケース ID の一覧。ソースの内容は含まない) をコミットする。
 - 見積もり: 計画時の簡易な方法で約 235 件、M1-R のレビュアの独立スクリプトで **239 件** (chapter-22: 72、chapter-20: 35、generic: 27、chapter-9: 26、chapter-5: 24、chapter-6: 20 …)。うち 26 件が `should_fail` で、10 件は `:type: simulation elaboration` (エラボで落ちるのが正しい。Parse の段階判定では Parse が `Pass` なら `AsExpected`)。T7 の実装の結果と大きく (±10% 以上) 違えば、マネージャに報告する。
-- S-1 の分母は、この部分集合のうち `target ≥ Parse` のケース (§8.2 の「対象」)。件数は T7 が記録する。
+- 再レビュー (M1-R2) のレビュアの再集計 (実ファイル、簡易スクリプト) では部分集合は **244 件**で、うち `:type: preprocessing` だけのもの (`target` = Preprocess) が 86 件。
+- S-1 の分母は、この部分集合のうち `target ≥ Parse` のケース (§8.2 の「対象」)。**見込みは約 158 件 (うち `should_fail` 14 件)、90% は 143 件**。chapter-22 の大半は `target` が Preprocess なので S-1 の分母から外れ、P-2 で測られる。正式な件数は T7 の `subset` の結果で決め、見込みと ±10% 以上違えばマネージャに報告する。
 - テスト計画エージェントは、この一覧を独立のスクリプトで検算する。
 
 ### 8.4 sv-tests の `:assert:` 規約
@@ -1109,8 +1137,8 @@ tests/designs/<name>/
   expected.vcd.icarus       (VCD を比べる設計だけ)
   expected.svsim.txt        (known_diff がある場合だけ。sv-sim の期待出力と、差の理由)
 ```
-- 最低 30 本 (受け入れ基準 DT-1/B-1)。カバーする内容: カウンタ (同期・非同期リセット、ロード付き)、同期 FIFO (メモリ配列、full/empty)、シフトレジスタ、LFSR、ALU (`case`)、優先エンコーダ (`casez`/`casex`)、FSM、`$readmemh` のメモリ、タスクでバスを駆動するテストベンチ、ブロッキングとノンブロッキングの使い分け (スワップ)、`#0`、実行時に 0 になる `#d` (R-14)、代入内遅延、名前付きイベント、`wait`、`@(a + b)` と `@(posedge a[i])` (B-2)、`fork`/`join`、`$monitor`/`$strobe` (引数が式のもの)、全表示書式と幅指定、実数演算と `%f %e %g` と `(i/j)+2.0` (R-13)、timescale の組み合わせと `%t`/`$timeformat`、パラメータの上書きと位置・名前のポート接続、ポート幅の不一致、下向きの階層参照と階層名でのタスク呼び出し、X の伝搬 (未初期化、`if`/`case` の X、`?:` の条件 X)、符号付き演算、シフト、範囲外の部分選択、0 除算、`repeat` の X、`@*` の組合せ回路 (左辺に変数の添字があるもの、R-27)、NBA の左辺の動的な添字 (R-27)、`$random(seed)`、plusargs、属性付きの RTL (R-6)。
-- **B-1 の設計** (M1-R B-1、R-8。必須): (1) `return a + f(n-1);` 形の automatic の再帰関数、(2) 同じ automatic タスク (`repeat (n) @(posedge clk)` と代入内遅延を含む) を 2 つのプロセスから同時に呼ぶ、(3) static のタスクの中の `repeat` の回数と代入内遅延が呼び出しごとに別であること (2 プロセスから時刻をずらして呼ぶ)、(4) automatic タスクの中の `fork`/`join` を 2 プロセスから呼び、子が親の automatic 変数を読み書きする (Q-2)、(5) `?:` の条件が X で両方の枝に関数呼び出しがある。
+- 最低 30 本 (受け入れ基準 DT-1/B-1)。カバーする内容: カウンタ (同期・非同期リセット、ロード付き)、同期 FIFO (メモリ配列、full/empty)、シフトレジスタ、LFSR、ALU (`case`)、優先エンコーダ (`casez`/`casex`)、FSM、`$readmemh` のメモリ、タスクでバスを駆動するテストベンチ、ブロッキングとノンブロッキングの使い分け (スワップ)、`#0`、実行時に 0 になる `#d` (R-14)、代入内遅延、名前付きイベント、`wait`、`@(a + b)` と `@(posedge a[i])` (B-2)、`fork`/`join`、`$monitor`/`$strobe` (引数が式のもの)、全表示書式と幅指定、実数演算と `%f %e %g` と `(i/j)+2.0` (R-13)、timescale の組み合わせと `%t`/`$timeformat`、パラメータの上書きと位置・名前のポート接続、ポート幅の不一致、下向きの階層参照と階層名でのタスク呼び出し、X の伝搬 (未初期化、`if`/`case` の X、`?:` の条件 X)、符号付き演算、シフト、範囲外の部分選択、0 除算、`repeat` の X、`@*` の組合せ回路 (左辺に変数の添字があるもの、R-27)、NBA の左辺の動的な添字 (R-27)、`$random(seed)`、`?:` の選ばれない枝と `&&` の短絡される右辺にある `$random` (N-3)、plusargs、属性付きの RTL (R-6)。
+- **B-1 の設計** (M1-R B-1、R-8。必須): (1) `return a + f(n-1);` 形の automatic の再帰関数、(2) 同じ automatic タスク (`repeat (n) @(posedge clk)` と代入内遅延を含む) を 2 つのプロセスから同時に呼ぶ、(3) static のタスクの中の `repeat` の回数と代入内遅延が呼び出しごとに別であること (2 プロセスから時刻をずらして呼ぶ)、(4) automatic タスクの中の `fork`/`join` を 2 プロセスから呼び、子が親の automatic 変数を読み書きする (Q-2。子どうしの同期は信号か名前付きイベントで行い、automatic 変数を `wait`/`@` で待たない: N-2 で M1 は `UN`)、(5) `?:` の条件が X で両方の枝に関数呼び出しがある。
 - **設計集は、sv-sim の実装を読まない別の実装エージェントが書く** (M0 の参照モデルと同じ考え方。M1-T9b)。
 - **競合の禁止**: 同じ時刻に、同じ変数を複数のプロセスが読み書きする設計を入れない (§6.5)。テストベンチの刺激はクロックの反対のエッジ、または NBA で与える。M1b で逆順モードによって機械的に検査する。
 
@@ -1144,13 +1172,13 @@ tests/designs/<name>/
 ### 10.2 M1a
 - **P-1** プリプロセッサの単体テストが §22.3〜§22.14 の各指令にあり (条番号付き)、マクロの引数・既定値・`` ` ` ``・`` `" ``・入れ子・再帰の検出、マクロ本体の中の指令、include の探索順 (§3.2 の 3 段。V-36)・再帰の検出、`` `line``、`` `begin_keywords`` の入れ子、マクロ本体のキーワード化が定義時の表であること (連結の結果だけ使用位置。Q-1、V-37)、`` `ifdef (式)`` の `UN`、`\r\n` と BOM、連結の仮想ファイルが最上位の展開ごとに 1 つであること (R-16) を含む。
 - **P-2** sv-tests の Preprocess 段階: 全 1028 件で panic 0、時間切れ 0。UVM の 104 件は `Skipped`。残り 924 件の **Preprocess の段階判定** (§8.2) で `AsExpected` が **97% 以上 (897 件以上)**。chapter-22 の 75 件は、段階判定で `AsExpected` でないものが 3 件以下で、それぞれに理由が test-report に書かれている (`should_fail` で `target` が Elaborate 以降のもの (22.7、22.9 の 5 件) は、Preprocess が `Pass` なら `AsExpected`)。
-- **S-1** sv-tests の Parse 段階: 全件で panic 0、時間切れ 0。M1 部分集合 (§8.3) のうち `target ≥ Parse` のケースの **Parse の段階判定で 90% 以上**が `AsExpected`。分母の件数、`EarlyFail` の一覧、全体の段階判定の合格率、`Unsupported` の機能別の件数を test-report に記録する (全体には目標なし)。
+- **S-1** sv-tests の Parse 段階: 全件で panic 0、時間切れ 0。M1 部分集合 (§8.3) のうち `target ≥ Parse` のケース (見込み約 158 件、うち `should_fail` 14 件。正式な件数は T7 の `subset` の結果) の **Parse の段階判定で 90% 以上** (158 件なら 143 件以上) が `AsExpected`。分母の件数、`EarlyFail` の一覧、全体の段階判定の合格率、`Unsupported` の機能別の件数を test-report に記録する (全体には目標なし)。
 - **S-2** 構文の単体テスト: §1.3 の「実行」「読んで無視」「構文のみ」の全構文 (属性、min:typ:max、インスタンスの配列、`specparam` を含む。R-6) に、パースの成功例と CST の形 (ノードの種類の木を文字列にしたもの) のゴールドがある。`@(*)`・`@( * )`・`@*` が属性と衝突しないテストがある。
 - **S-3** ロスレス: sv-tests の全ファイル (と include されたファイル) で、§3.2 の規則による再構成が元のバイト列と一致する。パースに成功したファイルでは、CST からの再構成も一致する。
 - **S-4** エラー回復: 壊れた入力のテスト集 (`;` の欠落、`end` の欠落、不正なトークン、途中で終わるファイル 等、20 件以上) で、診断の位置とコードがゴールドと一致し、回復の後の正しい部分が CST に残る。
 - **S-5** 頑健性: sv-tests のファイルを変異させた入力 (トークンの削除・重複・入れ替え、決定的な乱数) で、プリプロセッサとパーサが panic しない (燃料で必ず止まる)。push の CI では 1000 件、`corpus-parse` (定期) では 1 万件以上。
 - **S-6** 性能: 生成した 10 万行の Verilog (モジュール 1000 個) のプリプロセス + パースが release で **3 回の中央値 3 秒以内** (CI の ubuntu-latest で計測。実測値を記録する。R-30)。
-- **S-7** 深い入れ子 (R-7): 括弧の入れ子 10 万段、`begin` の入れ子 10 万段の入力で、パーサが `SY` 診断を出して正常に終わる (プロセスが落ちない)。`max_nesting` ちょうどの入れ子が 2 MiB のスタックのスレッドで通る。
+- **S-7** 深い入れ子 (R-7): 括弧の入れ子 10 万段、`begin` の入れ子 10 万段の入力で、パーサが `SY` 診断を出して正常に終わる (プロセスが落ちない)。`max_nesting` ちょうどの入れ子が 2 MiB のスタックのスレッドで通る。**式の木の深さ** (N-5): 上限 `max_expr_depth` ちょうどの式 (括弧の入れ子と、左結合の連鎖 `a+b+…` の 2 種) を、debug ビルドで driver の API (§7.1 の大きなスタックのスレッド) から `svsim elab`/`mir` 相当の全段に通して正常に終わる。上限を超える連鎖 (10 万項) が `SY` 診断になる。
 - **K-1** §8.6 の持ち越し作業 (M1-T21, T22 の範囲) が済んでいる。`svsim-corpus discover sv-tests --strict` が 1028 件で終了コード 0。
 - **VC-1** VCS 確認用テスト集 (§11) がそろい、`icarus-golden` ジョブで V 版が Icarus で実行できる (Icarus との差は記録するだけ)。README に VCS での実行手順がある (`$stop` の対話待ちを避ける方法を含む。R-19)。マネージャがユーザに渡せる状態。
 - **DT-1** 設計集の基盤: `tests/designs/` に 30 本以上 (§9.2 の B-1 の設計 5 本を含む)、`icarus-golden` ジョブが緑 (期待出力がコミット済みで、作り直したものと一致)。比較器 (`svsim-difftest`) の単体テスト (正規化、VCD の比較) がある。`icarus-designs` ジョブを `gh api` (REST) で起動して成果物を取得する手順が README にあり、マネージャが 1 回成功させている。
@@ -1159,7 +1187,7 @@ tests/designs/<name>/
 - **B-1** 差分テスト: `tests/designs/` の全設計 (30 本以上) で、sv-sim の出力が期待出力と一致する (`known_diff` は §12 の ID 付きのものだけ)。VCD を比べる設計 (5 本以上) で、VCD の比較も一致する。§9.2 の B-1 の設計 5 本を含む。
 - **B-2** 幅・符号の単体テスト: §11.6.1 の表の全行、§11.8.1 の符号の規則、代入文脈、比較の中の拡張、混在 (M0 §3.5.1)、実数の混在 (§11.8.2 の例外: `(i/j)+2.0`、`a + b*2.0` で a, b が 8 ビット。R-13)、複製の回数 0 (R-32) について、「式 → 各ノードの (幅、符号、2/4 値)」と挿入された変換ノードのゴールドがある。
 - **B-3** 定数評価: パラメータ、範囲、定数関数 (呼び出しの深さの上限を含む)、`$clog2` を、`svsim-logic` の結果と比べるテストがある。
-- **B-4** スケジューラの単体テスト (モックの Backend、MIR は手で組む): 領域の順序 (Active → Inactive → NBA → Postponed、NBA から Active への戻り)、`#0` と実行時に 0 になる遅延が Inactive に入ること (R-14)、同じ時刻の複数の NBA の順序 (§4.6)、`$monitor`/`$strobe` の時期と Postponed での `run_func` の呼び出し、`$finish` での停止、§6.5 の各規則 (静的 → 動的の順、R-21)、逆順モードで NBA の順序が変わらないこと、待ち合わせのリストの長さの上限 (片方の信号だけが 10^5 回変化、R-2)、`spawn`/`Join`/`Done` による join のカウント、フレームの割り当てが決定的で再利用されること、Postponed での信号への書き込みが `RT` エラーになること。
+- **B-4** スケジューラの単体テスト (モックの Backend、MIR は手で組む): 領域の順序 (Active → Inactive → NBA → Postponed、NBA から Active への戻り)、`#0` と実行時に 0 になる遅延が Inactive に入ること (R-14)、同じ時刻の複数の NBA の順序 (§4.6)、`$monitor`/`$strobe` の時期と Postponed での `run_func` の呼び出し、`$finish` での停止、§6.5 の各規則 (静的 → 動的の順、R-21)、逆順モードで NBA の順序が変わらないこと、待ち合わせのリストの長さの上限 (片方の信号だけが 10^5 回変化、R-2)、`spawn`/`Join`/`Done` による join のカウント、フレームの割り当てが決定的で再利用されること、Postponed での信号への書き込み・NBA・`->ev` が `RT` エラーになること (N-7)、**`@(a or b)` で `a` で起きて終わった fork の子の ID を再利用したスレッドが `b` の変化で起きないこと** (N-1)、**1 回の書き込みで起きる 3 つのスレッドの実行順が fifo と reverse で互いに逆になること** (N-4)、子が 0 個の fork で親が止まらないこと (N-6)、デルタの数え方と `--max-delta` (N-14)、溢れる遅延の事象が起きないこと (N-14)。
 - **B-5** 決定性: 全設計を 2 回実行して出力が同じ。終了時の `WordArena`・`FrameArena` の `content_hash` も同じ。`--jobs 1` と `--jobs 4` (並列パース) で出力が同じ。**全設計で `--sched-order=fifo` と `reverse` の出力が同じ** (R-10)。
 - **B-6** コーパス: sv-tests の Elaborate と Simulate を全件で実行し、panic 0。最終判定と段階判定の合格率、`Unsupported` の機能別の件数を記録する (目標なし。M2 以降で目標を置く)。ivtest の計測結果 (§8.5、Compare なし) も記録する。
 - **B-7** 未対応の構文 (§1.3 の「構文のみ」) が、sema/エラボで `UN` 診断になる (panic しない)。各構文に 1 件以上のテスト。
@@ -1230,7 +1258,7 @@ tests/vcs-check/
 
 ---
 
-## 12. VCS 確認リスト (追加分 V-19〜V-39)
+## 12. VCS 確認リスト (追加分 V-19〜V-41)
 M0 の V-1〜V-18 (M0 plan §11) はそのまま有効。M1 で次を追加する。暫定の挙動で実装し、テストに `[要VCS確認 V-n]` を付ける。
 
 | ID | 確認する挙動 | 暫定の挙動 (sv-sim) | 他実装の情報 | 本計画の箇所 |
@@ -1255,6 +1283,8 @@ M0 の V-1〜V-18 (M0 plan §11) はそのまま有効。M1 で次を追加す�
 | V-36 | `` `include "f"`` の探索順: カレントディレクトリ、include している側のファイルのディレクトリ、`+incdir+` の順位 (同名のヘッダを 3 か所に置いて、どれが選ばれるか) | (1) カレント (2) includer のディレクトリ (3) `+incdir+` | Icarus は既定で (2) を探さない (`-grelative-include` のときだけ)。規格は「カレント、次に利用者指定」(記憶) | §3.2 |
 | V-37 | マクロ本体のトークンのキーワード化: `` `begin_keywords "1364-2005"`` の中で定義したマクロを 1800 の区間で使った場合 (とその逆)。連結で作った綴りの場合 | 定義時の表 (連結の結果だけ使用位置の表)。Q-1 | slang は定義時の字句種別を使う (連結の結果だけ現在の版) | §3.1 |
 | V-38 | min:typ:max 式 (`#(1:2:3)`、`(a:b:c)`) の既定の選択。`+mindelays`/`+maxdelays` は M1 では扱わない | typ | — | §3.5, §4.3 |
+| V-40 | タスクの output/inout の実引数に動的な添字がある場合 (`t(mem[i])`) の書き戻し先: 呼び出し時の添字か、戻るときの添字か (タスクの中で時間を消費し、その間に `i` が変わる場合) | 呼び出し時の添字 (N-16) | — | §5.2 |
+| V-41 | `@(posedge a[i])` で `a` は変わらず `i` だけが変わり、式の値の LSB が 0→1 になった場合に起きるか | 起きる (式の値の変化として扱う。N-17) | — | §5.2 |
 | V-39 | filelist: `#` で始まる行 (注釈か)、`-f` の中の相対パス (ファイル名と `+incdir+`) の基準 (カレントか filelist のディレクトリか)、`-F` との違い、環境変数の展開 | `//` と `/* */` は注釈、`#` の行は暫定で注釈、`-f` はカレント基準、`-F` は filelist のディレクトリ基準、`$VAR`/`${VAR}` を展開 | — | §7.1 |
 
 既知の Icarus と規格の違い (差分テストの `known_diff`): **V-8** (`?:` の z/z。Icarus は z、sv-sim は規格どおり X。M0 の決定 R-10)。M1 の実装中に見つかったものは、マネージャがこの表に追加する。
@@ -1288,10 +1318,10 @@ M0 の V-1〜V-18 (M0 plan §11) はそのまま有効。M1 で次を追加す�
 | ID | 内容 | 変更範囲 | 依存 | 規模 |
 |---|---|---|---|---|
 | **M1-T14a** | MIR の定義 (§5.1〜§5.4 の型: `MirDesign`、`SpecInfo`/`InstInfo`/`SlotEntry`、`Proc`/`Func`/`Body`/`Inst`/`Terminator`、`SensList`、`FrameLayout`)、配置の補助 (`ArrayLayout` のメソッド、`ConstPool`)、**`FormatSpec` と `parse_format`** (R-4)、**システムタスク・関数の表** (`SysTaskId`/`SysFuncId`、名前、引数の規則)、MIR の検証器 (§5.7) とテキスト表示 | `crates/svsim-mir/src/{ir,layout,fmt,systask,verify,print}.rs`、`tests/*.rs` | T1 | L |
-| **M1-T13** | ランタイムの核: `SimTime`、領域、`SchedState` (§6.3: スレッド、活性化、待ち合わせの詰め直し (R-2)、静的な感度)、`FrameArena` (§5.4)、`Backend`/`Suspend`/`RtCtx` (§6.2 の API 一覧の全部)/`Simulation`、Postponed の手順 (`systask::run_postponed` を呼ぶ)、スナップショット、§6.5 の順序と逆順モード、デルタの上限、`OutputSink`。モックの Backend によるテスト (B-4) | `crates/svsim-runtime/src/{sched,thread,frame,wait,ctx,sim,output,snapshot}.rs`、`tests/sched_*.rs` | T14a | L |
+| **M1-T13** | ランタイムの核: `SimTime`、領域、`SchedState` (§6.3: スレッド、活性化、待ち合わせの詰め直し (R-2)、静的な感度)、`FrameArena` (§5.4)、`Backend`/`Suspend`/`RtCtx` (§6.2 の API 一覧の全部)/`Simulation`、Postponed の手順 (`systask::run_postponed` を呼ぶ)、スナップショット、§6.5 の順序と逆順モード、デルタの上限、`OutputSink`。モックの Backend によるテスト (B-4) | `crates/svsim-runtime/src/{sched,thread,frame,wait,ctx,sim,output,snapshot}.rs`、`systask/mod.rs` (委譲先のスタブのシグネチャのみ。N-9)、`tests/sched_*.rs` | T14a | L |
 | **M1-T15a** | インタプリタ (1): 命令と演算 (層 1/層 2 の呼び分け)、`SigPlace`/`AutoPlace` の評価と `ResolvedPlace`、選択・配列 (`ArrayLayout` 経由)、`Branch` (unknown 枝)/`Switch`/`Delay`/`WaitEvent`/`WaitStatic`/`Halt`、`SysTask`/`SysFunc` の引数の受け渡し、燃料。手で組んだ MIR でのテスト (幅 65/128/1000 を含む) | `crates/svsim-interp/src/{exec,ops,place}.rs`、`tests/exec_*.rs` | T13, T14a | L |
 | **M1-T16** | システムタスク: 書式化 (`%e %f %g %t %m %s %c` 等。解析は T14a)、`$display` 系、`$strobe`/`$monitor` の Postponed の処理 (`run_postponed`: フレームの確保、`run_func`、書式化、`$monitor` の比較)、`$finish`/`$stop`、時間、`$timeformat`/`$printtimescale`、`$random` (Annex N)、`$readmemh/b`、plusargs、VCS 固有タスクの no-op | `crates/svsim-runtime/src/systask/**`、`tests/systask_*.rs` | T13, T14a | L |
-| **M1-T10** | HIR の定義と CST → HIR (宣言、スコープ、**2 パスの名前解決と前方参照の規則** (R-5)、暗黙のネットと再宣言のエラー、`UN` 診断 (B-7)、automatic 変数の参照の制限 (R-17)) | `crates/svsim-sema/src/{hir,lower,resolve,codes}.rs`、`tests/lower_*.rs` | T6a, T6b (R-11) | L |
+| **M1-T10** | HIR の定義と CST → HIR (宣言、スコープ、**2 パスの名前解決と前方参照の規則** (R-5)、暗黙のネットと再宣言のエラー、`UN` 診断 (B-7)、automatic 変数の参照の制限 (R-17)) | `crates/svsim-sema/src/{hir,lower,resolve,codes}.rs`、`tests/lower_*.rs` | T3, T6a, T6b (R-11、N-18) | L |
 | **M1-T15b** | インタプリタ (2): `Call`/`Return` (活性化の列、フレームの確保・解放、引数の受け渡しと書き戻し、static/automatic)、`Fork` (`spawn`、`AutoPlace.up` で親のフレーム)、`run_func` (`func_stack`)、呼び出しの深さ・フレームの上限 (R-7)。手で組んだ MIR で B-1 の 5 つの状況と深さ 10000 の再帰をテストする | `crates/svsim-interp/src/{call,fork,func}.rs`、`tests/call_*.rs` | T15a | M |
 | **M1-T17** | VCD の出力 (§6.7。コラプスした信号の別名を含む) | `crates/svsim-runtime/src/vcd.rs`、`tests/vcd_*.rs` | T13, T14a | S |
 | **M1-T11** | 型検査 (§4.3、§4.4。R-13 の例外、R-32 の複製、`TExpr.effects`) と定数評価 (§4.2。呼び出しの深さの上限)。リテラルの診断 (V-11、V-18、`MAX_WIDTH`)。B-2、B-3 のテスト | `crates/svsim-sema/src/{typeck,consteval,types}.rs`、`tests/typeck_*.rs`、`tests/consteval_*.rs` | T10, T14a | L |
@@ -1330,19 +1360,22 @@ M0 と同じ運用 (最大 4 本、波ごとにマネージャがレビュー・
 - **T1**: 各 crate の `lib.rs` に、後続タスクが使う全モジュールを宣言しておく (M0 の T3a と同じ)。後続タスクは担当ファイルだけを編集する。スタブには `//!` の 1 行説明を付ける。ファイルの一覧は §13.1 の変更範囲の列 (R-28)。`svsim-difftest` は sv-sim の crate に依存させない。
 - **T2**: キーワード表は Annex B と §22.14 の版の対応から作る。表の出典 (どの版でどのキーワードが追加されたか) をコメントに書く。Verilator や slang の表を写さない (ライセンスと独立性のため。必要なら照合だけ行う)。
 - **T3**: マクロの細部 (引数の中の括弧・文字列・`{}` の扱い、既定値の空、`` `" `` の中の `` `\`" ``、本体の中の指令) は sv-tests の 22.5.1 系の 26 件を手がかりにする。規格の記述が確認できない点は推測で決めず、マネージャに質問する。キーワード化 (Q-1) で sv-tests の 22.14 系に区別できるケースがあれば報告する。
-- **T4**: `max_nesting` の既定値 (案 512) は、上限ちょうどの入れ子 (括弧、`begin`、`if` の連鎖の 3 種) を `std::thread::Builder::stack_size(2 << 20)` のスレッドでパースするテストで決める。通らなければ下げて報告する (R-7)。
+- **T4**: `max_expr_depth` (既定 2048) の数え方 (式のノードごとに子の深さの最大 + 1) も T4 のパーサの基盤に入れ、T5 の Pratt のループで左結合の連鎖ごとに数える (N-5)。`max_nesting` の既定値 (案 512) は、上限ちょうどの入れ子 (括弧、`begin`、`if` の連鎖の 3 種) を `std::thread::Builder::stack_size(2 << 20)` のスレッドでパースするテストで決める。通らなければ下げて報告する (R-7)。
 - **T5**: `**` の結合性と、単項演算子と `**` の優先順位は、sv-tests の chapter-11 と ivtest のゴールドで確認し、決めたことを報告に書く。属性 (`(*`) と `@(*)` の区別のテストを書く (R-6)。
 - **T7**: 段階判定 (§8.2) は `stage.rs` に純関数 `stage_verdict` として置き、§8.2 の表の全行に単体テストを付ける。M0 の `judge` のテスト (TC77 等) は最終判定の規則に合わせて更新し、変えた行を報告する。filelist の `#` の扱いと相対パスの基準は V-39 の暫定 (§12) に従う。
 - **T8**: M0 付録 A の SV 断片は要旨なので、完全なテストに書き起こす。SV 版の項目を Verilog 版にも入れられるものは両方に入れる (A-1, A-3)。`provisional.txt` の値は M0 plan §11 と本計画 §12 の暫定から写す。曖昧な点はマネージャに質問する。`got` の表示は R-20 の方法、`$stop` の手順は R-19。
 - **T9a**: `icarus-designs` の起動と成果物の取得を `gh api` の REST だけで行う手順を README に書く (GraphQL を使うサブコマンドは使わない)。`icarus-golden` は、`expected.icarus.txt` の無い設計を「未作成」として成果物だけ作って通す初回モードを持つ。
 - **T9b**: 設計集は §1.3 の「実行」の範囲だけを使う。競合を避ける (§9.2)。§9.2 の B-1 の設計 5 本は必須。期待出力は `icarus-designs` の成果物からマネージャが取り込む。手元に Icarus は無い (U-2) ので、構文は Verilog-2005 の範囲で慎重に書き、往復の回数を減らす。
-- **T10/T11**: sema のテストは CST を作るところから行ってよい (`svsim_preproc` と `svsim_syntax::parse_file` を直接呼ぶ小さな補助をテストの中に置く。driver には依存しない、R-11)。HIR の形を T10 で固め、T11 は HIR を変えない (必要なら報告)。
-- **T13**: `SchedState` に `HashMap` を使わない (反復順が決定的でないため)。`BTreeMap` と `Vec` で書く。§6.2 の API 一覧から外れる変更が必要なら、実装の前にマネージャに報告する (T15a/T15b/T16 が同じ API に依存するため)。
-- **T14a**: `FormatSpec` は、sema の引数検査 (`SM` 診断) と runtime の書式化の両方から使える形にする。システムタスクの表には、M1 で実行するもの (§1.3) と、`UN` にするもの (ファイル I/O 等) の区別を持たせる。
-- **T14c**: MIR の検証器 (T14a) を、生成したすべての MIR に対してテストで走らせる。`?:`/`&&`/`||` の下ろし方は `TExpr.effects` で分ける (R-8)。
+- **T10/T11**: automatic 変数をイベント式・`wait` の条件・`@*` の対象で参照するものを `UN` にする (N-2、T10 の名前解決の段階で検出してよい)。T11 は `effects` にシステム関数の副作用属性を含める (N-3)。sema のテストは CST を作るところから行ってよい (`svsim_preproc` と `svsim_syntax::parse_file` を直接呼ぶ小さな補助をテストの中に置く。driver には依存しない、R-11)。HIR の形を T10 で固め、T11 は HIR を変えない (必要なら報告)。
+- **T13**: `SchedState` に `HashMap` を使わない (反復順が決定的でないため)。`BTreeMap` と `Vec` で書く。再レビューの指摘のうち T13 に関わるもの: N-1 (世代を ID の枠に `u64`)、N-4 (取り出しだけ LIFO)、N-6 (`proc_threads` の無効化、子 0 個の fork、temps の 0 埋め)、N-7 (`schedule_nba`/`trigger` の `Result`、`FuncOutcome`、Postponed の `SubrStatic`)、N-9 (`systask/mod.rs` の委譲先のシグネチャを確定)、N-10 (変化した信号の記録と VCD のフック)、N-12 (空きリストの区分、容量の使い回し)、N-14 (デルタの定義、溢れる遅延)、N-19 (`ValueRef` 等の型を §6.2 の方針で確定)、N-20 (`SysArgSlot.compare` を `$monitor` の比較に使う)。§6.2 の API 一覧から外れる変更が必要なら、実装の前にマネージャに報告する (T15a/T15b/T16 が同じ API に依存するため)。
+- **T14a**: `FormatSpec` は、sema の引数検査 (`SM` 診断) と runtime の書式化の両方から使える形にする。システムタスクの表には、M1 で実行するもの (§1.3) と、`UN` にするもの (ファイル I/O 等) の区別を持たせる。システム関数の表には副作用の属性 `SysFuncInfo.has_side_effects` (`$random`、`$value$plusargs` 等で真。N-3) を持たせ、sema の `TExpr.effects` が使う。検証器に N-13 の検査を入れる。`FrameLayout.class` (N-12) も定義する。
+- **T14c**: MIR の検証器 (T14a) を、生成したすべての MIR に対してテストで走らせる。`?:`/`&&`/`||` の下ろし方は `TExpr.effects` で分ける (R-8。`effects` は副作用のあるシステム関数を含む、N-3)。ノンブロッキングの代入内イベント制御は `UN`、ブロッキングのものは下ろす (N-11)。output/inout の書き戻し先の添字は呼び出し時に評価 (N-16)。`sens` が空の `WaitEvent` は警告 (N-2)。`SysArgSlot.compare` を決める (N-20)。
 - **T15a**: 幅 > 64 の経路を必ずテストする (幅 65、128、1000 の信号を使う MIR)。層 1 と層 2 で同じ結果になることを、同じ演算を幅だけ変えて確かめる。添字の計算は `ArrayLayout` のメソッドだけを使う (U-5 の条件)。
 - **T15b**: Rust の再帰を使わないこと (R-7)。深さ 10000 の再帰を cargo test の既定のスレッドで実行するテストを置く。
 - **T16**: `%e %f %g` は C の `printf` と比べるゴールドを用意する (ゴールドの値はテストの中に書く。C を呼ばない)。`$random` は規格の Annex N の記述から実装し、Icarus のソースを見ない。
+- **T7**: (追記) フロントエンドを大きなスタックのスレッドで実行する仕組み (§7.1、N-5) を driver に入れ、並列パースのワーカーも同じにする。スタックの大きさは、上限ちょうどの式を debug ビルドでパースする測定から決める。
+- **T18**: S-7 の全段のテスト (上限ちょうどの式を driver の API から elab/mir まで通す、N-5) を置く。
+- **T16**: `$dumpvars` 等は `vcd.rs` の関数を呼ぶだけにする (VCD のフックと変化の記録は T13、N-10)。`$monitor` の比較は `SysArgSlot.compare` が真の引数だけ (N-20)。
 - **T19**: 不一致が出たら、原因の段階 (sema/elab/mirgen/interp/systask) を特定してマネージャに報告する。T19 自身は他の crate を直さない。逆順で出力が変わる設計は、設計側の競合か sv-sim の誤りかを切り分けて報告する。
 - **T20**: `ivtest/COPYING` を確認してマニフェストにライセンスを記入する。Compare 段階は作らない (Q-4)。
 
@@ -1365,6 +1398,7 @@ M0 と同じ運用 (最大 4 本、波ごとにマネージャがレビュー・
 | Q-1 | マクロ本体のキーワード化 | slang 方式 (定義時の字句種別。連結の結果だけ使用位置の版)。V-37 | マネージャ決定 (2026-12-04) |
 | Q-2 | fork の子から親フレームの automatic 変数を参照できるか | できる (§9.3.2)。`AutoPlace.up` と `env` で実装 (§5.4) | マネージャ決定 (2026-12-04) |
 | Q-3 | `VType` の置き場所 | svsim-mir。lowering は svsim-mirgen に分離 (§2.1) | マネージャ決定 (2026-12-04) |
+| Q2-1 | automatic 変数の変化待ち (N-2) | M1 では sema で検出して `UN` (M3/M7 で対応)。設計集はこの形を使わない | マネージャ決定 (2026-12-04) |
 | Q-4 | ivtest と `verilator-diff` | ivtest は取得・計測のみ (ゴールド照合は M2)。`verilator-diff` は M1 から外す | マネージャ決定 (2026-12-04) |
 
 ### 14.2 リスク
@@ -1384,11 +1418,13 @@ M0 と同じ運用 (最大 4 本、波ごとにマネージャがレビュー・
 | `%e %f %g` の C との一致 | 差分テストの不一致 | 自前実装 + C の printf の結果を書いたゴールド。最悪の場合、M1 の設計集は `%f` の固定桁だけにして、残りは V-26 の結果を待つ |
 | ワード単位の配列の配置でメモリを多く使う | 大きなメモリモデルで遅い・重い | M1 の対象 (小さな設計) では問題ない。`ElemPacking` で M5 に密な配置を足す |
 | CI の時間 (コーパスの全段階 + 差分テスト + 変異テスト) | CI が遅くなる | コーパスと変異テストの 1 万件版は定期 + 手動のジョブにし、push の CI は設計集の差分テストと変異テストの 1000 件版だけにする |
-| スタック溢れ (パーサ、定数評価) | コーパスの runner がプロセスごと落ちる | 入れ子と呼び出しの深さに上限 (§3.5, §4.2)、interp は再帰なし (§6.6)。S-7・B-12 で確認 |
+| スタック溢れ (パーサ、定数評価、sema 以降の式の木の再帰) | コーパスの runner がプロセスごと落ちる | 式の木の深さの上限 (§3.5、N-5) と大きなスタックのスレッド (§7.1)。入れ子と呼び出しの深さに上限 (§3.5, §4.2)、interp は再帰なし (§6.6)。S-7・B-12 で確認 |
 
 ---
 
-## 15. minor 指摘 (R-12〜R-33) の対応表
+## 15. レビュー指摘の対応表
+
+### 15.1 初回レビュー (M1-R) の minor 指摘 R-12〜R-33
 「v2 で反映」は本文を直したもの、「タスク指示」は §13.3 の該当タスクへの指示として明記したもの。
 
 | ID | 指摘の要旨 | 対応 | 箇所 |
@@ -1415,3 +1451,27 @@ M0 と同じ運用 (最大 4 本、波ごとにマネージャがレビュー・
 | R-31 | 診断の総数の上限、未定義マクロの連鎖 | v2 で反映 (`--max-errors`、未定義マクロの抑制) + タスク指示 (T3, T4, T7) | §3.2, §3.5, §7.1 |
 | R-32 | 複製の回数 0 | v2 で反映 (typeck の手順 8) | §4.3, B-2 |
 | R-33 | `.sv` を `-sverilog` なしで渡したときの VCS の挙動 | v2 で反映 (V-25 に追加、`vcs_check_kw`) | §3.1, §11, §12 |
+
+### 15.2 再レビュー (M1-R2) の指摘 N-1〜N-20 の対応表 (v2.1)
+| ID | 指摘の要旨 | 対応 | 箇所 |
+|---|---|---|---|
+| N-1 | スレッド ID の再利用で古い登録が新しいスレッドを起こす、`u32` の世代の一周 | v2.1 で反映: 世代を ID の枠 (`gens: IndexVec<ThreadId, u64>`) に持ち単調増加、`Done` でも世代を進める。`Thread.wait_gen` を削除。B-4 にテスト | §6.3, B-4, §13.3 T13 |
+| N-2 | automatic 変数の変化を待てない | v2.1 で反映 (Q2-1): sema で `UN`、M3/M7 で対応。空の `sens` は mirgen が警告。設計集はこの形を使わない | §4.4, §5.2, §9.2, §14.1, §13.3 T10/T14c |
+| N-3 | `effects` に副作用のあるシステム関数が無い | v2.1 で反映: `effects` に含め、`SysFuncInfo.has_side_effects` を svsim-mir の表に。設計集に項目 | §4.3, §5.2, §9.2, §13.3 T14a/T11 |
+| N-4 | 逆順モードの自己打ち消し | v2.1 で反映: 挿入は通常順、取り出しだけ LIFO。B-4 にテスト。shuffle は任意 | §6.5 規則 7, B-4 |
+| N-5 | `max_nesting` は木の深さを制限しない | v2.1 で反映: `max_expr_depth` (既定 2048)、フロントエンド〜mirgen を大きなスタックのスレッド (既定 256 MiB) で実行、上限ちょうどの式を全段に通すテスト | §3.5, §7.1, S-7, §13.3 T4/T7/T18 |
+| N-6 | `proc_threads` の古い値、子 0 個の fork、temps の不定値 | v2.1 で反映 (`Option`、即座に Active、0 埋め) + タスク指示 (T13) | §5.4, §6.2, §6.3, B-4 |
+| N-7 | Postponed での利用者関数の副作用 | v2.1 で反映 (§6.2 の API: `schedule_nba`/`trigger` の `Result`、`FuncOutcome`、`SubrStatic` は起こさない) | §6.2 |
+| N-8 | 段階判定の行の優先順位、S-1 の分母 | v2.1 で反映 (上から最初に一致、分母の見込み 158 件・90% は 143 件) | §8.2, §8.3, §10.2 S-1 |
+| N-9 | systask のスタブのシグネチャの持ち主 | v2.1 で反映 (T13 が `systask/mod.rs` で確定) | §6.2, §13.1 T13 |
+| N-10 | VCD のフックの担当 | v2.1 で反映 (変化の記録とフックは T13、T17 は使うだけ、`$dumpvars` は T16) | §6.2, §13.3 T13/T16 |
+| N-11 | 代入内イベント制御 (`repeat` なし) の分類 | v2.1 で反映 (ブロッキングは実行、ノンブロッキングは `UN`) + タスク指示 (T14c) | §1.3, §5.2 |
+| N-12 | 空きリストの探索、活性化の列の伸長 | v2.1 で反映 (区分 `FrameLayout.class` の `Vec` で O(1)、§2.6 の許可リスト) | §2.6, §5.4 |
+| N-13 | 検証器の検査項目の不足 | v2.1 で反映 + タスク指示 (T14a) | §5.7 |
+| N-14 | 時刻の溢れ、デルタの定義 | v2.1 で反映 | §6.2, §6.6, B-4 |
+| N-15 | fork の子の局所変数の置き場所 | v2.1 で反映 (automatic の文脈のときだけフレーム) | §5.4 |
+| N-16 | output の書き戻し先の添字の評価時期 | v2.1 で反映 (呼び出し時、V-40) | §5.2, §12 |
+| N-17 | `@(posedge a[i])` で `i` だけが変わった場合 | v2.1 で反映 (V-41、設計集には入れない) | §5.2, §12 |
+| N-18 | T10 の依存に T3 | v2.1 で反映 | §13.1 T10 |
+| N-19 | `ValueRef` 等の型の中身 | v2.1 で反映 (方針を 1 行、確定は T13) | §6.2 |
+| N-20 | `$monitor` の比較から除く引数の印 | v2.1 で反映 (`SysArgSlot.compare`) | §5.2, §13.3 T14c/T16 |
