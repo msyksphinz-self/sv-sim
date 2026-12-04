@@ -477,7 +477,18 @@ impl Backend for Mock {
                         return Suspend::Error(e);
                     }
                 }
-                Op::Sys(id) => match cx.sys_task(id, top.inst, MirScopeId::new(0), None, &[]) {
+                Op::Sys(id) => match cx.sys_task(
+                    id,
+                    top.inst,
+                    MirScopeId::new(0),
+                    InstLoc {
+                        code: top.code,
+                        block: BlockId::new(0),
+                        index: 0,
+                    },
+                    None,
+                    &[],
+                ) {
                     SysOutcome::Continue => {}
                     SysOutcome::Finish { verbosity } => return Suspend::Finish { verbosity },
                     SysOutcome::Stop => return Suspend::Stop,

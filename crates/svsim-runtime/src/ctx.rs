@@ -25,8 +25,8 @@ use svsim_common::{WordArena, WordOffset};
 use svsim_logic::ops::edge::{Edge, edge_l64};
 use svsim_logic::{BitRef, L64, LogicRef, words_for};
 use svsim_mir::{
-    FmtId, FrameLayout, FuncId, InstId, InstRefId, LocalSigId, MirDesign, MirScopeId, ProcId,
-    SignalId, SignalKind, SlotEntry, SysFuncId, SysTaskId, VType,
+    FmtId, FrameLayout, FuncId, InstId, InstLoc, InstRefId, LocalSigId, MirDesign, MirScopeId,
+    ProcId, SignalId, SignalKind, SlotEntry, SysFuncId, SysTaskId, VType,
 };
 
 use crate::codes;
@@ -644,15 +644,19 @@ impl RtCtx<'_> {
     // ---- システムタスク (svsim-runtime::systask に委譲。N-9) ----
 
     /// その場で完結するシステムタスク (`$display` 等。§20, §21)。
+    ///
+    /// `loc` は呼び出し箇所の命令の位置 (`MirDesign.debug` で `Span` に引ける。`$finish called at
+    /// <time> (<file>:<line>)` の表示に使う。マネージャ決定、M1-T13 の申し送り)。
     pub fn sys_task(
         &mut self,
         id: SysTaskId,
         inst: InstId,
         scope: MirScopeId,
+        loc: InstLoc,
         fmt: Option<FmtId>,
         args: &[SysArgValue<'_>],
     ) -> SysOutcome {
-        systask::sys_task(self, id, inst, scope, fmt, args)
+        systask::sys_task(self, id, inst, scope, loc, fmt, args)
     }
 
     /// システム関数 (`$time`、`$random` 等)。結果を `dst` に書く。

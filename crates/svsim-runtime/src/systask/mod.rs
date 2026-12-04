@@ -12,7 +12,7 @@
 //! - [`sys_func`]: すべて `UN5001` (T16 が実装する)。
 
 use svsim_mir::{
-    FmtId, FuncId, FuncKind, InstId, MirScopeId, SysFuncId, SysTaskId, TaskExec, VType,
+    FmtId, FuncId, FuncKind, InstId, InstLoc, MirScopeId, SysFuncId, SysTaskId, TaskExec, VType,
 };
 
 use crate::codes;
@@ -29,17 +29,18 @@ pub struct SysState {}
 
 /// その場で完結するシステムタスク (`Inst::SysTask`) を実行する。
 ///
-/// `scope` は呼び出し箇所のスコープ (`%m`)、`fmt` は事前に解析した書式 (`MirDesign.formats`)、
+/// `scope` は呼び出し箇所のスコープ (`%m`)、`loc` は呼び出し箇所の命令の位置 (`$finish` の表示用)、`fmt` は事前に解析した書式 (`MirDesign.formats`)、
 /// `args` は呼び出しの引数の順 (書式文字列の引数を含む)。
 pub fn sys_task(
     cx: &mut RtCtx<'_>,
     id: SysTaskId,
     inst: InstId,
     scope: MirScopeId,
+    loc: InstLoc,
     fmt: Option<FmtId>,
     args: &[SysArgValue<'_>],
 ) -> SysOutcome {
-    let _ = (inst, scope, fmt);
+    let _ = (inst, scope, loc, fmt);
     match id {
         SysTaskId::Finish => SysOutcome::Finish {
             verbosity: first_small_int(args).map_or(1, |v| v.min(255) as u8),
