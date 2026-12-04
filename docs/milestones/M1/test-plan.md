@@ -2,18 +2,20 @@
 
 - 作成: テスト計画エージェント (test-planner)、2026-12-04
 - 入力: `CLAUDE.md`、`docs/PLAN.md`、`docs/milestones/M1/plan.md` **v2.1** (§8 段階判定、§9 差分テスト、§10 受け入れ基準、§11 VCS テスト集、§12 VCS 確認リスト)、`docs/milestones/M1/plan-review.md` (M1-R と M1-R2)、`docs/STATUS.md` (決定事項ログ 2026-12-04 まで)、M0 の `test-plan.md` と `test-report.md` (形式)
-- 状態: v1 (ドキュメントのみ。テスト入力 (SV ファイル、ゴールド) とテストコードは各実装タスク (T2〜T19) と、マネージャの指示があれば後でテスト計画エージェントが書く)
+- 状態: **v2** (ドキュメントのみ。テスト入力 (SV ファイル、ゴールド) とテストコードは各実装タスク (T2〜T19) と、マネージャの指示があれば後でテスト計画エージェントが書く)
 
 ## 改訂履歴
 | 版 | 日付 | 内容 |
 |---|---|---|
 | v1 | 2026-12-04 | 初版。75 項目 (M1-TC1〜TC75)。sv-tests の件数を固定コミットの実ファイルで独立に検算 (§6.3)。未確定事項 Q-1〜Q-11 を §10 に列挙 |
+| v2 | 2026-12-04 | STATUS の決定事項ログ (M1-TP Q-1〜Q-11) と plan.md v2.2 (§4.3 手順 3 の拡張の符号、§6.6 の `run_func`) を反映して、Q-1〜Q-11 をすべて解消した。**Q-1**: P-2 の chapter-22 の条件から 6 件を除外し、6 件をプリプロセッサの `PP` エラーで期待 (TC13, TC20)。**Q-2**: 記録のみ (TC22)。**Q-3**: S-7 の全段部分は M1b で判定 (TC33)。**Q-4**: B-1 の必須設計 (1) は `f = a + f(n-1);` の形 (TC38, TC42)。**Q-5**: 拡張は伝わってきた型の符号 (TC43, TC45 の暫定を確定)。**Q-6**: 2 値 × 4 値の混在の typeck 単体テストを **TC76** として追加。**Q-7**: 上限ちょうどまで許し、上限 + 1 でエラー (TC52, TC55, TC67)。**Q-8**: filelist の未定義の環境変数は `DR`・終了コード 1、`$readmem` のファイルが無いときは警告のみでメモリ不変 (TC62, TC63, TC72)。**Q-9**: 支援項目の失敗も M1b の不合格 (§4.3)。**Q-10**: V-42 を追加し既知の差として記録 (TC38, TC43 の E-31, §8)。**Q-11**: `--sched-order=shuffle:<seed>` を必須にし、差分テストを fifo / reverse / shuffle (複数 seed) で行う (TC50, TC56, TC57, TC62)。M0-TC64 のゴールド 2 件 (複数行の span、全角の表示幅) を M1-T22 の表示に合わせて新しく導き、**TC77** として追加 (K-1)。77 項目 |
 
 > **方針**
 > 1. 期待値は **plan.md v2.1 と IEEE 1800 の意味論から導いた**。M1 の実装 (`crates/svsim-{syntax,preproc,...}`) のコードは見ていない。例外は M0 で承認済みの公開 API (`svsim-corpus` の `Stage`/`StageOutcome`/`Verdict` の列挙と `discover.rs` の `:type:` → `target` の規則) で、段階判定の検算の前提として読んだ。
 > 2. 規格本文はこの環境から参照できない (M0 と同じ)。条番号の確度は plan.md 冒頭の注記に従う。**表番号は書かない**。規格の記述を記憶で使った期待値には「(記憶)」と書いた。
 > 3. 規格が規定していないもの、確度の低いもの、実装で分かれるものは「**暫定 [V-n]**」と書き、plan.md §12 (V-19〜V-41) と M0 plan §11 (V-1〜V-18) に紐付けた (§8 に一覧)。VCS の結果が出たら、その期待値だけを差し替える。
-> 4. 計画に書かれていない細部や、計画の記述どうしの食い違いは、期待値を決めずに §10 に質問として挙げた (マネージャの判断待ち)。該当する TC には「**[Q-n]**」と書いた。
+> 4. 計画に書かれていない細部や、計画の記述どうしの食い違いは、v1 では期待値を決めずに §10 に質問 (Q-1〜Q-11) として挙げた。v2 では STATUS の決定事項ログ (M1-TP Q-1〜Q-11) と plan.md v2.2 に従って期待値を確定した (§10 は決定と反映先の一覧)。
+> 6. TC77 (M0-TC64 のゴールドの更新) は、マネージャの指示により、M1-T22 の後の `crates/svsim-common/tests/diag_render.rs` の現行の出力を仕様として読み、M1 plan §3.3 (複数行の span の表示、全角の表示幅) から同じ値になることを確かめた。
 > 5. 数値の期待値のうち手計算しにくいもの (C の `printf` の `%e %f %g`、sv-tests の件数) は、Python で独立に計算した (実装とは無関係の検算)。sv-tests は固定コミット `7274242b…` をスクラッチパッドに取得して数えた (リポジトリには入れていない)。
 
 ---
@@ -100,15 +102,15 @@
 | 受け入れ基準 (plan §10.2) | 内容 (要約) | テスト項目 | 種別 |
 |---|---|---|---|
 | P-1 | プリプロセッサの単体テスト (§22.3〜§22.14、マクロ、include、`` `line``、`` `begin_keywords``、キーワード化、`` `ifdef (式)``、`\r\n`/BOM、仮想ファイル) | TC5〜TC16 | U/G |
-| P-2 | sv-tests の Preprocess の段階判定: panic 0、時間切れ 0、UVM 104 件 `Skipped`、924 件中 897 件以上 `AsExpected`、chapter-22 の非 `AsExpected` 3 件以下 | TC17, TC18, TC19, TC20 | U/C |
+| P-2 | sv-tests の Preprocess の段階判定: panic 0、時間切れ 0、UVM 104 件 `Skipped`、924 件中 897 件以上 `AsExpected`、chapter-22 の非 `AsExpected` 3 件以下 (§6.3 の 6 件を除いて数える。Q-1 決定) | TC17, TC18, TC19, TC20 | U/C |
 | S-1 | sv-tests の Parse の段階判定: 全件 panic 0・時間切れ 0、M1 部分集合 (`target ≥ Parse`) の 90% 以上 | TC17, TC18, TC19, TC21, TC22 | U/C |
 | S-2 | §1.3 の全構文のパースと CST のゴールド、`@(*)` と属性 | TC23〜TC26 | G |
 | S-3 | ロスレス (sv-tests の全ファイル + include、CST からも) | TC6, TC27 | P/C |
 | S-4 | エラー回復のゴールド 20 件以上 | TC28, TC29 | G |
 | S-5 | 変異テスト (push 1000 件、定期 1 万件) | TC30 | F |
 | S-6 | 10 万行の preprocess + parse が release で 3 回の中央値 3 秒以内 | TC31 | B |
-| S-7 | 深い入れ子 (括弧・`begin` 10 万段)、`max_nesting` ちょうど、式の木の深さ (`max_expr_depth` ちょうどを全段、超過は `SY`) | TC32, TC33 | U/X |
-| K-1 | 持ち越し作業 (T21, T22)、`discover --strict` が 1028 件で 0 | TC34, TC35 | U/C |
+| S-7 | 深い入れ子 (括弧・`begin` 10 万段)、`max_nesting` ちょうど、式の木の深さ (`max_expr_depth` ちょうどを全段、超過は `SY`)。**全段を通す部分は M1b の受け入れで判定** (Q-3 決定) | TC32, TC33 | U/X |
+| K-1 | 持ち越し作業 (T21, T22)、`discover --strict` が 1028 件で 0 | TC34, TC35, TC77 | U/C/G |
 | VC-1 | VCS 確認用テスト集がそろい、`icarus-golden` で V 版が動く、README (`$stop` の手順) | TC36, TC37 | S/M/I |
 | DT-1 | 設計集 30 本以上 (B-1 の 5 本を含む)、`icarus-golden` 緑、`svsim-difftest` の単体テスト、REST の手順と 1 回の成功 | TC38, TC39, TC40 | S/U/I/M |
 
@@ -116,10 +118,10 @@
 | 受け入れ基準 (plan §10.3) | 内容 (要約) | テスト項目 | 種別 |
 |---|---|---|---|
 | B-1 | 全設計の出力が Icarus の期待出力と一致、VCD 5 本以上、B-1 の 5 本を含む | TC41, TC42 (+ 支援: TC43, TC44, TC46, TC69〜TC75) | D/X |
-| B-2 | 幅・符号のゴールド (§11.6.1 の全行、§11.8.1、代入文脈、比較、混在、実数の例外、複製 0) | TC45, TC46 | G |
+| B-2 | 幅・符号のゴールド (§11.6.1 の全行、§11.8.1、代入文脈、比較、混在、実数の例外、複製 0) | TC45, TC46, TC76 | G |
 | B-3 | 定数評価 (パラメータ、範囲、定数関数と深さ、`$clog2`) | TC47 | U/G |
 | B-4 | スケジューラの単体テスト (モックの Backend) | TC48〜TC55 | U |
-| B-5 | 決定性 (2 回、`content_hash`、`--jobs`、fifo/reverse) | TC56, TC57 | R |
+| B-5 | 決定性 (2 回、`content_hash`、`--jobs`、fifo / reverse / shuffle (複数 seed)。shuffle は Q-11 決定で必須) | TC56, TC57 | R |
 | B-6 | コーパスの Elaborate/Simulate 全件 panic 0、記録、ivtest の計測 | TC58, TC59 | C |
 | B-7 | 「構文のみ」が `UN` 診断 (各構文 1 件以上) | TC60 (+ 支援: TC61) | U/X |
 | B-8 | CLI のオプションと終了コード | TC62, TC63 | X |
@@ -129,7 +131,7 @@
 | B-12 | 再帰の深さ・フレーム上限・巨大配列・4 GiB 検査 | TC67 | U/X |
 | B-13 | MIR の検証器が全 MIR でエラー 0 | TC68 | U |
 
-**支援項目** (受け入れ基準に直接は書かれていないが、B-1 の一致の原因を段階ごとに切り分けるため、また Icarus と sv-sim が同じ誤りをする場合に備えて、規格から独立に期待値を導いたもの): TC43 (E2E の意味論)、TC44 (sema/elab)、TC61 (sema の診断)、TC69 (書式)、TC70 (時間)、TC71 (`$random`)、TC72 (`$readmem`)、TC73 (VCD)、TC74 (幅の経路)、TC75 (呼び出し・フレームの MIR 単体)。**これらの失敗は M1b の受け入れを止める** (B-1 の内訳として扱う) ことを推奨する [Q-9]。
+**支援項目** (受け入れ基準に直接は書かれていないが、B-1 の一致の原因を段階ごとに切り分けるため、また Icarus と sv-sim が同じ誤りをする場合に備えて、規格から独立に期待値を導いたもの): TC43 (E2E の意味論)、TC44 (sema/elab)、TC61 (sema の診断)、TC69 (書式)、TC70 (時間)、TC71 (`$random`)、TC72 (`$readmem`)、TC73 (VCD)、TC74 (幅の経路)、TC75 (呼び出し・フレームの MIR 単体)。**これらの失敗も M1b の不合格とする** (B-1 の内訳として扱う。Q-9 決定)。ただし暫定 [V-n] の値が VCS の結果と違うことが後で分かった場合は、期待値の差し替えで扱う (不合格の理由にはしない)。
 
 ---
 
@@ -308,13 +310,13 @@
   | 指令 | 入力 | 期待結果 |
   |---|---|---|
   | `` `timescale`` (§22.7) | `1ns/1ps`、`10us/100ns`、`100 ps / 1 fs` | `DirectiveStateTable` に記録 |
-  | | `9 ns / 1 ps` (1/10/100 以外) | エラー診断。**どの段階で出すかは [Q-1]** (sv-tests `22.7--timescale-basic-3` は `target = Simulate`) |
-  | | `1 ns / 10 ns` (精度 > 単位) | 同上 (`22.7--timescale-basic-4`) |
+  | | `9 ns / 1 ps` (1/10/100 以外) | プリプロセッサの `PP` エラー (Q-1 決定: プリプロセッサで検出してよい。sv-tests `22.7--timescale-basic-3` は `target = Simulate` なので段階判定は `EarlyFail` になり、P-2 では除外して数える) |
+  | | `1 ns / 10 ns` (精度 > 単位) | プリプロセッサの `PP` エラー (`22.7--timescale-basic-4`) |
   | `` `resetall`` (§22.3) | `` `timescale`` 等の後に `` `resetall`` | 既定に戻る。マクロは消えない |
-  | | モジュールの中の `` `resetall`` | エラー (sv-tests `22.3--resetall_illegal`、`target = Parse`)。**段階は [Q-1]** |
+  | | モジュールの中の `` `resetall`` | エラー (sv-tests `22.3--resetall_illegal`、`target = Parse`)。プリプロセッサの `PP` エラーでよい (Q-1 決定。パーサで出してもよい) |
   | `` `default_nettype`` (§22.8) | `none`、`wire`、`tri`、`wand` 等 | 記録 (効果は TC44)。不正な値 → `PP` エラー |
   | `` `unconnected_drive`` (§22.9) | `pull0`/`pull1` | 記録 |
-  | | 引数なし、`pull2`、`` `nounconnected_drive pull0`` | エラー (sv-tests 22.9 の 3 件、`target = Simulate`)。**段階は [Q-1]** |
+  | | 引数なし、`pull2`、`` `nounconnected_drive pull0`` | プリプロセッサの `PP` エラー (sv-tests 22.9 の 3 件、`target = Simulate`。Q-1 決定) |
   | `` `celldefine`` (§22.10) | 対 | 記録 |
   | `` `pragma`` (§22.11) | `` `pragma foo a=1, b `` | 記録だけ。名前なし → エラー (`22.11--pragma-invalid`)。`` `pragma protect`` → `UN` |
   | `` `line`` (§22.12) | `` `line 100 "foo.v" 0 `` の次の行の誤り | 診断の表示位置が `foo.v:100` |
@@ -389,7 +391,7 @@
   1. 全 1028 件で panic 0、`Timeout` 0 (Preprocess と Parse の両方)。
   2. UVM タグの 104 件は Preprocess が `Skipped { reason: "uvm library not available" }` で、段階判定は `excluded`。
   3. `stage_verdicts.preprocess`: `excluded = 104`、`as_expected + unexpected + early_fail + undetermined = 924`、**`as_expected ≥ 897`**。
-  4. chapter-22 の 75 件: 段階判定で `AsExpected` でないものが **3 件以下**、それぞれの理由が test-report にある。**ただし [Q-1]**: `should_fail` で `target > Preprocess` の 6 件 (§6.3 の表) のうち、プリプロセッサが検出できる誤り (`` `timescale`` の値、`` `unconnected_drive`` の引数、モジュールの中の `` `resetall``) を Preprocess でエラーにすると、§8.2 では `EarlyFail` になり、この条件を満たせない。マネージャの判断が出るまで、この 6 件の判定は**別に列挙して記録**し、3 件の数え方は判断に従う。
+  4. chapter-22 の 75 件: 段階判定で `AsExpected` でないものが、**次の 6 件を除いて 3 件以下** (Q-1 決定)。それぞれの理由が test-report にある。除外する 6 件 (`should_fail` で `target > Preprocess`、プリプロセッサで検出してよい誤り): `chapter-22/22.3--resetall_illegal.sv`、`chapter-22/22.7--timescale-basic-3.sv`、`chapter-22/22.7--timescale-basic-4.sv`、`chapter-22/22.9--unconnected_drive-invalid-1.sv`、`chapter-22/22.9--unconnected_drive-invalid-2.sv`、`chapter-22/22.9--unconnected_drive-invalid-3.sv`。この 6 件は `PP` エラーで `EarlyFail` になるのが期待どおり (パーサで落ちる `22.3--resetall_illegal` は `AsExpected` でもよい)。6 件の判定を test-report に別に列挙する。6 件は 924 件の分母には入ったままで、897 件の目標の計算は変えない。
   5. `EarlyFail` の一覧 (ケース ID と最初の診断) が `summary.json` (またはログ) にある。
   6. 2 回目の実行 (`--out /tmp/m1a-r2`) で `summary.json` が同じ (時刻・所要時間の欄を除く。CR-3, CR-5)。`--jobs 1` と `--jobs 4` でも同じ。
 - 根拠: plan §10.2 P-2、§8.2。
@@ -410,7 +412,7 @@
 - 期待結果:
   1. 全 1028 件で Parse の panic 0、`Timeout` 0。
   2. 分母 N = 部分集合のうち `target ≥ Parse` の件数 (T7 の `subset` の結果)。`AsExpected ≥ ceil(0.9 × N)` (N = 158 なら 143、N = 154 なら 139)。
-  3. `EarlyFail` の一覧。**次の 2 件は正しい振る舞いでも `EarlyFail` になる** (§6.3): `sanity.sv` (構文エラー、`target = Elaborate`)、`chapter-5/5.6--wrong-identifiers.sv` (識別子の先頭が数字・`$`、`target = Elaborate`)。この 2 件は `EarlyFail` が期待どおり (Parse で落ちるのが正しい) と test-report に書く ([Q-2])。
+  3. `EarlyFail` の一覧。**次の 2 件は正しい振る舞いでも `EarlyFail` になる** (§6.3): `sanity.sv` (構文エラー、`target = Elaborate`)、`chapter-5/5.6--wrong-identifiers.sv` (識別子の先頭が数字・`$`、`target = Elaborate`)。この 2 件は `EarlyFail` が期待どおり (Parse で落ちるのが正しい) と test-report に書く (Q-2 決定: 記録だけ)。
   4. test-report に: 分母、`AsExpected`/`Unexpected`/`EarlyFail`/`Undetermined` の件数、全体 (924 件) の Parse の段階判定の合格率 (目標なし)、`Unsupported` の機能別の件数。
 - 根拠: plan §10.2 S-1、§8.3。
 - 実行: 自動 (CI) + 記録 (C)。
@@ -538,7 +540,7 @@ S-2 の CST のゴールドは §3.1 の形式。各構文に**成功例 1 件�
   | 10 万項の連鎖 | `SY` 診断 (式の深さの上限) で正常に終わる。プロセスが落ちない |
   | `max_expr_depth + 1` | `SY` 1 件 |
   | 上限ちょうどの式を `svsim run` で実行 (M1b) | 正しい値 (例 `a` = 1 の 2048 項 → `2048`、幅 32 に合わせる) |
-- 注: 全段 (sema 以降) の部分は M1b の T18 で実装される。**M1a の受け入れでどこまでを S-7 として判定するかは [Q-3]**。
+- 判定の時期 (Q-3 決定): M1a の受け入れでは、パーサまでの部分 (`max_expr_depth` ちょうどがパースを通る、超過・10 万項が `SY`) と、driver が大きなスタックのスレッドでフロントエンドを実行する仕組みを判定する。sema 以降の全段を通す部分 (表の 1, 2, 5 行目の elab/mir/run) は **M1b の受け入れで判定する** (T18 の後。test-report の M1b の節に S-7 (全段) として記録)。
 - 根拠: plan §3.5 (N-5)、§7.1、S-7、§13.3 T18。
 - 実行: `cargo test -p svsim-driver --test depth` (M1a はパースまで)、`cargo test -p svsim-cli --test depth_full` (M1b) / 自動 (U/X)。
 
@@ -607,9 +609,9 @@ S-2 の CST のゴールドは §3.1 の形式。各構文に**成功例 1 件�
 #### M1-TC38 設計集の目録と規則の検査 (DT-1)
 - 手順と期待結果:
   1. `tests/designs/*/` が 30 本以上。各設計に `top.v` (と他の `.v`)、`meta.toml`、`expected.icarus.txt` (コミット済み)。VCD を比べる設計 (5 本以上) に `expected.vcd.icarus`。
-  2. **必須の 5 本** (§9.2 の B-1 の設計): (1) automatic の再帰関数で、再帰呼び出しの前に評価した値を足す形 (**`return` は SV のキーワードなので、Verilog-2005 では `f = a + f(n-1);` の形になる** [Q-4])、(2) 同じ automatic タスク (`repeat (n) @(posedge clk)` と代入内遅延を含む) を 2 プロセスから同時に、(3) static タスクの `repeat` の回数と代入内遅延が呼び出しごとに別、(4) automatic タスクの中の `fork`/`join` を 2 プロセスから呼び、子が親の automatic 変数を読み書き (子どうしの同期は信号か名前付きイベント)、(5) `?:` の条件が X で両方の枝に関数呼び出し。`meta.toml` か先頭コメントで (1)〜(5) のどれかが分かる。
+  2. **必須の 5 本** (§9.2 の B-1 の設計): (1) automatic の再帰関数で、再帰呼び出しの前に評価した値を足す形 (**`f = a + f(n-1);` の形**。`return` は SV のキーワードなので使わない。Q-4 決定、T9b に指示済み)、(2) 同じ automatic タスク (`repeat (n) @(posedge clk)` と代入内遅延を含む) を 2 プロセスから同時に、(3) static タスクの `repeat` の回数と代入内遅延が呼び出しごとに別、(4) automatic タスクの中の `fork`/`join` を 2 プロセスから呼び、子が親の automatic 変数を読み書き (子どうしの同期は信号か名前付きイベント)、(5) `?:` の条件が X で両方の枝に関数呼び出し。`meta.toml` か先頭コメントで (1)〜(5) のどれかが分かる。
   3. **§9.2 のカバー一覧のチェックリスト**: §9.2 の列挙 (カウンタ、FIFO、…、`$random(seed)`、選ばれない枝の `$random`、plusargs、属性付きの RTL) の各項目について、それを含む設計名を test-report に表で書く。欠けがあれば T9b に戻す。
-  4. **範囲の検査**: SV のキーワード・演算子を含まない (TC21 の規則 (a)〜(c) で検査)。「構文のみ」「未対応」の構文 (§1.3) を含まない。automatic 変数を `@`/`wait` で待たない (N-2)。`@(posedge a[i])` で `i` だけが変わる形 (V-41)、`` `include`` の探索順に依存する形 (V-36) を含まない。
+  4. **範囲の検査**: SV のキーワード・演算子を含まない (TC21 の規則 (a)〜(c) で検査)。「構文のみ」「未対応」の構文 (§1.3) を含まない。automatic 変数を `@`/`wait` で待たない (N-2)。`@(posedge a[i])` で `i` だけが変わる形 (V-41)、`@(式)` で同じ時刻の中で値がすぐ元に戻る形 (グリッチ、V-42)、`` `include`` の探索順に依存する形 (V-36) を含まない。
   5. **競合の禁止** (§9.2): 同じ時刻に同じ変数を複数のプロセスが読み書きしない。目視のレビューに加え、M1b で TC56 (fifo/reverse) で機械的に検査する。
   6. `meta.toml` の `known_diff` は §12 の ID だけ (現時点では V-8 のみ)。`known_diff` がある設計に `expected.svsim.txt` と差の理由がある。
 - 根拠: plan §9.2、DT-1。
@@ -652,7 +654,7 @@ S-2 の CST のゴールドは §3.1 の形式。各構文に**成功例 1 件�
 
 #### M1-TC42 必須の 5 本の、規格から導いた期待値 (B-1)
 Icarus の期待出力と独立に、規格と計画から期待値を決めておく (Icarus と sv-sim が同じ誤りをしても検出するため)。T9b の設計の値に合わせて数値を置き換えてよいが、**性質**は次のとおり。
-- (1) 再帰: `function automatic integer f(input integer n); if (n <= 0) f = 0; else f = n + f(n - 1); endfunction` で `f(10) = 55`、`f(100) = 5050`。`n * f(n-1)` 形で `f(5) = 120`。呼び出しの後で `n` を読む形 (`f = f(n-1) + n`) でも同じ値 (automatic なので `n` は呼び出しごと)。
+- (1) 再帰 (Q-4 決定の形 `f = a + f(n-1);`): `function automatic integer f(input integer n); if (n <= 0) f = 0; else f = n + f(n - 1); endfunction` で `f(10) = 55`、`f(100) = 5050`。`n * f(n-1)` 形で `f(5) = 120`。呼び出しの後で `n` を読む形 (`f = f(n-1) + n`) でも同じ値 (automatic なので `n` は呼び出しごと)。
 - (2) automatic タスクの並行呼び出し: `task automatic wait_n(input integer n, input integer id); begin repeat (n) @(posedge clk); $display("%0t %0d", $time, id); end endtask`、クロックの posedge が 5, 15, 25, …、`initial wait_n(3, 1); initial wait_n(1, 2);` → `5 2` の後に `25 1`。代入内遅延 `x = #3 y;` の右辺の値も呼び出しごとに別 (各呼び出しが自分の引数から作った値を表示する)。
 - (3) static タスク: `task t(input integer n); begin repeat (n) #1; $display("%0t", $time); end endtask` を時刻 0 に `t(3)`、時刻 1 に `t(1)` (別プロセス) → `2` の後に `3`。引数 `n` は共有されるが (Verilog の意味論)、`repeat` は入口で回数を評価して呼び出しごとの一時値に持つ (§12.7.2 (記憶)、plan §5.4)。
 - (4) fork in automatic task: `task automatic t(input integer base, output integer sum); integer a, b; begin fork begin #1 a = base + 1; end begin #2 b = base + 2; end join sum = a + b; end endtask` を 2 プロセスから `t(10, r1)`、`t(100, r2)` → 時刻 2 で `r1 = 23`、`r2 = 203`。
@@ -680,7 +682,7 @@ SV のソースを `svsim run` で実行し、規格から導いた期待出力�
 | E-14 | `$display("%b %b", 8'd5 / 8'd0, 8'd5 % 8'd0);` | `xxxxxxxx xxxxxxxx` | §11.4.3 |
 | E-15 | `$display("%b", 8'h01 << 4'bx);` | `xxxxxxxx` | §11.4.10 |
 | E-16 | `reg signed [7:0] s = -8; $display("%0d %0d", s >>> 1, s >> 1);` | `-4 124` | §11.4.10 |
-| E-17 | `reg signed [3:0] s = -1; reg [7:0] u = 0, r; r = s + u; $display("%0d", r);` | `15` (式が符号なしなので `s` は 0 拡張、§11.8.2 (記憶)) **[Q-5]** | §11.8.2 |
+| E-17 | `reg signed [3:0] s = -1; reg [7:0] u = 0, r; r = s + u; $display("%0d", r);` | `15` (式が符号なしなので `s` は 0 拡張、§11.8.2。plan v2.2 §4.3 手順 3、Q-5 決定) | §11.8.2 |
 | E-18 | `integer i = 7, j = 2; real r; r = (i / j) + 2.0; $display("%f", r);` | `5.000000` (R-13) | §11.8.2 |
 | E-19 | `integer k; k = 2.5; $display(k); k = -2.5; $display(k); $display("%0d", $rtoi(2.9));` | `3` / `-3` (表示の幅は書式なしの自動幅 **暫定 [V-23]**) / `2` | §6.12.1, §20.5 |
 | E-20 | `reg c = 1'bx; $display("%b", c ? 4'b1100 : 4'b1010);` | `1xx0` | §11.4.11 |
@@ -694,6 +696,7 @@ SV のソースを `svsim run` で実行し、規格から導いた期待出力�
 | E-28 | `` `timescale 1ns/100ps`` で `#1.55 $display("%0t %0d %f", $realtime, $time, $realtime);` | 遅延は 1.6ns、`$time` は 2、`$realtime` は 1.6 **暫定 [V-31, V-32]** (`%t` の表示は TC70) | §3.14, §20.3 |
 | E-29 | `$finish(0)` / `$finish` / `$finish(2)` | 0 は何も表示しない、1 と 2 は sv-sim 形式の 1 行 (`$finish called at <time> (<file>:<line>)`) | §20.2 |
 | E-30 | `@(posedge a[i])` で `a[i]` が 0→1 | 起きる (`i` だけが変わる場合は V-41。ここでは試さない) | §9.4.2 |
+| E-31 | `reg a = 1, b = 0; initial begin @(a + b) $display("hit %0t", $time); end initial begin #1 a = 0; b = 1; #1 a = 0; #1 $finish; end` | sv-sim の暫定: 時刻 1 では**起きない** (`a + b` は 1 → 0 → 1 とすぐ戻り、待つスレッドが走る時点では変化が無い。形 2 の既知の差)。時刻 2 の `a = 0` は `a` の値が変わらないので起きない。何も出ない。**既知の差 [V-42]** として記録 (Icarus/VCS は時刻 1 で起きる可能性がある。正しい実装 (オペランドの変化ごとに再評価) は M3。Q-10 決定)。設計集には入れない | plan §5.2 形 2 |
 - 実行: `cargo test -p svsim-cli --test e2e_semantics` / 自動 (X)。
 
 #### M1-TC44 sema とエラボの意味 (支援)
@@ -730,7 +733,7 @@ SV のソースを `svsim run` で実行し、規格から導いた期待出力�
   | W2 | `a + b` | ←W32 | (32, U) | `a`, `b` を 32 へ 0 拡張 | §11.6.1, §11.8.2 |
   | W3 | `sa + sb` | ←W16 (signed の左辺) | (16, S) | 両方を 16 へ符号拡張 | §11.8.1 |
   | W4 | `sa + a` | 自己 | (8, U) | (同じ幅なので拡張なし。符号なしとして扱う) | §11.8.1 |
-  | W5 | `sb + a` | ←W16 | (16, U) | `sb` を 16 へ **0 拡張** (式が符号なしなので伝わる型で拡張、記憶) **[Q-5]** | §11.8.2 |
+  | W5 | `sb + a` | ←W16 | (16, U) | `sb` を 16 へ **0 拡張** (式が符号なしなので伝わってきた型で拡張。plan v2.2 §4.3 手順 3、Q-5 決定) | §11.8.2 |
   | W6 | `-a`、`~a` | 自己 | (8, U) | — | §11.6.1 |
   | W7 | `a == b` | 自己 | (1, U)。比較の中で `a` を 16 へ | | §11.6.1 |
   | W8 | `a == b` | ←W8 | 比較の結果 (1, U) を 8 へ 0 拡張。比較の中は 16 のまま (左辺の幅は比較の中に入らない) | | §11.6.1 |
@@ -758,9 +761,9 @@ SV のソースを `svsim run` で実行し、規格から導いた期待出力�
   | W30 | `r = a` | ←real | `ToReal { signed: false }`。`r = sa` は `signed: true` | | §6.12.1 |
   | W31 | `u8 = a + a` / 9 ビットの左辺 / 32 ビット | ←W8/W9/W32 | 8 / 9 / 32 ビットで加算 (`a = 8'hff` なら `fe` / `1fe` / `000001fe`) | | §11.6.1 |
   | W32 | `u8 = (a + a) >> 1` / 9 ビットの左辺 | ←W8/W9 | (8, U) で `7f` / (9, U) で `0ff` (`a = 8'hff`) | | §11.6.1 |
-  | W33 | `b = sa` / `b = sa + u8` | ←W16 | `sa` だけなら式は符号付きで符号拡張 → `ffff` (sa = -1) / 混在なら式は符号なしで 0 拡張 → `00ff` (sa = -1, u8 = 0) [Q-5] | | §11.8.2 |
+  | W33 | `b = sa` / `b = sa + u8` | ←W16 | `sa` だけなら式は符号付きで符号拡張 → `ffff` (sa = -1) / 混在なら式は符号なしで 0 拡張 → `00ff` (sa = -1, u8 = 0) (Q-5 決定) | | §11.8.2 |
   | W34 | `b = {sa}` | ←W16 | 連結は符号なし → `00ff` (sa = -1) | | §11.4.12 |
-- 混在 (2 値 × 4 値、M0 §3.5.1): M1 の Verilog の型はすべて 4 値なので、ソースからは作れない。`typeck` の単体テストで 2 値の `VType` を直接与えられる場合だけ検査する。できない場合は M3 に回す (test-report に記録) [Q-6]。
+- 混在 (2 値 × 4 値、M0 §3.5.1): M1 の Verilog の型はすべて 4 値なので、ソースからは作れない。**TC76 で typeck の単体テストとして検査する** (Q-6 決定)。
 - 期待結果: 各ノードの (幅、符号、2/4 値) と挿入された `Conv` の列が表のとおり。値を書いた行 (W29〜W34) は、`svsim run` の E2E でも値を確かめる。
 - 根拠: §11.6.1, §11.8.1, §11.8.2, §11.4.12.1、plan §4.3。
 - 実行: `cargo test -p svsim-sema --test typeck_width` / 自動 (G)。
@@ -836,6 +839,14 @@ SV のソースを `svsim run` で実行し、規格から導いた期待出力�
   | fork の子 K1, K2, K3 (ソースの順) | K1, K2, K3。親は全員の `Done` の後 | K3, K2, K1。親は全員の `Done` の後 |
   | 同じスレッドが既に Active にあるときに再び起こされる (静的な感度) | 二重に入らない (`queued`) | 同じ |
   | 同じ時刻の未来のスロットに A, B の順で `Delay 5` | A, B | B, A |
+- **shuffle モード** (`--sched-order=shuffle:<seed>`、Q-11 決定で必須。plan §6.5 規則 7 の「同じ領域の中を決定的な乱数で並べ替える」):
+  | 状況 | 期待結果 |
+  |---|---|
+  | 同じ seed で 2 回 | 実行順のトレースが同じ (決定的) |
+  | 1 回の書き込みで起きる 8 スレッドを seed 1〜16 で | 実行順が全部 fifo と同じにはならない (少なくとも 1 つの seed で順が違う)。各 seed の順は 8 スレッドの順列 (欠け・重複なし) |
+  | NBA の反映順、begin-end の中の順 | fifo と同じ (§4.6 は守る) |
+  | `seed` の値の範囲 | `u64` の全範囲を受ける。`shuffle:` (値なし)・`shuffle:abc` は CLI のエラー (TC62) |
+  | 乱数の状態 | スナップショットに含まれ、復元後の順が復元前の続きと同じ (TC64 と同じ考え方) |
 - 根拠: §4.7 (同じ領域の順序は規定なし)、plan §6.5 規則 1〜7 (R-21, N-4)。
 - 実行: `cargo test -p svsim-runtime --test sched_order` / 自動 (U)。
 
@@ -866,7 +877,7 @@ SV のソースを `svsim run` で実行し、規格から導いた期待出力�
   | 子が親のフレームを参照 | `spawn` で親のフレームの `refs` が 1 増え、子の `Done` で 1 減る。`env(f, 1)` が親のフレーム、`env(f, 2)` がさらに外側 |
   | 同じ操作の列を 2 回実行 | `FrameRef` の値の列、`ThreadId` の列、`content_hash` が同じ |
   | `--max-frame-words` を超える確保 | `RT` エラー (`FrameError` → `RuntimeError`)、終了コード 3 |
-  | `push_call` が `--max-call-depth` を超える | `Err` |
+  | `push_call` で深さがちょうど `--max-call-depth` になる / 上限 + 1 になる | `Ok` / `Err` (Q-7 決定: 上限ちょうどまで許す) |
 - 根拠: plan §5.4, §6.2, §6.3。
 - 実行: `cargo test -p svsim-runtime --test sched_threads` / 自動 (U)。
 
@@ -896,7 +907,7 @@ SV のソースを `svsim run` で実行し、規格から導いた期待出力�
 - 入力と期待結果:
   | 状況 | 期待結果 |
   |---|---|
-  | 同じ時刻で NBA → Active を N 回繰り返す設計を `--max-delta N` で | 正常に進む (N 回は許す) **[Q-7]: 境界 (N か N-1 か) は T13 の doc で確定** |
+  | 同じ時刻で NBA → Active を N 回繰り返す設計を `--max-delta N` で | 正常に進む (Q-7 決定: 上限ちょうどまで許す) |
   | 同じ設計を `--max-delta N-1` で | `RT` エラー、終了コード 3 |
   | `always @(a) a <= ~a;` 相当の 0 遅延の発振 | `--max-delta` (既定 10^6) で `RT` エラー (止まる)。メッセージに時刻 |
   | `always #0 x = ~x;` (Inactive の繰り返し) | 同上 (Inactive の移し替えもデルタに数える) |
@@ -911,11 +922,11 @@ SV のソースを `svsim run` で実行し、規格から導いた期待出力�
 - 手順と期待結果:
   1. 全設計を 2 回実行 → 標準出力がバイト単位で同じ。終了時の `WordArena`・`FrameArena` の `content_hash` が同じ (テスト用の出力口で取る)。
   2. `--jobs 1` と `--jobs 4` → 標準出力・診断・`content_hash` が同じ。
-  3. **全設計で `--sched-order=fifo` と `--sched-order=reverse` の正規化した出力が同じ** (VCD を比べる設計では VCD も)。違う設計は T19 が「設計の競合か sv-sim の誤りか」を切り分けて報告している。
+  3. **全設計で `--sched-order=fifo`、`reverse`、`shuffle:<seed>` (seed は 1, 2, 3, 0xdeadbeef の 4 個以上。固定してテストに書く) の正規化した出力がすべて同じ** (VCD を比べる設計では VCD も。Q-11 決定)。違う設計は T19 が「設計の競合か sv-sim の誤りか」を切り分けて報告している。
   4. VCD のヘッダの `$date` が固定 (2 回の VCD がバイト単位で同じ)。
   5. `HashMap` の反復順に依存しないこと: `RUST_HASH_SEED` 相当が無いので、同じテストを別プロセスで 2 回実行して比べる (1 と同じ)。
 - 根拠: plan §2.3, §6.5, §9.3、B-5、CLAUDE.md §2 (決定性)。
-- 実行: `cargo test -p svsim-cli --test diff_designs` (fifo/reverse) + `--test determinism` / 自動 (R)。
+- 実行: `cargo test -p svsim-cli --test diff_designs` (fifo / reverse / shuffle の各 seed) + `--test determinism` / 自動 (R)。
 
 #### M1-TC57 逆順モードが競合を検出できること (B-5 の検査の有効性)
 - 入力: 故意に競合のある設計 (設計集には入れない。テストの中に置く。ブロッキング代入のシフトレジスタ):
@@ -933,7 +944,9 @@ SV のソースを `svsim run` で実行し、規格から導いた期待出力�
   - fifo: `11` / `00` / `11` (毎回 1 個目の `always` が先)。
   - reverse: `11` / **`01`** / `11`。時刻 0 に `always` が逆順に登録されるので、**1 回目のエッジでは 2 回の逆転が打ち消し合って fifo と同じ順**になり、登録順が入れ替わった 2 回目のエッジで初めて差が出る ([Q-11])。
   - **2 行目が違う**ことを確認する (逆順モードが競合を検出できることの E2E 版。N-4)。
-  - 競合のない版 (`a <= in; b <= a;`) では両方 `10` / `01` / `10`。
+  - shuffle: seed 1〜16 のうち少なくとも 1 つで出力が fifo と違う (どの seed で違ったかを記録し、その seed をテストに固定する)。**1 回目のエッジだけで決まる競合** (下の変形) も、seed 1〜16 のうち少なくとも 1 つで検出できる (reverse では検出できない、Q-11)。
+    変形: 同じ 2 つの `always` で、`initial begin in = 1; #1 clk = 1; #1 $display("%b%b", a, b); $finish; end` (エッジ 1 回) → fifo と reverse は `11`、shuffle で `a2` が先になる seed では `10`。
+  - 競合のない版 (`a <= in; b <= a;`) では fifo・reverse・全 seed の shuffle で `10` / `01` / `10`。
 - 根拠: plan §6.5 規則 1, 2, 7。
 - 実行: `cargo test -p svsim-cli --test sched_reverse` / 自動 (R)。
 
@@ -983,7 +996,7 @@ SV のソースを `svsim run` で実行し、規格から導いた期待出力�
   | `-f a.f` (中で `-f sub/b.f`) | 入れ子を読む。`-f` の中の相対パスはカレントディレクトリ基準 **暫定 [V-39]** |
   | `-F a.f` (中で `x.v`、`+incdir+inc`) | filelist のディレクトリ基準 **暫定 [V-39]** |
   | filelist の `//`、`/* */` (複数行)、`#` の行 | 注釈 (`#` は **暫定 [V-39]**) |
-  | `$HOME/x.v`、`${SRC}/y.v` | 展開する。未定義の変数 → `DR` エラー、終了コード 2 (または 1。§7.2 の「使い方の誤り」として 2 を期待 [Q-8]) |
+  | `$HOME/x.v`、`${SRC}/y.v` | 展開する。未定義の変数 → `DR` エラー、**終了コード 1** (Q-8 決定) |
   | filelist の自己参照 (`-f a.f` の中に `-f a.f`) | `DR` エラーで止まる (無限ループしない) |
   | `+incdir+a+b`、`+define+X=1+Y` | TC12、TC8 と同じ効果 |
   | `-y lib +libext+.v+.sv` と未定義のモジュール `foo` | `lib/foo.v` を読む。`-v lib.v` は中のモジュールを必要なときだけ使う |
@@ -995,7 +1008,7 @@ SV のソースを `svsim run` で実行し、規格から導いた期待出力�
   | 未知のオプション `--bogus` | エラー、終了コード 2 |
   | 存在しない入力ファイル | `DR` エラー、終了コード 2 |
   | `+foo +bar=5` (plusargs) | `$test$plusargs("foo")` → 1、`$test$plusargs("baz")` → 0、`$value$plusargs("bar=%d", v)` → 1 で `v = 5`、`%h`/`%s` も、無いときは 0 で `v` 不変 |
-  | `--sched-order reverse` / `--sched-order=reverse` / 不正値 | 受ける / 受ける / 終了コード 2 |
+  | `--sched-order reverse` / `--sched-order=reverse` / `--sched-order=shuffle:42` / 不正値 (`bogus`、`shuffle:`、`shuffle:abc`) | 受ける / 受ける / 受ける / 終了コード 2 |
   | `--max-errors 3` | TC29 |
   | `--vcd out.vcd` | `$dumpvars` の無い設計でも全信号の VCD |
   | `--diag-format json` | 診断が JSON (M0 Q-13 の形式) |
@@ -1003,7 +1016,7 @@ SV のソースを `svsim run` で実行し、規格から導いた期待出力�
 - 実行: `cargo test -p svsim-cli --test cli_options` / 自動 (X)。
 
 #### M1-TC63 終了コード (B-8、§7.2)
-- 期待結果: 0 = `$finish`/`$finish(2)`/事象が無くなった/`$stop` (暫定 V-24)、1 = `PP`/`SY`/`SM`/`EL` のエラー (と `UN`)、2 = オプションの誤り・入力ファイルが無い、3 = 燃料切れ・デルタの上限・再帰の上限・フレームの上限。`$finish(n)` の `n` は終了コードに影響しない。警告だけなら 0。**どの入力でも 101 (panic) にならない** (CR-7)。
+- 期待結果: 0 = `$finish`/`$finish(2)`/事象が無くなった/`$stop` (暫定 V-24)、1 = `PP`/`SY`/`SM`/`EL` のエラー (と `UN`)、filelist の未定義の環境変数 (`DR`、Q-8 決定)、2 = オプションの誤り・入力ファイルが無い、3 = 燃料切れ・デルタの上限・再帰の上限・フレームの上限。`$finish(n)` の `n` は終了コードに影響しない。警告だけなら 0。**どの入力でも 101 (panic) にならない** (CR-7)。
 - 根拠: plan §7.2。
 - 実行: 自動 (X)。
 
@@ -1030,7 +1043,8 @@ SV のソースを `svsim run` で実行し、規格から導いた期待出力�
   | 入力 | 期待結果 |
   |---|---|
   | automatic の再帰 深さ 9000 (TC42 (1) の形) | 正常終了、正しい値 (`f(9000) = 40504500`)。cargo test の既定のスレッド (2 MiB) の中で `Simulation::run` を呼んでも落ちない (R-7) |
-  | 深さ 10001 以上 (例 20000、10^6) | `RT` エラー、終了コード 3、プロセスが落ちない。**上限ちょうど (10000) の扱いは [Q-7]** |
+  | 深さ 10001 以上 (例 20000、10^6) | `RT` エラー、終了コード 3、プロセスが落ちない |
+  | 深さがちょうど `--max-call-depth` (既定 10000) / 上限 + 1 | 正常終了 / `RT` エラー・終了コード 3 (Q-7 決定)。深さの数え方 (プロセス本体の活性化を含むか) は T15b の doc に従い、その数え方で境界の両側を試す。小さな上限 (`--max-call-depth 50`) でも同じ境界を確かめる |
   | static 関数の再帰 (深さ 100) | 落ちない (値は Verilog の共有の意味論。値は検査しない) |
   | `--max-frame-words 1000` で、大きな automatic 関数を 100 段 | `RT` エラー |
   | `reg [7:0] m [0:2**31]` (配置が `WordOffset` (u32 ワード) を溢れる) | `EL` 診断、panic なし |
@@ -1105,7 +1119,7 @@ SV のソースを `svsim run` で実行し、規格から導いた期待出力�
   | 開始・終了アドレス `($readmemh("f", m, 2, 5))` | 2〜5 だけ |
   | データが範囲より少ない | 足りない要素は不変 + 警告 **暫定 [V-35]** |
   | アドレスが範囲外 (`@100`) | 警告して無視 **暫定 [V-35]** |
-  | ファイルが無い | `RT` エラー、シミュレーションは続く (終了コードは 0。`RT` エラーで終了コード 3 にするかは T16 の doc [Q-8]) |
+  | ファイルが無い | **警告**を出し、メモリは変更しない。シミュレーションは続き、他に誤りが無ければ終了コード 0 (Q-8 決定) |
 - 根拠: §21.4、plan §6.4。
 - 実行: 自動 (U/X)。
 
@@ -1294,6 +1308,7 @@ VCS の結果が暫定と違ったら、該当 TC の期待値を差し替える
 | V-39 | filelist: `#` の行は注釈、`-f` はカレント基準、`-F` は filelist 基準、環境変数を展開 | 62 |
 | V-40 | output の書き戻し先は呼び出し時の添字 | 75 |
 | V-41 | `@(posedge a[i])` で `i` だけが変わり LSB が 0→1 なら起きる | (設計集に入れない。VCS 確認だけ) |
+| V-42 | `@(式)` (形 2) で、同じ時刻の中で式の値が変わってすぐ戻った場合 (グリッチ) は起きない (既知の差。正しい実装は M3。Q-10 決定) | 43 (E-31)。設計集に入れない (TC38) |
 
 条番号自体が未検証のもの (plan 冒頭の注記) を根拠にした期待値は、規格本文を参照できるようになった時点で照合する。
 
@@ -1372,29 +1387,29 @@ cargo corpus fetch ivtest && cargo corpus run ivtest --out /tmp/iv
 |---|---|---|---|
 | 共通 | A-1, A-2, A-3, A-4 | 1, 2, 3, 4 | 全部カバー |
 | M1a | P-1 | 5〜16 | カバー (§22.3〜§22.14 の各指令、マクロ、include、`` `line``、`` `begin_keywords``、キーワード化、`` `ifdef (式)``、`\r\n`/BOM、仮想ファイル) |
-| M1a | P-2 | 17, 18, 19, 20 | カバー。**chapter-22 の条件は Q-1 の判断待ち** |
-| M1a | S-1 | 17, 18, 19, 21, 22 | カバー (Q-2 は記録のみ) |
+| M1a | P-2 | 17, 18, 19, 20 | カバー (chapter-22 の条件は §6.3 の 6 件を除いて数える。Q-1 決定) |
+| M1a | S-1 | 17, 18, 19, 21, 22 | カバー (正しい `EarlyFail` 2 件は記録のみ) |
 | M1a | S-2 | 23, 24, 25, 26 | カバー |
 | M1a | S-3 | 6, 27 | カバー |
 | M1a | S-4 | 28, 29 | カバー |
 | M1a | S-5 | 30 | カバー |
 | M1a | S-6 | 31 | カバー |
-| M1a | S-7 | 32, 33 | カバー。**全段の部分の判定時期は Q-3 の判断待ち** |
-| M1a | K-1 | 34, 35 | カバー |
+| M1a | S-7 | 32, 33 | カバー (全段の部分は M1b の受け入れで判定。Q-3 決定) |
+| M1a | K-1 | 34, 35, 77 | カバー (M0-TC64 のゴールドの更新を含む) |
 | M1a | VC-1 | 36, 37 | カバー |
-| M1a | DT-1 | 38, 39, 40 | カバー (Q-4) |
+| M1a | DT-1 | 38, 39, 40 | カバー |
 | M1b | B-1 | 41, 42 (+ 支援 43, 44, 46, 69〜75) | カバー |
-| M1b | B-2 | 45, 46 | カバー。混在は Q-6、符号の拡張は Q-5 |
+| M1b | B-2 | 45, 46, 76 | カバー (混在は TC76、符号の拡張は plan v2.2) |
 | M1b | B-3 | 47 | カバー |
 | M1b | B-4 | 48〜55 | カバー (B-4 の列挙の全項目: 領域、`#0`/実行時 0、NBA の順序、`$monitor`/`$strobe`/`run_func`、`$finish`、§6.5 の各規則、逆順の NBA、R-2、join、フレーム、N-7、N-1、N-4、N-6、N-14 のデルタと溢れ) |
-| M1b | B-5 | 56, 57 | カバー |
+| M1b | B-5 | 56, 57 | カバー (fifo / reverse / shuffle) |
 | M1b | B-6 | 58, 59 | カバー |
 | M1b | B-7 | 60 (+ 支援 61) | カバー |
-| M1b | B-8 | 62, 63 | カバー (Q-8) |
+| M1b | B-8 | 62, 63 | カバー |
 | M1b | B-9 | 64 | カバー |
 | M1b | B-10 | 65 | カバー |
 | M1b | B-11 | 66 | カバー |
-| M1b | B-12 | 67 (+ 75) | カバー (Q-7) |
+| M1b | B-12 | 67 (+ 75) | カバー |
 | M1b | B-13 | 68 | カバー |
 
 ---
