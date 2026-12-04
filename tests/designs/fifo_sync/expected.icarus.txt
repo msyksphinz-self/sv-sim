@@ -1,0 +1,16 @@
+VCD info: dumpfile dump.vcd opened for output.
+10 wr=0 rd=0 din=00 dout=xx full=0 empty=1
+20 wr=1 rd=0 din=11 dout=11 full=0 empty=0
+30 wr=1 rd=0 din=22 dout=11 full=0 empty=0
+40 wr=1 rd=0 din=33 dout=11 full=0 empty=0
+50 wr=1 rd=0 din=44 dout=11 full=1 empty=0
+60 wr=1 rd=0 din=55 dout=11 full=1 empty=0
+70 wr=0 rd=1 din=55 dout=22 full=0 empty=0
+80 wr=0 rd=1 din=55 dout=33 full=0 empty=0
+90 wr=0 rd=1 din=55 dout=44 full=0 empty=0
+100 wr=0 rd=1 din=55 dout=11 full=0 empty=1
+110 wr=0 rd=1 din=55 dout=11 full=0 empty=1
+120 wr=1 rd=1 din=a5 dout=a5 full=0 empty=0
+130 wr=1 rd=1 din=5a dout=5a full=0 empty=0
+140 wr=0 rd=0 din=5a dout=5a full=0 empty=0
+top.v:100: $finish called at 140 (1ns)

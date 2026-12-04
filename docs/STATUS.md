@@ -144,6 +144,8 @@
 | 2026-12-04 | CI 成果物の取得 | この環境から artifact の zip は取れない (blob ホストがネットワークで拒否、ホスト名も可変)。ジョブログは gh api で取れるので、CI の Icarus 系ジョブは出力をマーカー付きでログに出し、ログから復元する (M1-T9c) | マネージャ |
 | 2026-12-04 | VCS テスト集の Icarus 結果 (初回) | v / v_sv / sv / warn / stop / nots / inc / fl_f / fl_hash / fl_env2 はコンパイル・実行成功 (v: 72 項目中 diff 11、sv: 16 中 diff 5 は Icarus と暫定値の差で、構文の問題ではない)。kw_v / kw_v_sv / kw_sv / kw37_* / fl_F / fl_env1 はコンパイル失敗 (一部は意図した失敗の可能性)。詳細は T9c 後にログから取得して判断 | マネージャ |
 | 2026-12-04 | M1-T3b | `pragma protect の encoding 単独は警告 (暗号化データを持たないため)。SV_COV_* は通常マクロと同じく `undef/`define/`undefineall で変更可。値と扱いは V-43 として VCS 確認リストに追加 (次回の VCS テスト集更新時) | マネージャ |
+| 2026-12-04 | VCS テスト集の Icarus 確認 (ログ経由で詳細取得) | コンパイル失敗はテスト集の誤りではない: kw_v (.v で logic/bit/int/string を識別子に使用) は Icarus 12 の -g2005 が SV キーワードを予約するための Icarus 側の差 (VCS の -sverilog なしの挙動を見るのが目的)、kw_v_sv / kw_sv / kw37_* は意図した失敗、fl_F は Icarus に -F が無い、fl_env1 は Icarus が $VAR (波かっこ無し) を展開しない。テスト集はこのまま VCS で実行してもらえる状態 | マネージャ |
+| 2026-12-04 | ログ経由の取り込み | 実際の CI ログで import-from-log.sh が動作 (vcs-check の summary、golden の 17 ファイル)。見本 3 本の expected.icarus.txt / VCD を取り込んでコミット | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |

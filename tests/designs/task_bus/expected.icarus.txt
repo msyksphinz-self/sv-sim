@@ -1,0 +1,11 @@
+base=40 verbose=1
+20 write [0] <= 40
+40 write [1] <= 43
+60 write [2] <= 46
+80 write [3] <= 49
+91 read  [3] -> 49
+101 read  [2] -> 46
+111 read  [1] -> 43
+121 read  [0] -> 40
+121 done errors=0
+top.v:71: $finish called at 121 (1ns)

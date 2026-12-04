@@ -1,0 +1,13 @@
+10 rst=1 load=0 d=0 q=0
+20 rst=0 load=0 d=0 q=1
+30 rst=0 load=0 d=0 q=2
+40 rst=0 load=0 d=0 q=3
+50 rst=0 load=0 d=0 q=4
+60 rst=0 load=0 d=0 q=5
+70 rst=0 load=1 d=d q=d
+80 rst=0 load=0 d=d q=e
+90 rst=0 load=0 d=d q=f
+100 rst=0 load=0 d=d q=0
+110 rst=0 load=0 d=d q=1
+120 rst=1 load=0 d=d q=0
+top.v:55: $finish called at 120 (1ns)
