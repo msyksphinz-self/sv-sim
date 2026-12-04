@@ -153,6 +153,7 @@
 | 2026-12-04 | M1-T5 | `**` は Table 11-2 どおり左結合、単項は `**` より強い (sv-tests では決まらず)。V-44 (`**` の連鎖・`-a**b`) と V-45 (入れ子の複製 {2{3{a}}}) を VCS 確認に追加予定。UN もファイルごとのエラー上限に数える (SV ファイルは最初の UN で Unsupported と分かるので可)。syntax_kind.rs の doc の差分 (キーワード無しの ParamDecl、SV の [size]、DataType 内の Unsupported 等) は T6c で doc を更新 | マネージャ |
 | 2026-12-04 | M1-T13 | RtCtx::sys_task / systask::sys_task に `loc: InstLoc` を追加 (マネージャ修正済み)。RT 番号は runtime RT0xxx、interp RT1xxx。sys_task/sys_func の引数は backend の作業領域にコピーしてから渡す (T15a)。Call では alloc_frame の後に frames_mut().init_autos を呼ぶ (T15b)。CtxMode::Init を採用。$monitor の比較を表示の前に行う (V-28 暫定) | マネージャ |
 | 2026-12-04 | M1-T9b | disable/defparam/generate (M2 の構文のみ扱い) と $stop (vvp -n の出力が正規化されない) は設計集に入れない、を了承 | マネージャ |
+| 2026-12-04 | 設計集の Icarus 結果 | 40 本中 39 本が Icarus 12 でそのまま動作し、期待出力をコミット (B-1 必須設計の値は設計者の意図どおり)。attributes_rtl は `(* cont *) assign` を Icarus が受け付けないため、その属性だけ外した (sv-sim のパーサ単体テストで扱う)。次の CI で attributes_rtl の期待出力を取り込む | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
