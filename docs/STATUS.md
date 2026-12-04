@@ -50,7 +50,7 @@
 | M1-T14a | MIR の定義・FormatSpec・システムタスク表・検証器 (波3) | implementer | done |
 | M1-T9a | 差分テストの基盤 + VCS テスト集の Icarus 構文確認 (波3) | implementer | done |
 | M1-T3b | プリプロセッサの小修正 (pragma protect、SV_COV_*) | implementer | done |
-| M1-T9b | 差分テスト用の設計集 (40 本、別個体) — Icarus 期待出力の取り込み待ち | implementer | review |
+| M1-T9b | 差分テスト用の設計集 (40 本、別個体、全設計の Icarus 期待出力コミット済み) | implementer | done |
 | M1-T9c | CI の Icarus 出力をジョブログ経由で取り込む仕組み | implementer | done |
 | M1-T5 | 式・型・宣言・属性のパーサ (波4) | implementer | done |
 | M1-T6a | 文のパーサ (波5) | implementer | doing |

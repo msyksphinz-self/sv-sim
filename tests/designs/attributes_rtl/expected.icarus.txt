@@ -1,0 +1,6 @@
+20 a=0 en=1 y=0001 y_inv=1110
+30 a=1 en=1 y=0010 y_inv=1101
+40 a=2 en=1 y=0100 y_inv=1011
+50 a=3 en=1 y=1000 y_inv=0111
+60 a=3 en=0 y=0000 y_inv=1111
+top.v:68: $finish called at 60 (1ns)
