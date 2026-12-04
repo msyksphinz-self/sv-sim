@@ -31,6 +31,15 @@
 | M0-TR | テスト実行 (合格 23/26、L-2 不合格、A-2/K-6 未実施) | test-runner | done |
 | M0-T15 | テスト不足・L-2 修正、CI トリガ修正 | implementer | done |
 
+## M1 Verilog コア
+| タスク | 内容 | 担当 | 状態 |
+|---|---|---|---|
+| M1-P | M1 詳細計画 | planner | doing |
+| M1-R | 計画レビュー | plan-reviewer | todo |
+| M1-TP | テスト計画 | test-planner | todo |
+| M1-T* | 実装 (計画で分解) | implementer | todo |
+| M1-TR | テスト実行 | test-runner | todo |
+
 ## 決定事項ログ
 | 日付 | 項目 | 決定 | 決定者 |
 |---|---|---|---|
