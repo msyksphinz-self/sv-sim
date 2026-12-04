@@ -1,0 +1,13 @@
+# outputs of run_vcs.sh / manual VCS runs
+vcs_logs/
+csrc/
+simv
+simv.daidir/
+*.simv
+*.simv.daidir/
+*.log
+ucli.key
+vc_hdrs.h
+DVEfiles/
+*.vpd
+*.fsdb

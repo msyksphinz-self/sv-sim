@@ -42,13 +42,13 @@
 | M1-TP | テスト計画 v2 (77 項目、Q-1〜Q-11 反映済み) | test-planner | done |
 | M1-T1 | 新 crate の骨組み (波1) | implementer | done |
 | M1-T2 | 字句解析・キーワード表 (波2) | implementer | done |
-| M1-T8 | VCS 確認用テスト集 (波2、別個体) | implementer | doing |
+| M1-T8 | VCS 確認用テスト集 (波2、別個体、124 項目) | implementer | done |
 | M1-T21 | コーパスの持ち越し作業 (波2) | implementer | done |
 | M1-T22 | common の持ち越し作業 (波2) | implementer | done |
 | M1-T3 | プリプロセッサ (波3) | implementer | doing |
 | M1-T4 | CST とパーサの基盤 (波3) | implementer | doing |
 | M1-T14a | MIR の定義・FormatSpec・システムタスク表・検証器 (波3) | implementer | doing |
-| M1-T9a | 差分テストの基盤 (波3、T8 完了後に起動) | implementer | todo |
+| M1-T9a | 差分テストの基盤 + VCS テスト集の Icarus 構文確認 (波3) | implementer | doing |
 | M1-T5〜T20 | 波4〜12 (plan.md §13.2) | implementer | todo |
 | M1-TR | テスト実行 | test-runner | todo |
 
@@ -130,6 +130,8 @@
 | 2026-12-04 | M1-TP Q-10 | @(式) の形 2 は同じ時刻の中ですぐ戻る変化 (グリッチ) を見逃しうる。M1 では既知の差として記録し V-42 を VCS 確認に追加、設計集では避ける。正しい実装 (オペランドの変化ごとに再評価) は M3 で | マネージャ |
 | 2026-12-04 | M1-TP Q-11 | `--sched-order=shuffle:<seed>` を M1 の必須に格上げ (T13)。一度しか起きない競合の検出用。差分テストは fifo / reverse / shuffle (複数 seed) で出力一致を確認 | マネージャ |
 | 2026-12-04 | M1-T2 | Trivia に expn 欄を追加し、再構成規則を「file 由来で expn == NONE」に (T3 は従う)。キーワード表の版ごとの分類は記憶ベース → sv-tests 22.14 系で T3/T7 時に照合。BOM を列番号に数えない処理は common の小修正として後続で (T7 の前) | マネージャ |
+| 2026-12-04 | M1-T8 $sformat | $sformat/$swrite* を M1 のシステムタスクに追加 (plan v2.3)。T14a/T16 に伝達 | マネージャ |
+| 2026-12-04 | M1-T8 構文未確認 | VCS テスト集は未コンパイル。T9a の CI ジョブで Icarus に通して構文確認し、問題があれば修正してからユーザに渡す | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |

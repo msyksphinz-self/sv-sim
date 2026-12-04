@@ -1,0 +1,164 @@
+# provisional.txt -- sv-sim provisional results for the VCS check set (M1-T8)
+# version=1
+#
+# One item per line:
+#   <id> | <V-ID> | <kind> | <runs> | <svsim>
+# kind:
+#   CHK     the item prints "VCSCHK <id> ..." and compares got with svsim
+#           itself (MATCH/DIFF).  <svsim> is exactly the svsim= text.
+#   NOEXP   no provisional value yet; the line only records got (svsim=?).
+#   RAW     the result is raw output (VCSRAW lines, $stop message, exit
+#           code).  <svsim> describes the expected output; " / " separates
+#           lines.
+#   WARN    compile-time warning on a tagged source line (vcs_check_warn.v).
+#           <svsim> is "warning" or "no-warning".
+#   COMPILE whether the run compiles ("ok") or stops with a compile error
+#           ("error"), or another compile-time diagnostic.
+# <runs>: run names of run_vcs.sh (log file = vcs_logs/<run>.log).
+# Escapes in <svsim> follow the log: non-printable bytes, '<' and '|' are
+# written <hh>.  (No item uses them at present.)
+# Sources: docs/milestones/M0/plan.md 3.9, 11 (V-1..V-18),
+# docs/milestones/M0/test-plan.md appendix A, docs/milestones/M1/plan.md
+# 11, 12 (V-19..V-41).
+#
+# ---- vcs_check_v.v (Verilog-2005; sv-sim runs it from M1b) ----
+v01a | V-1  | CHK   | v,v_sv | 80 00
+v01b | V-1  | CHK   | v,v_sv | -2147483648 0
+v01c | V-1  | CHK   | v,v_sv | 80 00
+v03a | V-3  | CHK   | v,v_sv | zz00 zzzz
+v04a | V-4  | CHK   | v,v_sv | 0 0 0
+v07a | V-7  | CHK   | v,v_sv | [ 42][   42][-0005][0002a][x01][  x][000xx][0000x][a]
+v07b | V-7  | CHK   | v,v_sv | [  -5][  X][  z][          1]
+v07c | V-7  | NOEXP | v,v_sv | ?
+v08a | V-8  | CHK   | v,v_sv | x 1x0x x 0
+v10a | V-10 | CHK   | v,v_sv | 0 x 0 3 0
+v11a | V-11 | CHK   | v,v_sv | 100000000 100000000
+v11b | V-11 | CHK   | v,v_sv | 0000000100000000
+v11c | V-11 | CHK   | v,v_sv | xxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxx
+v12a | V-12 | CHK   | v,v_sv | pos=0101011000100 neg=1010100101000
+v12b | V-12 | CHK   | v,v_sv | pos=00100 neg=10001
+v13a | V-13 | CHK   | v,v_sv | X X zZ z0 x0
+v14a | V-14 | CHK   | v,v_sv | 9.000000 3.000000
+v15a | V-15 | CHK   | v,v_sv | 0 x 1 x
+v17a | V-17 | CHK   | v,v_sv | casez=M casex=H casez2=H
+v20a | V-20 | CHK   | v,v_sv | [              300000][300000]
+v20b | V-20 | CHK   | v,v_sv | [              300000]
+v20c | V-20 | CHK   | v,v_sv | [              600600]
+v21a | V-21 | NOEXP | v,v_sv | ?
+v21b | V-21 | NOEXP | v,v_sv | ?
+v21c | V-21 | NOEXP | v,v_sv | ?
+v21d | V-21 | NOEXP | v,v_sv | ?
+v21e | V-21 | CHK   | v,v_sv | same
+v22a | V-22 | RAW   | v,v_sv | (no VCSRAW v22a line; simulation ends at $finish)
+v23a | V-23 | CHK   | v,v_sv | [  5][  300]
+v23b | V-23 | CHK   | v,v_sv | [          5]
+v23c | V-23 | CHK   | v,v_sv | [         x]
+v23d | V-23 | CHK   | v,v_sv | [05][00000005]
+v23e | V-23 | CHK   | v,v_sv | [10xz]
+v23f | V-23 | CHK   | v,v_sv | [  -5]
+v26a | V-26 | CHK   | v,v_sv | 100000000000000000000.000000 0.100000 -0.000000 0.333333 0.000000
+v26b | V-26 | CHK   | v,v_sv | 1.000000e+20 1.000000e-01 -0.000000e+00 3.333333e-01 1.000000e-07
+v26c | V-26 | CHK   | v,v_sv | 1e+20 0.1 -0 0.333333 1e-07
+v26d | V-26 | CHK   | v,v_sv | [     0.333]
+v26e | V-26 | CHK   | v,v_sv | [0.333     ]
+v26f | V-26 | CHK   | v,v_sv | [0.1][1e+20][0.333333]
+v26g | V-26 | CHK   | v,v_sv | 3 -3
+v26h | V-26 | NOEXP | v,v_sv | ?
+v27a | V-27 | CHK   | v,v_sv | a=1
+v27b | V-27 | CHK   | v,v_sv | fired=x
+v28a | V-28 | RAW   | v,v_sv | mon1 t=400 m=0 / mon1 t=401 m=3 / mon1 t=403 m=4 / mon2 t=406 n=0 / mon2 t=407 n=1
+v29a | V-29 | CHK   | v,v_sv | a=H b=B c=B d=B
+v30a | V-30 | CHK   | v,v_sv | 05 03 10 ff
+v31a | V-31 | CHK   | v,v_sv | 1.600000 1.300000 1.000000
+v31b | V-31 | CHK   | v,v_sv | 0.000000 0.000000
+v31c | V-31 | CHK   | v,v_sv | none
+v32a | V-32 | CHK   | v,v_sv | 600 601 601 600.600000
+v33a | V-33 | CHK   | v,v_sv | vcs_check_v.u33
+v33b | V-33 | CHK   | v,v_sv | vcs_check_v.u33.blk
+v33c | V-33 | CHK   | v,v_sv | vcs_check_v.u33.t33
+v33d | V-33 | CHK   | v,v_sv | vcs_check_v.u33.t33.tb
+v33e | V-33 | CHK   | v,v_sv | vcs_check_v.u33.f33
+v33f | V-33 | CHK   | v,v_sv | vcs_check_v
+v34a | V-34 | CHK   | v,v_sv | [  ab]
+v34b | V-34 | CHK   | v,v_sv | [ AB]
+v34c | V-34 | CHK   | v,v_sv | [ AB]
+v34d | V-34 | NOEXP | v,v_sv | ?
+v34e | V-34 | NOEXP | v,v_sv | ?
+v34f | V-34 | NOEXP | v,v_sv | ?
+v35a | V-35 | CHK   | v,v_sv | 11 22 33 ee ee ee ee ee
+v35b | V-35 | CHK   | v,v_sv | ee ee ee ee ee ee 61 62
+v35c | V-35 | CHK   | v,v_sv | ee 01 ee ee ee ee ee ee
+v35d | V-35 | CHK   | v,v_sv | 1x z2 xx zz ee ee ee ee
+v35e | V-35 | CHK   | v,v_sv | ee ee a2 a3 a4 a5 ee ee
+v38a | V-38 | CHK   | v,v_sv | 2
+v38b | V-38 | CHK   | v,v_sv | 2.000000
+v40a | V-40 | CHK   | v,v_sv | 00 77 00 00 i=2
+v41a | V-41 | CHK   | v,v_sv | fired t=901
+#
+# ---- vcs_check_sv.sv (SV; sv-sim runs it from M3) ----
+s01a | V-1  | CHK   | sv | 80 00
+s01b | V-1  | CHK   | sv | -2147483648 0
+s02a | V-2  | CHK   | sv | 0 0
+s02b | V-2  | CHK   | sv | 0
+s02c | V-2  | CHK   | sv | 0
+s03a | V-3  | CHK   | sv | zz00 zzzz
+s04a | V-4  | CHK   | sv | 0 0 0
+s05a | V-5  | CHK   | sv | 1 [A]
+s05b | V-5  | CHK   | sv | 2 [AB]
+s06a | V-6  | CHK   | sv | 0 0 0 12 0 12 1 0
+s06b | V-6  | CHK   | sv | ffffffff
+s09a | V-9  | CHK   | sv | xxxxxxxx xxxxxxxx 0
+s09b | V-9  | CHK   | sv | 00000000
+s09c | V-9  | CHK   | sv | xxxxxxxx 00
+s09d | V-9  | CHK   | sv | 1111xxxx 11110000
+s16a | V-16 | CHK   | sv | 1 x x
+#
+# ---- vcs_check_warn.v (look at the compile log) ----
+w18a | V-18 | WARN    | warn     | no-warning
+w18b | V-18 | WARN    | warn     | no-warning
+w18c | V-18 | WARN    | warn     | warning
+w11a | V-11 | WARN    | warn     | warning
+w11b | V-11 | WARN    | warn     | warning
+w18v | V-18 | CHK     | warn     | f ff f
+w11v | V-11 | CHK     | warn     | 0000000100000000 0000000100000000
+c10a | V-10 | COMPILE | warn_w10 | diagnostic on the W10-A line (severity not fixed)
+w10v | V-10 | NOEXP   | warn_w10 | ?
+#
+# ---- vcs_check_stop.v ----
+t24a | V-24 | RAW | stop_null,stop_simv,stop_ucli | before-stop / stop message / no after-stop line / exit=0
+#
+# ---- vcs_check_nots_a.v / vcs_check_nots_b.v ----
+n19a | V-19 | CHK     | nots_alone,nots_mix | 1000000000
+n19b | V-19 | CHK     | nots_alone,nots_mix | 1.000000
+n19c | V-19 | CHK     | nots_mix            | 1000000000
+c19a | V-19 | COMPILE | nots_mix            | ok (warning about the module without `timescale)
+#
+# ---- vcs_check_kw.v / vcs_check_kw.sv (V-25) ----
+k25a | V-25 | CHK     | kw_v      | 1 5 7 41
+c25a | V-25 | COMPILE | kw_v      | ok
+c25b | V-25 | COMPILE | kw_v_sv   | error
+k25b | V-25 | CHK     | kw_sv,kw_sv_ext,kw_sv_sv | a 5 -3 sv
+c25c | V-25 | COMPILE | kw_sv     | ok
+c25d | V-25 | COMPILE | kw_sv_ext | ok
+c25e | V-25 | COMPILE | kw_sv_sv  | ok
+#
+# ---- vcs_check_kw37.v (V-37) ----
+k37a | V-37 | CHK     | kw37_1 | compiled
+k37b | V-37 | CHK     | kw37_2 | compiled k37v=5
+k37c | V-37 | CHK     | kw37_3 | (compile error)
+c37a | V-37 | COMPILE | kw37_1 | ok
+c37b | V-37 | COMPILE | kw37_2 | ok
+c37c | V-37 | COMPILE | kw37_3 | error
+#
+# ---- vcs_check_inc/ (V-36) ----
+i36a | V-36 | CHK | inc | cwd
+i36b | V-36 | CHK | inc | includer
+i36c | V-36 | CHK | inc | incdir
+#
+# ---- vcs_check_filelist/ (V-39) ----
+f39a | V-39 | CHK     | fl_f    | file=cwd inc=cwd
+f39b | V-39 | CHK     | fl_F    | file=listdir inc=listdir
+f39c | V-39 | CHK     | fl_hash | file=cwd inc=cwd
+c39c | V-39 | COMPILE | fl_hash | ok
+f39d | V-39 | CHK     | fl_env1 | file=env
+f39e | V-39 | CHK     | fl_env2 | file=env
