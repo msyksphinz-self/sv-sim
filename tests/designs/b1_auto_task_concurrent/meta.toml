@@ -1,0 +1,5 @@
+# M1-T9b。B-1 の必須設計 (2): 同じ automatic タスクを複数のプロセスから同時に呼ぶ。
+top = "top"
+description = "B-1 (2): one automatic task with repeat(n) @(posedge clk) and an intra-assignment delay, called concurrently"
+covers = ["b1-auto-task-concurrent", "task-automatic", "intra-assignment-delay", "runtime-zero-delay", "repeat"]
+b1 = 2

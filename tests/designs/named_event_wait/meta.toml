@@ -1,0 +1,4 @@
+# M1-T9b。名前付きイベントと wait。
+top = "top"
+description = "named events (trigger, multiple waiters, @(e1 or e2), trigger from a task) and wait statements"
+covers = ["named-event", "wait", "event-or"]

@@ -1,0 +1,4 @@
+# M1-T9b。fork/join。
+top = "top"
+description = "fork/join timing, nested and named forks with local variables, fork in loops and in a static task, event handoff"
+covers = ["fork-join", "named-block", "named-event", "format-m"]

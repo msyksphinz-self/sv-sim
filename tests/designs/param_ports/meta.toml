@@ -1,0 +1,4 @@
+# M1-T9b。パラメータの上書きとポート接続 (位置・名前)、ポート幅の不一致。
+top = "top"
+description = "parameter override (positional, named, default), body parameters, localparam/$clog2, positional/named ports, unconnected and width-mismatched ports"
+covers = ["parameter-override-positional", "parameter-override-named", "localparam", "clog2", "port-positional", "port-named", "port-width-mismatch", "format-m"]

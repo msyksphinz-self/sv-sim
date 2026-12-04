@@ -1,0 +1,4 @@
+# M1-T9b。属性付きの RTL (R-6: 読んで無視)。
+top = "top"
+description = "RTL with attribute instances on modules, ports, declarations, always/initial/assign, instances and statements"
+covers = ["attributes", "decoder", "case"]

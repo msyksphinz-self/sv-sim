@@ -1,0 +1,5 @@
+# M1-T9b。非同期リセットのカウンタ (VCD を比べる)。
+top = "top"
+description = "8-bit up/down counter with asynchronous active-low reset, enable and load; VCD dump"
+vcd = "dump.vcd"
+covers = ["counter-async-reset", "counter-load", "vcd", "posedge-or-negedge"]

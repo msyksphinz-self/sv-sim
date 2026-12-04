@@ -1,0 +1,4 @@
+# M1-T9b。casez/casex の優先エンコーダ。
+top = "top"
+description = "casez priority encoder, casex/casez/case matching with x/z inputs, casez inside a function"
+covers = ["priority-encoder-casez", "casex", "case-x", "function-case"]

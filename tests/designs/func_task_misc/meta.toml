@@ -1,0 +1,4 @@
+# M1-T9b。関数・タスクの戻り値の型、引数の向き、static の局所変数、時間を消費するタスク。
+top = "top"
+description = "functions with ranged/signed/integer/real results, nested calls, static locals; tasks with output/inout, time-consuming and nested tasks"
+covers = ["function-return-types", "function-static-local", "task-output-inout", "task-timing", "task-nested"]

@@ -1,0 +1,4 @@
+# M1-T9b。X/Z の伝搬 (未初期化、if/case の X、?: の条件 X)。
+top = "top"
+description = "X/Z propagation: uninitialised variables, undriven nets, arithmetic/bitwise/logical/equality operators, if/case/?: with X"
+covers = ["x-propagation", "x-uninitialized", "if-x", "case-x", "cond-x", "undriven-net", "case-equality"]

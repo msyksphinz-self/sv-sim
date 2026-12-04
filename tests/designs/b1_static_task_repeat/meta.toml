@@ -1,0 +1,5 @@
+# M1-T9b。B-1 の必須設計 (3): static のタスクの repeat の回数と代入内遅延が呼び出しごとに別。
+top = "top"
+description = "B-1 (3): static task called from two processes at staggered times (repeat count and intra-assignment delay per call)"
+covers = ["b1-static-task-repeat", "task-static", "intra-assignment-delay", "repeat"]
+b1 = 3

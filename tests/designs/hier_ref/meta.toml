@@ -1,0 +1,4 @@
+# M1-T9b。下向きの階層参照と、階層名でのタスク・関数の呼び出し。
+top = "top"
+description = "downward hierarchical references: read/write variables and memories, call tasks/functions and trigger events by hierarchical name"
+covers = ["hier-ref-read", "hier-ref-write", "hier-task-call", "hier-function-call", "named-event", "format-m"]

@@ -1,0 +1,5 @@
+# M1-T9b。B-1 の必須設計 (5): `?:` の条件が X で、両方の枝に関数呼び出しがある。
+top = "top"
+description = "B-1 (5): conditional operator with an X/Z condition and function calls (with side effects) in both branches"
+covers = ["b1-cond-x-functions", "x-propagation", "cond-x", "function-side-effect"]
+b1 = 5

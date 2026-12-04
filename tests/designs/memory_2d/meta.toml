@@ -1,0 +1,4 @@
+# M1-T9b。多次元の unpacked 配列とメモリ。
+top = "top"
+description = "multi-dimensional unpacked arrays (matrix product, 3-D), integer/real arrays, descending ranges, element bit/part-selects, out-of-range indices, RAM"
+covers = ["memory-array", "multi-dim-array", "real-array", "out-of-range-index", "array-element-select"]

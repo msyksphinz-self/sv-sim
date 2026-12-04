@@ -1,0 +1,4 @@
+# M1-T9b。$random(seed) と、呼ばれない $random (N-3)。
+top = "top"
+description = "$random(seed) sequences for several seeds, range reduction, and $random in an unselected ?: branch or short-circuited &&/|| operand (N-3)"
+covers = ["random-seed", "random-unselected-branch", "random-short-circuit"]

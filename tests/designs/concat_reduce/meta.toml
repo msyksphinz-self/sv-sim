@@ -1,0 +1,4 @@
+# M1-T9b。連結・複製・リダクションなどの演算子。
+top = "top"
+description = "concatenation and replication (nested, LHS concat), reduction/logical/bitwise/equality/relational operators, **, chained ?:"
+covers = ["concat", "replication", "concat-lhs", "reduction-operators", "power-operator", "cond-chain"]

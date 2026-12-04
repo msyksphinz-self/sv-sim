@@ -1,0 +1,5 @@
+# M1-T9b。B-1 の必須設計 (1): automatic の再帰関数 (`f = a + f(n-1);` の形、Q-4)。
+top = "top"
+description = "B-1 (1): automatic recursive functions (f = n + f(n-1), f = f(n-1) + n, locals, mutual recursion)"
+covers = ["b1-recursive-function", "function-automatic", "continuous-assign"]
+b1 = 1

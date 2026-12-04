@@ -1,0 +1,5 @@
+# M1-T9b。plusargs ($test$plusargs / $value$plusargs の %d %h %b %s)。
+top = "top"
+description = "plusargs: $test$plusargs (prefix match) and $value$plusargs with %d/%h/%b/%s, missing argument"
+plusargs = ["+trace", "+cycles=6", "+mask=00f3", "+bits=1010", "+name=svsim"]
+covers = ["plusargs", "string-compare"]

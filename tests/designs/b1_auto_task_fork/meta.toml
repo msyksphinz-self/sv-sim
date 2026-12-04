@@ -1,0 +1,5 @@
+# M1-T9b。B-1 の必須設計 (4): automatic タスクの中の fork/join を 2 プロセスから呼ぶ (Q-2)。
+top = "top"
+description = "B-1 (4): fork/join inside an automatic task called from two processes; children read/write the parent's automatic variables"
+covers = ["b1-auto-task-fork", "fork-join", "task-automatic", "named-event"]
+b1 = 4

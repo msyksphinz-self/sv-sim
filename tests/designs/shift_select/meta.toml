@@ -1,0 +1,4 @@
+# M1-T9b。シフト、範囲外の部分選択、0 除算、repeat の X。
+top = "top"
+description = "shifts (variable, oversized, x amounts), part-selects and +:/-:, out-of-range and x-index reads/writes, division by zero, repeat with x/z count"
+covers = ["shift", "indexed-part-select", "out-of-range-select", "divide-by-zero", "repeat-x"]

@@ -1,0 +1,5 @@
+# M1-T9b。分周 (イネーブル) とグレイコードカウンタ (VCD を比べる)。
+top = "top"
+description = "clock-enable divider by 3 driving a Gray-code counter; gray-to-binary function with a for loop; VCD dump"
+vcd = "dump.vcd"
+covers = ["counter-gray", "function-loop", "parameter-override-positional", "vcd"]

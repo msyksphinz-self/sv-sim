@@ -1,0 +1,4 @@
+# M1-T9b。実数の演算と %f %e %g、(i/j)+2.0 (R-13)。
+top = "top"
+description = "real arithmetic, (i/j)+2.0, real-to-integer rounding, $rtoi/$itor/$realtobits/$bitstoreal, real functions, %f %e %g"
+covers = ["real-arithmetic", "real-format", "real-conversion", "int-div-then-real"]

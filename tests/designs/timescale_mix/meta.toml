@@ -1,0 +1,5 @@
+# M1-T9b。`timescale の組み合わせと %t / $timeformat。
+top = "top"
+description = "modules with different `timescale (1ns/1ps, 10ns/1ns, 1ps/1ps), %t with $timeformat, $time/$stime/$realtime per module unit, delay rounding"
+files = ["fast.v", "slow.v", "top.v"]
+covers = ["timescale-mix", "format-t", "timeformat", "realtime", "delay-rounding", "multi-file"]

@@ -1,0 +1,4 @@
+# M1-T9b。$sformat / $swrite (と b/h/o 版)、変数の書式、$write。
+top = "top"
+description = "$sformat with constant and variable formats, $swrite/$swriteb/$swriteh/$swriteo with format strings, $write line building"
+covers = ["sformat", "swrite", "write", "format-runtime"]

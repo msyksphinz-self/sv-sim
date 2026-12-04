@@ -1,0 +1,4 @@
+# M1-T9b。代入内遅延と代入内イベント制御 (ブロッキング)。
+top = "top"
+description = "intra-assignment delays (blocking and nonblocking), blocking intra-assignment event control, variable delays and LHS index"
+covers = ["intra-assignment-delay", "intra-assignment-event", "nba-waveform"]

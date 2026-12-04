@@ -1,0 +1,5 @@
+# M1-T9b。LFSR (VCD を比べる)。
+top = "top"
+description = "16-bit Fibonacci and 8-bit Galois LFSRs with seed load; VCD dump"
+vcd = "dump.vcd"
+covers = ["lfsr", "reduction-operators", "net-declaration-assignment", "parameter-override-named", "vcd"]

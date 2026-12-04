@@ -1,0 +1,5 @@
+# M1-T9b。$readmemh/$readmemb のメモリ (データファイルを同梱)。
+top = "top"
+description = "ROM initialised by $readmemh (comments, underscores, @address, x digit), start/end range, $readmemb"
+files = ["top.v"]
+covers = ["readmemh", "readmemb", "memory-array", "hier-ref-read"]

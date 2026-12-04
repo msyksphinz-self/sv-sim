@@ -1,0 +1,5 @@
+# M1-T9b。シフトレジスタ (VCD を比べる)。
+top = "top"
+description = "SIPO/PISO shift registers and a 3-stage nonblocking pipeline; VCD dump"
+vcd = "dump.vcd"
+covers = ["shift-register", "nonblocking-pipeline", "parameter-override-positional", "vcd"]

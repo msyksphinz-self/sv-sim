@@ -1,0 +1,4 @@
+# M1-T9b。表示の書式と幅指定の網羅。
+top = "top"
+description = "all display formats (%b %o %d %h %x %c %s %m %t %e %f %g %%), widths, escapes, x/z display, $write, $timeformat"
+covers = ["display-formats", "format-width", "escapes", "format-m", "format-t", "timeformat", "write", "x-display"]

@@ -1,0 +1,4 @@
+# M1-T9b。$monitor と $strobe (引数が式)。
+top = "top"
+description = "$monitor with expression arguments and $strobe with expression arguments versus $display and NBAs"
+covers = ["monitor-expression", "strobe-expression", "postponed-region"]

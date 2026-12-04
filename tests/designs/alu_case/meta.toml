@@ -1,0 +1,4 @@
+# M1-T9b。case の ALU。
+top = "top"
+description = "8-bit combinational ALU selected by case (flags, signed compare, arithmetic shift, concatenation on the LHS)"
+covers = ["alu-case", "case-default", "always-star", "signed-arithmetic", "shift", "concat-lhs"]

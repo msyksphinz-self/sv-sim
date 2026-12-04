@@ -1,0 +1,4 @@
+# M1-T9b。for / while / repeat / forever、if-else-if、名前付きブロック、$clog2。
+top = "top"
+description = "loops (for/while/repeat/forever), if-else-if chains, named blocks with locals, $clog2 table"
+covers = ["for", "while", "repeat", "forever", "if-else-if", "named-block", "clog2", "format-m", "write"]

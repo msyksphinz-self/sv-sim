@@ -1,0 +1,3 @@
+// pat.bin: 8 words of 4 bits for $readmemb
+0000 0001 0011 0111
+1111 1110 11_00 1000

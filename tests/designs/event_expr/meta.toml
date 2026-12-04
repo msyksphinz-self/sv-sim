@@ -1,0 +1,4 @@
+# M1-T9b。一般のイベント式 (B-2)。
+top = "top"
+description = "event expressions: @(a + b), @(posedge v[2]), @(posedge v[i]), or/comma lists, edges of multi-bit and x/z values"
+covers = ["event-expression", "posedge-bit-select", "event-or", "edge-x-z"]

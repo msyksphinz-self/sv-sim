@@ -1,0 +1,8 @@
+// rom.hex: 16 words of 8 bits for $readmemh (IEEE 1800-2023 §21.4)
+// comments, underscores, an explicit address and an x digit
+00 11 22 33   // words 0..3
+4_4 55
+/* block comment */ 66 77
+@8
+88 99 aa bb
+cc dd e_e fx

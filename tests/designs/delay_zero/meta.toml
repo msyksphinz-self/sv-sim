@@ -1,0 +1,4 @@
+# M1-T9b。#0 と実行時に 0 になる遅延 (R-14)。
+top = "top"
+description = "#0 and delays that evaluate to zero at run time (variable, expression, parameter, real < 0.5) versus pending NBAs"
+covers = ["delay-zero", "runtime-zero-delay", "intra-assignment-delay", "real-delay"]

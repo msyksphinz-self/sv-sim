@@ -1,0 +1,4 @@
+# M1-T9b。符号付き演算と幅の拡張 (§11.8.2: signed [3:0] -1 + unsigned [7:0] 0 = 15)。
+top = "top"
+description = "signed arithmetic and width extension (s + u = 15 per 11.8.2), $signed/$unsigned, signed compare, division/modulo signs, >>> vs >>"
+covers = ["signed-arithmetic", "width-extension", "signed-unsigned-mix", "division-sign", "arith-shift"]

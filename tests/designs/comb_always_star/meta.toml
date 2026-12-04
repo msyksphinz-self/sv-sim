@@ -1,0 +1,4 @@
+# M1-T9b。@* の組合せ回路 (左辺に変数の添字、R-27) と NBA の左辺の動的な添字。
+top = "top"
+description = "@* combinational logic with variable indices on RHS and LHS (R-27), memory reads, function calls; NBA with dynamic LHS index"
+covers = ["always-star", "always-star-lhs-index", "nba-dynamic-index", "memory-array"]

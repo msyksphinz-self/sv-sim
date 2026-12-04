@@ -1,0 +1,5 @@
+# M1-T9b。FSM (VCD を比べる)。
+top = "top"
+description = "Moore and Mealy sequence detectors (1011, overlapping) with localparam states and @* next-state logic; VCD dump"
+vcd = "dump.vcd"
+covers = ["fsm", "localparam", "case", "always-star", "vcd"]

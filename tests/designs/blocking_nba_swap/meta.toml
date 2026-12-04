@@ -1,0 +1,4 @@
+# M1-T9b。ブロッキングとノンブロッキングの使い分け (スワップ)。
+top = "top"
+description = "nonblocking swap, blocking vs nonblocking chains, multiple NBAs to one variable, mixing blocking/NBA with $strobe and #0"
+covers = ["blocking-nonblocking-swap", "nba-order", "strobe", "delay-zero"]
