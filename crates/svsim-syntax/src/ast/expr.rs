@@ -1,10 +1,16 @@
-//! 式の型付きビュー (M1-T5。M1-T4 では基本の accessor だけ)。
+//! 式・範囲・遅延・型・宣言 (M1-T5 が作るノード) の型付きビュー。
 //!
-//! 子の並びは `syntax_kind.rs` の doc (IEEE 1800-2023 §11、Annex A.8)。
+//! 子の並びは `syntax_kind.rs` の doc (IEEE 1800-2023 §11、Annex A.8、§6、Annex A.2)。
+//!
+//! 位置で決まる子の式 (`BinaryExpr` の左辺・右辺など) は、`Error`・`Unsupported` のノードも
+//! 1 つの位置として数える (誤りのある木で、右辺が左辺として見えることが無いように)。そのような
+//! 位置の accessor は `None` を返す。
 
-use super::{AstNode, ast_node, ident_token};
+use super::{AstNode, ast_node, children_as, ident_token};
 use crate::cst::{NodeRef, TokenRef};
+use crate::keywords::Keyword;
 use crate::syntax_kind::SyntaxKind;
+use crate::token::{Punct, TokenKind};
 
 /// 式のノード (種類は [`SyntaxKind::is_expr`])。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -85,9 +91,16 @@ pub fn child_exprs<'t>(n: NodeRef<'t>) -> impl Iterator<Item = Expr<'t>> + 't {
     n.child_nodes().filter_map(Expr::cast)
 }
 
-/// `n` 番目 (0 始まり) の子の式。
+/// 式の位置を占める子 (式のノードと、`Error`・`Unsupported` のノード)。式でないものは `None`。
+fn expr_slots<'t>(n: NodeRef<'t>) -> impl Iterator<Item = Option<Expr<'t>>> + 't {
+    n.child_nodes()
+        .filter(|c| c.kind().is_expr() || c.kind().is_error())
+        .map(Expr::cast)
+}
+
+/// `i` 番目 (0 始まり) の式の位置の子 ([`expr_slots`])。
 fn nth_expr(n: NodeRef<'_>, i: usize) -> Option<Expr<'_>> {
-    child_exprs(n).nth(i)
+    expr_slots(n).nth(i).flatten()
 }
 
 /// 最初の子のトークン (演算子など)。
@@ -113,12 +126,9 @@ ast_node!(
 impl<'t> HierNameExpr<'t> {
     /// 要素の識別子を順に。
     pub fn segments(self) -> impl Iterator<Item = TokenRef<'t>> {
-        self.0.child_tokens().filter(|t| {
-            matches!(
-                t.kind(),
-                crate::token::TokenKind::Ident | crate::token::TokenKind::EscapedIdent
-            )
-        })
+        self.0
+            .child_tokens()
+            .filter(|t| matches!(t.kind(), TokenKind::Ident | TokenKind::EscapedIdent))
     }
 }
 
@@ -130,6 +140,10 @@ impl<'t> LiteralExpr<'t> {
     /// リテラルのトークン (基数付きの数値は 2〜3 個)。
     pub fn tokens(self) -> impl Iterator<Item = TokenRef<'t>> {
         self.0.child_tokens()
+    }
+    /// 基数付きの数値 (`[size] base digits`、§5.7.1) なら `true`。
+    pub fn is_based(self) -> bool {
+        self.tokens().any(|t| t.kind() == TokenKind::IntBase)
     }
 }
 
@@ -172,6 +186,10 @@ impl<'t> UnaryExpr<'t> {
     pub fn op(self) -> Option<TokenRef<'t>> {
         first_token(self.0)
     }
+    /// 演算子の記号。
+    pub fn op_punct(self) -> Option<Punct> {
+        self.op().and_then(|t| t.kind().punct())
+    }
     /// 被演算子。
     pub fn operand(self) -> Option<Expr<'t>> {
         nth_expr(self.0, 0)
@@ -190,6 +208,10 @@ impl<'t> BinaryExpr<'t> {
     /// 演算子のトークン。
     pub fn op(self) -> Option<TokenRef<'t>> {
         first_token(self.0)
+    }
+    /// 演算子の記号。
+    pub fn op_punct(self) -> Option<Punct> {
+        self.op().and_then(|t| t.kind().punct())
     }
     /// 右辺。
     pub fn rhs(self) -> Option<Expr<'t>> {
@@ -270,7 +292,6 @@ impl<'t> PartSelectExpr<'t> {
     }
     /// 区切りのトークン (`:`、`+:`、`-:`)。
     pub fn op(self) -> Option<TokenRef<'t>> {
-        use crate::token::{Punct, TokenKind};
         self.0.child_tokens().find(|t| {
             matches!(
                 t.kind(),
@@ -312,7 +333,7 @@ ast_node!(
 impl<'t> SystemCallExpr<'t> {
     /// 名前のトークン (`$display` 等)。
     pub fn name(self) -> Option<TokenRef<'t>> {
-        self.0.token_of_kind(crate::token::TokenKind::SystemIdent)
+        self.0.token_of_kind(TokenKind::SystemIdent)
     }
     /// 引数の並び (括弧が無ければ `None`)。
     pub fn args(self) -> Option<ArgList<'t>> {
@@ -327,12 +348,22 @@ ast_node!(
     ArgList
 );
 impl<'t> ArgList<'t> {
-    /// 引数を順に。空の引数 (`EmptyArg`) は `None`。
+    /// 引数を順に。空の引数 (`EmptyArg`) と、誤り・未対応の引数 (`Error`・`Unsupported`) は `None`。
     pub fn args(self) -> impl Iterator<Item = Option<Expr<'t>>> + 't {
         self.0
             .child_nodes()
-            .filter(|n| n.kind().is_expr() || n.kind() == SyntaxKind::EmptyArg)
+            .filter(|n| {
+                n.kind().is_expr() || n.kind().is_error() || n.kind() == SyntaxKind::EmptyArg
+            })
             .map(Expr::cast)
+    }
+    /// 引数の個数 (空の引数を含む。`()` は 0)。
+    pub fn len(self) -> usize {
+        self.args().count()
+    }
+    /// 引数が無い (`()`) なら `true`。
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -348,5 +379,190 @@ impl<'t> Range<'t> {
     /// 右 (lsb)。
     pub fn right(self) -> Option<Expr<'t>> {
         nth_expr(self.0, 1)
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// 遅延・属性 (M1-T5)
+// ------------------------------------------------------------------------------------------------
+
+ast_node!(
+    /// 遅延 `#5`、`#d`、`#(1:2:3)`、`#(1, 2, 3)` (`Delay`、§9.4.1、A.2.2.3)。
+    Delay
+);
+impl<'t> Delay<'t> {
+    /// 遅延の値を順に (`#5` は 1 個、`#(r, f, z)` は 3 個。min:typ:max は `MinTypMaxExpr`)。
+    /// 誤り・未対応の値は `None`。
+    pub fn values(self) -> impl Iterator<Item = Option<Expr<'t>>> + 't {
+        expr_slots(self.0)
+    }
+    /// 括弧付き (`#( ... )`) なら `true`。
+    pub fn is_parenthesized(self) -> bool {
+        self.0
+            .child_tokens()
+            .any(|t| t.kind() == TokenKind::Punct(Punct::LParen))
+    }
+}
+
+ast_node!(
+    /// 属性 `(* a, b = 1 *)` (`Attribute`、§5.12)。意味は持たない (R-6)。
+    Attribute
+);
+impl<'t> Attribute<'t> {
+    /// 項目を順に。
+    pub fn specs(self) -> impl Iterator<Item = AttrSpec<'t>> + 't {
+        children_as(self.0, SyntaxKind::AttrSpec)
+    }
+}
+
+ast_node!(
+    /// 属性の 1 項目 `name [= value]` (`AttrSpec`、A.9.1)。
+    AttrSpec
+);
+impl<'t> AttrSpec<'t> {
+    /// 名前。
+    pub fn name(self) -> Option<TokenRef<'t>> {
+        ident_token(self.0)
+    }
+    /// 値 (無ければ `None`)。
+    pub fn value(self) -> Option<Expr<'t>> {
+        nth_expr(self.0, 0)
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// 型と宣言 (M1-T5。宣言子 `Declarator` のビューは module.rs)
+// ------------------------------------------------------------------------------------------------
+
+ast_node!(
+    /// 型の部分 `reg signed [7:0]`、`[3:0]`、`integer` (`DataType`、A.2.2.1)。
+    DataType
+);
+impl<'t> DataType<'t> {
+    /// 型のキーワード (`reg integer time real realtime event`)。暗黙の型なら `None`。
+    pub fn keyword(self) -> Option<Keyword> {
+        self.0.child_tokens().find_map(|t| match t.kind() {
+            TokenKind::Kw(
+                k @ (Keyword::Reg
+                | Keyword::Integer
+                | Keyword::Time
+                | Keyword::Real
+                | Keyword::Realtime
+                | Keyword::Event),
+            ) => Some(k),
+            _ => None,
+        })
+    }
+    /// `signed` なら `Some(true)`、`unsigned` なら `Some(false)`、書いていなければ `None`。
+    pub fn signing(self) -> Option<bool> {
+        self.0.child_tokens().find_map(|t| match t.kind() {
+            TokenKind::Kw(Keyword::Signed) => Some(true),
+            TokenKind::Kw(Keyword::Unsigned) => Some(false),
+            _ => None,
+        })
+    }
+    /// packed の次元を順に。
+    pub fn ranges(self) -> impl Iterator<Item = Range<'t>> + 't {
+        children_as(self.0, SyntaxKind::Range)
+    }
+    /// SystemVerilog の型キーワード (`logic` 等) を含み、パーサが `UN` を出したものなら `true`。
+    pub fn is_unsupported(self) -> bool {
+        self.0.child_of_kind(SyntaxKind::Unsupported).is_some()
+    }
+}
+
+/// 宣言子 (`Declarator`) のノードを順に。
+fn declarator_nodes<'t>(n: NodeRef<'t>) -> impl Iterator<Item = NodeRef<'t>> + 't {
+    n.children_of_kind(SyntaxKind::Declarator)
+}
+
+ast_node!(
+    /// ネットの宣言 `wire [3:0] w = a, x;` (`NetDecl`、§6.7)。
+    NetDecl
+);
+impl<'t> NetDecl<'t> {
+    /// ネット型のキーワード (`wire`、`tri`、`wand` 等)。
+    pub fn net_type(self) -> Option<Keyword> {
+        self.0
+            .child_tokens()
+            .next()
+            .and_then(|t| t.kind().keyword())
+    }
+    /// 駆動強度 (`DriveStrength`) または電荷強度 (`ChargeStrength`) のノード。
+    pub fn strength(self) -> Option<NodeRef<'t>> {
+        self.0.child_nodes().find(|c| {
+            matches!(
+                c.kind(),
+                SyntaxKind::DriveStrength | SyntaxKind::ChargeStrength
+            )
+        })
+    }
+    /// `vectored`/`scalared` のキーワード。
+    pub fn vectored_or_scalared(self) -> Option<Keyword> {
+        self.0.child_tokens().find_map(|t| match t.kind() {
+            TokenKind::Kw(k @ (Keyword::Vectored | Keyword::Scalared)) => Some(k),
+            _ => None,
+        })
+    }
+    /// 型の部分。
+    pub fn data_type(self) -> Option<DataType<'t>> {
+        children_as(self.0, SyntaxKind::DataType).next()
+    }
+    /// ネット遅延。
+    pub fn delay(self) -> Option<Delay<'t>> {
+        children_as(self.0, SyntaxKind::Delay).next()
+    }
+    /// 宣言子 (`Declarator`) を順に。
+    pub fn declarators(self) -> impl Iterator<Item = NodeRef<'t>> + 't {
+        declarator_nodes(self.0)
+    }
+}
+
+ast_node!(
+    /// 変数の宣言 `reg [7:0] a, b = 1;` (`VarDecl`、§6.8)。
+    VarDecl
+);
+impl<'t> VarDecl<'t> {
+    /// 型の部分。
+    pub fn data_type(self) -> Option<DataType<'t>> {
+        children_as(self.0, SyntaxKind::DataType).next()
+    }
+    /// 宣言子 (`Declarator`) を順に。
+    pub fn declarators(self) -> impl Iterator<Item = NodeRef<'t>> + 't {
+        declarator_nodes(self.0)
+    }
+}
+
+ast_node!(
+    /// パラメータの宣言 `parameter W = 8, D = W*2;` (`ParamDecl`、§6.20)。
+    ParamDecl
+);
+impl<'t> ParamDecl<'t> {
+    /// `localparam` なら `true` (`parameter`、またはヘッダでキーワードを省いたものは `false`)。
+    pub fn is_local(self) -> bool {
+        self.0
+            .child_tokens()
+            .any(|t| t.kind() == TokenKind::Kw(Keyword::Localparam))
+    }
+    /// 型の部分。
+    pub fn data_type(self) -> Option<DataType<'t>> {
+        children_as(self.0, SyntaxKind::DataType).next()
+    }
+    /// 宣言子 (`Declarator`) を順に。
+    pub fn declarators(self) -> impl Iterator<Item = NodeRef<'t>> + 't {
+        declarator_nodes(self.0)
+    }
+}
+
+ast_node!(
+    /// `genvar i, j;` (`GenvarDecl`、§27.4)。
+    GenvarDecl
+);
+impl<'t> GenvarDecl<'t> {
+    /// 名前を順に。
+    pub fn names(self) -> impl Iterator<Item = TokenRef<'t>> + 't {
+        self.0
+            .child_tokens()
+            .filter(|t| matches!(t.kind(), TokenKind::Ident | TokenKind::EscapedIdent))
     }
 }
