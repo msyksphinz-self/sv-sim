@@ -1,0 +1,23 @@
+i=0 v<<i=10110110 v>>i=10110110 v<<sh=10110110
+i=3 v<<i=10110000 v>>i=00010110 v<<sh=10110000
+i=6 v<<i=10000000 v>>i=00000010 v<<sh=10000000
+i=9 v<<i=00000000 v>>i=00000000 v<<sh=01101100
+v<<x=xxxxxxxx v>>4'bz=xxxxxxxx
+1<<40 (32-bit)=00000000 64'd1<<40=0000010000000000
+w[11:4]=ee w[3:0]=f w[15]=1
+w[0 +: 4]=f w[3 -: 4]=f
+w[4 +: 4]=e w[7 -: 4]=e
+w[8 +: 4]=e w[11 -: 4]=e
+w[12 +: 4]=b w[15 -: 4]=b
+asc[0]=1 asc[0:3]=1100 asc[2 +: 3]=000 asc[7 -: 2]=01
+v[9]=x v[ix=9]=x v[9:6]=xx11 v[ix -: 4]=xx11 v[6 +: 4]=xx11
+v[x]=x
+after ignored writes v=ff
+after partial write v[9-:4] v=00111111
+5/0=xxxxxxxx 5%0=xxxxxxxx 5/x=xxxxxxxx
+int 7/n=x 7%n=x
+repeat(x) ran 0 times
+repeat(z) ran 0 times
+repeat(0) ran 0 times
+repeat(ix+1) ran 4 times
+top.v:72: $finish called at 1 (1ns)

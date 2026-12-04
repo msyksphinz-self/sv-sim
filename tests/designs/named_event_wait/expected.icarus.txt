@@ -1,0 +1,10 @@
+11 waiter1 got go
+12 waiter2 got go
+20 or-waiter hit 1
+24 or-waiter hit 2
+34 wait(ready) passed ready=1
+34 wait(ready) again passed immediately
+43 wait(cnt==3) passed cnt=3
+52 wait(cnt>5 && ready) passed cnt=6
+53 fin received cnt=6
+top.v:69: $finish called at 53 (1ns)

@@ -1,0 +1,32 @@
+20 addr=0 data=00
+40 addr=1 data=11
+60 addr=2 data=22
+80 addr=3 data=33
+100 addr=4 data=44
+120 addr=5 data=55
+140 addr=6 data=66
+160 addr=7 data=77
+180 addr=8 data=88
+200 addr=9 data=99
+220 addr=a data=aa
+240 addr=b data=bb
+260 addr=c data=cc
+280 addr=d data=dd
+300 addr=e data=ee
+320 addr=f data=fx
+rom2[3]=xx
+rom2[4]=a1
+rom2[5]=b2
+rom2[6]=c3
+rom2[7]=d4
+rom2[8]=xx
+pat[0]=0000
+pat[1]=0001
+pat[2]=0011
+pat[3]=0111
+pat[4]=1111
+pat[5]=1110
+pat[6]=1100
+pat[7]=1000
+sum=60 direct=99
+top.v:51: $finish called at 320 (1ns)

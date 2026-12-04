@@ -1,0 +1,18 @@
+req=00000000 idx=0 valid=0
+req=00000001 idx=0 valid=1
+req=00000110 idx=2 valid=1
+req=00101010 idx=5 valid=1
+req=10000000 idx=7 valid=1
+req=01000001 idx=6 valid=1
+req=0001x000 idx=4 valid=1
+req=00000z10 idx=2 valid=1
+req=0x000000 idx=0 valid=0
+req=1x1xzzzz idx=7 valid=1
+sel=0000 casex=0 casez=0 case=0 low_first=7
+sel=0101 casex=4 casez=4 case=3 low_first=0
+sel=1x0z casex=8 casez=8 case=9 low_first=0
+sel=0x10 casex=4 casez=0 case=3 low_first=1
+sel=00z1 casex=2 casez=2 case=3 low_first=0
+sel=xxxx casex=8 casez=0 case=15 low_first=7
+sel=0z00 casex=4 casez=4 case=3 low_first=2
+top.v:109: $finish called at 11 (1ns)

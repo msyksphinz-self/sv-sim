@@ -1,0 +1,32 @@
+seed0 #0 r=303379748 seed=-1844104698
+seed0 #1 r=-1064739199 seed=1082744015
+seed0 #2 r=-2071669239 seed=75814084
+seed0 #3 r=-1309649309 seed=837833973
+seed0 #4 r=112818957 seed=-2034665166
+seed1 #0 r=-2147414528
+seed1 #1 r=-1671855048
+seed1 #2 r=1129920902
+seed1 #3 r=-1374483364
+seed1 #4 r=1730349006
+seed-1 #0 d=7ffef5ff
+seed-1 #1 d=63a899c7
+seed-1 #2 d=f559d2ea
+seed42 #0 %100 -> b8=200
+seed42 #1 %100 -> b8=77
+seed42 #2 %100 -> b8=0
+seed42 #3 %100 -> b8=195
+seed42 #4 %100 -> b8=17
+seed7 #0 {}%10 -> 8
+seed7 #1 {}%10 -> 8
+seed7 #2 {}%10 -> 0
+seed7 #3 {}%10 -> 8
+seed7 #4 {}%10 -> 1
+two seeds: seed=-1635658879 seed2=123
+first_of_seed2=-2138988031 seed2=8495488
+?: false branch not taken: seed_unchanged=1 d=0
+?: true branch taken: seed_unchanged=1 d=0
+&& short-circuit: seed_unchanged=1 hit=0
+|| short-circuit: seed_unchanged=1 hit=1
+if && short-circuit: seed_unchanged=1
+&& evaluated: seed_unchanged=0
+top.v:76: $finish called at 1 (1ns)

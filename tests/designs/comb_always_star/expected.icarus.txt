@@ -1,0 +1,17 @@
+y=0 o=00000001 mo=1f f_out=0
+v changed: y=1
+i=2: y=1
+i=3: y=0
+sel=5: o=00100000
+sel=7: o=10000000
+d=0: o=00000000
+ma=2: mo=3f
+mem[2]=f0: mo=ff
+f_in=1011: f_out=3
+bits=0101 (expect 0101)
+buf_[0]=a0
+buf_[1]=a1
+buf_[2]=a2
+buf_[3]=a3
+wp=0
+top.v:103: $finish called at 60 (1ns)

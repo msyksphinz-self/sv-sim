@@ -44,7 +44,9 @@ module top;
 
   (* inst_attr *) dec2to4 u_dec (.clk(clk), .a(a), .en(en), .y(y));
 
-  (* cont *) assign y_inv = ~y;
+  // Attribute on a continuous assign ((* cont *) assign ...) is legal (§5.12, A.1.4) but
+  // Icarus 12 rejects it, so it is left out here; the sv-sim parser tests cover it.
+  assign y_inv = ~y;
 
   initial clk = 1'b0;
   always #5 clk = ~clk;

@@ -1,0 +1,13 @@
+6 (1) b=01 a=02
+6 (2) scheduled, q=xx
+7 q changed to 40
+9 q changed to 41
+11 q changed to 42
+13 q changed to 43
+30 (3) x=0a y=0b
+50 (3) x=0c y=0c
+53 (4) arr[0]=03
+55 (4) arr[1]=12
+56 (4) arr[2]=21
+56 (4) arr[3]=30
+top.v:60: $finish called at 61 (1ns)

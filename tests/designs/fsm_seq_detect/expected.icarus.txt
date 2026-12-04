@@ -1,0 +1,26 @@
+VCD info: dumpfile dump.vcd opened for output.
+30 din=1 moore=0 mealy_now=0 count=0
+40 din=0 moore=0 mealy_now=0 count=0
+50 din=1 moore=0 mealy_now=1 count=0
+60 din=1 moore=1 mealy_now=0 count=1
+70 din=0 moore=0 mealy_now=0 count=1
+80 din=1 moore=0 mealy_now=1 count=1
+90 din=1 moore=1 mealy_now=0 count=2
+100 din=0 moore=0 mealy_now=0 count=2
+110 din=1 moore=0 mealy_now=1 count=2
+120 din=1 moore=1 mealy_now=0 count=3
+130 din=0 moore=0 mealy_now=0 count=3
+140 din=1 moore=0 mealy_now=1 count=3
+150 din=1 moore=1 mealy_now=0 count=4
+160 din=0 moore=0 mealy_now=0 count=4
+170 din=0 moore=0 mealy_now=0 count=4
+180 din=0 moore=0 mealy_now=0 count=4
+190 din=1 moore=0 mealy_now=0 count=4
+200 din=0 moore=0 mealy_now=0 count=4
+210 din=1 moore=0 mealy_now=1 count=4
+220 din=1 moore=1 mealy_now=0 count=5
+230 din=1 moore=0 mealy_now=0 count=5
+240 din=0 moore=0 mealy_now=0 count=5
+250 din=1 moore=0 mealy_now=1 count=5
+260 din=1 moore=1 mealy_now=0 count=6
+top.v:99: $finish called at 260 (1ns)

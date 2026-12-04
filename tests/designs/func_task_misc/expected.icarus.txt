@@ -1,0 +1,13 @@
+mul_add=607
+neg_half(-9)=5 neg_half(10)=-5
+sum_sq(3,4)=25
+scale=1.875000
+counter_fn: 3 7
+counter_fn again: 17 18
+minmax(42,17) -> 17 42
+minmax to array -> res0=17 res1=42
+incr_by a=50
+incr_by res2=4 (wraps)
+20 step_and_show v=55
+40 step_and_show v=60
+top.v:114: $finish called at 40 (1ns)

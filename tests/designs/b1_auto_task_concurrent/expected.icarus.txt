@@ -1,0 +1,10 @@
+5 wait_n id=2 n=1 k=12
+13 wait_n id=2 res=1012 k=12
+15 wait_n id=0 n=2 k=20
+15 wait_n id=0 res=1020 k=20
+25 wait_n id=1 n=3 k=31
+29 wait_n id=1 res=1031 k=31
+35 wait_n id=3 n=1 k=13
+47 wait_n id=3 res=1013 k=13
+60 final res0=1020 res1=1031 res2=1012 res3=1013
+top.v:54: $finish called at 60 (1ns)

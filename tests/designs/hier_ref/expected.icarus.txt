@@ -1,0 +1,7 @@
+20 cnt=11 cnt_x2=22
+20 after load cnt=40 sub.r=bf
+30 cnt=41 twice=82 peek2=a2
+31 top.u_dut.u_sub kicked 1
+41 top.u_dut.u_sub kicked 2
+50 kicks=2 mem3=a3
+top.v:76: $finish called at 50 (1ns)

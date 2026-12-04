@@ -1,0 +1,14 @@
+1 start
+3 child B
+4 child C1
+6 child A
+8 child C2
+8 after join 1 (expect 8)
+10 nested loc=22 (top.outer)
+12 outer sibling
+12 after join 2
+15 got handoff r=5a
+24 loop total=306
+27 par_add=23
+30 r=12
+top.v:87: $finish called at 30 (1ns)

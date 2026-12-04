@@ -1,0 +1,13 @@
+top         1.234 ns time=1 realtime=1.234000 stime=1
+top         4.734 ns time=5 realtime=4.734000
+top         4.734 ns (after #0.0004)
+fast       10.500 ns time=10500 realtime=10500.000000
+slow       20.000 ns time=2 realtime=2.000000
+slow       33.000 ns time=3 realtime=3.300000
+slow       47.000 ns time=5 realtime=4.700000
+fast       70.500 ns time=70500
+top       100.000 ns time=100
+top       100.001 ns n=0
+top       100.252 ns n=1
+top       100.753 ns n=2
+top.v:32: $finish called at 300753 (1ps)

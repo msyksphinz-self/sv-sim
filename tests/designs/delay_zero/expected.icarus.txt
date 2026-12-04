@@ -1,0 +1,19 @@
+1 A v=00
+1 B (#0) v=00
+2 C (#1) v=01
+2 D (#d, d=0) v=01
+2 E (#(d*5)) v=01
+3 F (#(d+1)) v=02
+3 G (#PZ) v=02
+4 H v=03
+4 I (#rd, rd=0.25) v=03
+5 J v=04
+5 K w=04 v=04
+6 L w=04 v=05
+6 M k=0 d=0
+7 M k=1 d=1
+7 M k=2 d=0
+8 M k=3 d=1
+8 M k=4 d=0
+9 M k=5 d=1
+top.v:53: $finish called at 9 (1ns)

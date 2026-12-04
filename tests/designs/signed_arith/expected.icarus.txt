@@ -1,0 +1,25 @@
+s+u=15 (s=-1 u=0)
+sr=s+u=15
+signed(s)+signed(u)=255
+sr=s (sign extend)=-1 11111111
+r=s (sign extend, then unsigned)=255 11111111
+s+4'sd0=-1
+unsigned(s)=15
+sa<sb=1 ua<ub=0 sa<ub=0 sa<$signed(ub)=1
+-1<1'b1=0 -1<0=1
+-7/2=-3 -7%2=-1 7/-2=-3 7%-2=1
+sa/sb=-1 sa%sb=-1 ua/ub=126
+-7/2 as unsigned 8-bit: 124
+sa>>>2=-4 sa>>2=60 sa<<<1=-32
+ua>>>2=00111100 (unsigned: logical)
+$signed(ua)>>>2=11111100
+w=sa=-16 fff0
+w=sa+ua=480 01e0 (unsigned context)
+w=sa+signed(ua)=-32 ffe0
+sum9=300 r=44 (ua+ub)>>1 self-determined=22
+sum9=(ua+ub)>>1=150
+{ua+ub}>>1=22 (self-determined in concat)
+-ua=56 -sb=-2 4'sb1000=-8 'sd5-'sd8=-3
+integer mix: 4294967275 3
+power: 1024 -8 1
+top.v:78: $finish called at 1 (1ns)

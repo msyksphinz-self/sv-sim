@@ -1,0 +1,17 @@
+row 1:  1  2  3  4  5
+row 2:  2  4  6  8 10
+row 3:  3  6  9 12 15
+10 7 4 1 | down
+primes below 50: 15
+while(false) cnt=0
+repeat(n*2) cnt=6
+sum r4 0..14 = 105
+-2: very negative
+-1: negative
+0: zero
+1: positive
+2: positive
+top.blk acc=30
+clog2(0)=0 clog2(1)=0 clog2(2)=1 clog2(3)=2 clog2(4)=2 clog2(5)=3 clog2(6)=3 clog2(7)=3 clog2(8)=3 clog2(9)=4 
+40 ticks=4
+top.v:95: $finish called at 40 (1ns)

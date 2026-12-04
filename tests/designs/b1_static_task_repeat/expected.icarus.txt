@@ -1,0 +1,12 @@
+2 st tag=1 n=1 d=6
+7 st tag=2 n=2 d=2
+8 st tag=2 sres=202
+9 st tag=2 sres=202
+23 st tag=4 n=1 d=1
+24 st tag=4 sres=401
+28 st tag=4 n=1 d=1
+29 st tag=4 sres=401
+42 t1 n=1 seen=1
+43 t1 n=1 seen=2
+50 final sres=401 seen=2
+top.v:70: $finish called at 50 (1ns)

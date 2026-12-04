@@ -1,0 +1,22 @@
+ux=xxxxxxxx undriven=zzzzzzzz wz=zzzz0101
+a+b=xxxxxxxx a-b=xxxxxxxx a*b=xxxxxxxx
+a&b=000001xx a|b=01xx1111 a^b=01xx10xx ~b=10xx10xx
+a+wz=xxxxxxxx wz&a=00000101 wz|8'hf0=11110101
+a==b=0 a!=b=1 a===b=0 b===b=1 b!==8'b01xz_01xz=0
+8'h0f==8'h1x=0 (a known differing bit gives 0)
+&b=0 |b=1 ^b=x &8'b0x=0 |8'b1x=1
+!x=x 0&&x=0 1&&x=x 1||x=1 0||x=x
+a<b=x a>=ux=x
+ux<<1=xxxxxxx0 ux>>1=0xxxxxxx 1<<x=xxxxxxxx
+if(x): else
+if(z): else
+if(4'b00x1): then
+if(4'b00x0): else
+case p=10x0 -> 10x0
+case p=xxxx -> xxxx
+case p=1000 -> 1000
+x?1100:1010=1xx0 x?8'hff:8'h0f=xxxx1111 x?a:a=00001111
+x?1x:10=1x
+10 cnt=xxxx cnt+1=xxxx
+20 cnt=xxxx cnt+1=xxxx
+top.v:76: $finish called at 20 (1ns)

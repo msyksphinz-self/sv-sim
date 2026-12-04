@@ -1,0 +1,10 @@
+20 a=0b b=0a blk=01,01,01 nba=01,xx,xx multi=ff
+30 a=0a b=0b blk=02,02,02 nba=02,01,xx multi=02
+40 a=0b b=0a blk=03,03,03 nba=03,02,01 multi=ff
+50 a=0a b=0b blk=04,04,04 nba=04,03,02 multi=04
+60 a=0b b=0a blk=05,05,05 nba=05,04,03 multi=ff
+60 after blocking+nba: display m=01
+60 after #0: m=03
+60 strobe m=02
+61 after #1: m=02
+top.v:66: $finish called at 61 (1ns)

@@ -1,0 +1,6 @@
+trace=1 tra(prefix)=1 nope=0
+ok: d=1 h=1 b=1 s=1 m=0
+cycles=6 mask=00f3 bits=1010 missing=99
+name=="svsim" -> 1, name=000000737673696d
+60 cnt=6 masked=0002
+top.v:40: $finish called at 60 (1ns)

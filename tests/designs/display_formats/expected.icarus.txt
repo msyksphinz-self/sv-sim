@@ -1,0 +1,29 @@
+b=00000101 o=005 d=  5 h=05 x=05
+B=101010111100 H=abc D=2748
+h12=abc o9=751 o9b=111101001
+[5] [    5] [00005] [  5] [abc] [101] [751]
+s8: [  -5] [-5] [   -5] [fb] [11111011]
+int: [       -123] [456] [          7]
+xz: b=00001x01zzzzxxxx h=0Xzx o=00XZXx
+allx: h=xx d=  x dz=  z
+partx: d=  X
+c=ABC s=hello word=AB
+literal=a string
+tab[	] backslash[\] quote["] octal[AB] percent[%]
+two
+lines
+f=3.141590 e=3.141590e+00 g=3.14159
+w=[     3.142] p=[3.14] e3=[1.235e+04] g=[0.0001] [1e+10] [100]
+module scope: top
+block scope: top.named_blk
+task scope: top.show_scope
+w1 w2=42 
+w3 end
+t=[    2.000 ns] rt=[    2.300 ns] time=2
+t=[2000 ps] rt=[2300 ps]
+t=[     2.0] rt=[     2.3]
+i=0 sq=  0 hex=00000000 bin=00000000000000000000000000000000
+i=1 sq=  1 hex=00000011 bin=00000000000000000000000000000001
+i=2 sq=  4 hex=00000022 bin=00000000000000000000000000000010
+i=3 sq=  9 hex=00000033 bin=00000000000000000000000000000011
+top.v:77: $finish called at 2300 (1ps)

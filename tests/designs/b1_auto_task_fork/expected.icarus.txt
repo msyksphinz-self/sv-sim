@@ -1,0 +1,6 @@
+2 P1 r1=23
+3 P2 r2=203
+13 P1 q1=21
+23 P2 q2=29
+40 final r1=23 r2=203 q1=21 q2=29
+top.v:70: $finish called at 40 (1ns)

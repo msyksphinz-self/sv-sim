@@ -1,0 +1,14 @@
+10 [1] a+b changed: a=3 b=2 sum=5
+20 [2] a+b changed: a=3 b=0 sum=3
+40 [3] posedge v[2]: v=00000101
+60 [4] posedge v[i] (i=5): v=00100001
+70 [5] a or b: a=3 b=7
+80 [6] a, b: a=9 b=7
+90 [7] negedge x: x=0
+100 [8] posedge p or negedge q: p=0 q=0
+120 [9] posedge p or negedge q: p=1 q=1
+140 [10] posedge m (lsb): m=0011
+150 [11] posedge x (0->x): x=x
+160 [12] posedge x (x->1): x=1
+170 [13] negedge x (1->z): x=z
+top.v:35: $finish called at 175 (1ns)

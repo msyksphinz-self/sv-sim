@@ -1,0 +1,22 @@
+VCD info: dumpfile dump.vcd opened for output.
+4 rst_n=0 en=0 up=1 load=0 d=00 q=00 zero=1
+20 rst_n=1 en=1 up=1 load=0 d=00 q=01 zero=0
+30 rst_n=1 en=1 up=1 load=0 d=00 q=02 zero=0
+40 rst_n=1 en=1 up=1 load=0 d=00 q=03 zero=0
+50 rst_n=1 en=1 up=1 load=0 d=00 q=04 zero=0
+60 rst_n=1 en=1 up=0 load=0 d=00 q=03 zero=0
+70 rst_n=1 en=1 up=0 load=0 d=00 q=02 zero=0
+80 rst_n=1 en=1 up=0 load=0 d=00 q=01 zero=0
+90 rst_n=1 en=1 up=0 load=0 d=00 q=00 zero=1
+100 rst_n=1 en=1 up=0 load=0 d=00 q=ff zero=0
+110 rst_n=1 en=1 up=0 load=0 d=00 q=fe zero=0
+120 rst_n=1 en=1 up=0 load=1 d=7e q=7e zero=0
+130 rst_n=1 en=1 up=1 load=0 d=7e q=7f zero=0
+140 rst_n=1 en=1 up=1 load=0 d=7e q=80 zero=0
+150 rst_n=1 en=1 up=1 load=0 d=7e q=81 zero=0
+160 rst_n=1 en=0 up=1 load=0 d=7e q=81 zero=0
+170 rst_n=1 en=0 up=1 load=0 d=7e q=81 zero=0
+173 rst_n=0 en=0 up=1 load=0 d=7e q=00 zero=1
+180 rst_n=1 en=1 up=1 load=0 d=7e q=00 zero=1
+190 rst_n=1 en=1 up=1 load=0 d=7e q=01 zero=0
+top.v:89: $finish called at 190 (1ns)

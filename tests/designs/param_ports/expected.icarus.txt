@@ -1,0 +1,11 @@
+y_def=01b e_def=9 y_pos=0104 e_pos=34 y_narrow=b
+p_def=10110 p_named=1010101001 p_wide=00000011
+y_def=02d e_def=f y_pos=04fb e_pos=ff y_narrow=d
+p_def=10110 p_named=1010101111 p_wide=00000111
+top.u_def: W=4 K=3 LOGW=2 YW=12
+top.u_pos: W=8 K=5 LOGW=3 YW=16
+top.u_narrow: W=8 K=3 LOGW=3 YW=16
+top.u_pk_named: LW=4 HW=6 OW=10
+top.u_pk_wide: LW=1 HW=2 OW=3
+top.u_pk_def: LW=2 HW=3 OW=5
+top.v:72: $finish called at 203 (1ns)

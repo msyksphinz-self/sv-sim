@@ -1,0 +1,7 @@
+SORRY: top.v:28: currently only simple signals or constant expressions may be passed to $monitor.
+NOTE: You can work around this by assigning the desired expression to an
+      intermediate net (using a continuous assignment) and passing that net
+      to $monitor.
+SORRY: top.v:28: currently only simple signals or constant expressions may be passed to $monitor.
+SORRY: top.v:38: currently only simple signals or constant expressions may be passed to $strobe.
+SORRY: top.v:41: currently only simple signals or constant expressions may be passed to $strobe.

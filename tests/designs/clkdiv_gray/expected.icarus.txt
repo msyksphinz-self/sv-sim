@@ -1,0 +1,18 @@
+VCD info: dumpfile dump.vcd opened for output.
+40 gray=0001 bin=1 changed_bits=1
+70 gray=0011 bin=2 changed_bits=1
+100 gray=0010 bin=3 changed_bits=1
+130 gray=0110 bin=4 changed_bits=1
+160 gray=0111 bin=5 changed_bits=1
+190 gray=0101 bin=6 changed_bits=1
+220 gray=0100 bin=7 changed_bits=1
+250 gray=1100 bin=8 changed_bits=1
+280 gray=1101 bin=9 changed_bits=1
+310 gray=1111 bin=10 changed_bits=1
+340 gray=1110 bin=11 changed_bits=1
+370 gray=1010 bin=12 changed_bits=1
+400 gray=1011 bin=13 changed_bits=1
+430 gray=1001 bin=14 changed_bits=1
+460 gray=1000 bin=15 changed_bits=1
+490 gray=0000 bin=0 changed_bits=1
+top.v:83: $finish called at 510 (1ns)

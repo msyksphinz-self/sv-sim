@@ -1,0 +1,17 @@
+mc[0] =   7   8   9
+mc[1] =  19  20  21
+mc[2] =  31  32  33
+cube[1][0][1]=5 cube[0][1][1]=3
+ma[2][2]=00001001 ma[2][2][3]=1 ma[2][2][7:4]=0000 ma[1][0][2 +: 3]=001
+ma[0][0]=a1 ma[0][1]=02
+iarr: -100 -200 -300 -400
+rarr: 0.500000 1.500000 2.000000
+down[7]=70 down[4]=40
+down[9]=xx ma[3][0]=xx iarr[bad]=x
+down[x]=xx
+down after ignored writes: 40 50 60 70
+91 ram[7]=d5
+92 ram[5]=cf
+93 ram[3]=c9
+94 ram[1]=c3
+top.v:103: $finish called at 94 (1ns)

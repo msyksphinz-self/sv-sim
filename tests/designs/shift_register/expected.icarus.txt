@@ -1,0 +1,18 @@
+VCD info: dumpfile dump.vcd opened for output.
+20 sin=1 q=xxxxxx01 s=10x sout=1
+30 sin=0 q=xxxxx010 s=010 sout=0
+40 sin=1 q=xxxx0101 s=101 sout=0
+50 sin=1 q=xxx01011 s=110 sout=0
+60 sin=0 q=xx010110 s=011 sout=1
+70 sin=0 q=x0101100 s=001 sout=0
+80 sin=1 q=01011001 s=100 sout=1
+90 sin=0 q=10110010 s=010 sout=0
+100 sin=1 q=01100101 s=101 sout=0
+110 sin=1 q=11001011 s=110 sout=0
+120 sin=1 q=10010111 s=111 sout=0
+130 sin=0 q=00101110 s=011 sout=0
+140 sin=0 q=01011100 s=001 sout=0
+150 sin=1 q=10111001 s=100 sout=0
+160 sin=0 q=01110010 s=010 sout=0
+170 sin=1 q=11100101 s=101 sout=0
+top.v:70: $finish called at 170 (1ns)
