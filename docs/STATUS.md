@@ -39,7 +39,7 @@
 | M1-P2 | M1 計画 v2 (レビュー反映) | planner | done |
 | M1-R2 | 計画 v2 の再レビュー (条件付き承認) | plan-reviewer | done |
 | M1-P3 | 計画 v2.1 (N-1〜N-5, N-7, N-9) — マネージャ照合済み、確定 | planner | done |
-| M1-TP | テスト計画 | test-planner | doing |
+| M1-TP | テスト計画 v1 (75 項目、Q-1〜Q-11 回答済み) | test-planner | done |
 | M1-T1 | 新 crate の骨組み (波1) | implementer | done |
 | M1-T2 | 字句解析・キーワード表 (波2) | implementer | doing |
 | M1-T8 | VCS 確認用テスト集 (波2、別個体) | implementer | doing |
@@ -113,6 +113,18 @@
 | 2026-12-04 | M1-T1 | cli に clap、difftest に serde/toml (既存 workspace 依存) を採用。corpus → driver の依存追加は T7 | マネージャ |
 | 2026-12-04 | M1-T21 | 空白だけの :files: はファイル無しケースとして残す / --filter は部分文字列 / --jobs 既定 0 (CPU 数) を採用。T7 は subset 規則を runners.rs に置き、必要なら subset.rs も範囲に含めてよい | マネージャ |
 | 2026-12-04 | M1-T22 | M0-TC64 のゴールド 2 件 (複数行 span・全角幅) は新しい表示に更新 (M1 test-plan で期待値を更新)。render_json は物理位置のまま (スキーマ v1)。`line 反映の位置を JSON に載せるのは M4 (AI/MCP) で検討。名前付きの展開注記は T3 が展開表から付ける | マネージャ |
+
+| 2026-12-04 | M1-TP Q-1 | chapter-22 の should_fail で target が Preprocess より後の 6 件 (22.3 resetall_illegal、22.7 timescale-basic-3/4、22.9 unconnected_drive-invalid-1/2/3) はプリプロセッサで検出してよい。P-2 の「AsExpected でないもの 3 件以下」はこの 6 件を除いて数える (案 b) | マネージャ |
+| 2026-12-04 | M1-TP Q-2 | 正しく振る舞っても EarlyFail になる 2 件 (sanity.sv、5.6--wrong-identifiers.sv) は記録だけ | マネージャ |
+| 2026-12-04 | M1-TP Q-3 | S-7 の「全段を通す」部分は M1b の受け入れで判定 | マネージャ |
+| 2026-12-04 | M1-TP Q-4 | B-1 必須設計 (1) は Verilog-2005 では `f = a + f(n-1);` の形で書く (T9b に指示) | マネージャ |
+| 2026-12-04 | M1-TP Q-5 | 拡張の符号は §11.8.2 どおり伝わってきた型の符号。plan §4.3 を訂正 (v2.2)。T11 に指示 | マネージャ |
+| 2026-12-04 | M1-TP Q-6 | 2 値 × 4 値の混在は typeck の単体テスト (HIR/型を直接組み立てる) で M1 に検査 | マネージャ |
+| 2026-12-04 | M1-TP Q-7 | --max-call-depth / --max-delta は上限ちょうどまで許し、上限 + 1 でエラー | マネージャ |
+| 2026-12-04 | M1-TP Q-8 | filelist の未定義の環境変数は DR エラー (終了コード 1)。$readmem のファイルが無い場合は警告を出してメモリは変更しない | マネージャ |
+| 2026-12-04 | M1-TP Q-9 | 支援項目 (TC43、44、61、69〜75) の失敗も M1b の不合格とする | マネージャ |
+| 2026-12-04 | M1-TP Q-10 | @(式) の形 2 は同じ時刻の中ですぐ戻る変化 (グリッチ) を見逃しうる。M1 では既知の差として記録し V-42 を VCS 確認に追加、設計集では避ける。正しい実装 (オペランドの変化ごとに再評価) は M3 で | マネージャ |
+| 2026-12-04 | M1-TP Q-11 | `--sched-order=shuffle:<seed>` を M1 の必須に格上げ (T13)。一度しか起きない競合の検出用。差分テストは fifo / reverse / shuffle (複数 seed) で出力一致を確認 | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
