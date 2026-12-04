@@ -44,7 +44,7 @@
 | M1-T2 | 字句解析・キーワード表 (波2) | implementer | doing |
 | M1-T8 | VCS 確認用テスト集 (波2、別個体) | implementer | doing |
 | M1-T21 | コーパスの持ち越し作業 (波2) | implementer | done |
-| M1-T22 | common の持ち越し作業 (波2) | implementer | doing |
+| M1-T22 | common の持ち越し作業 (波2) | implementer | done |
 | M1-T3〜T20 | 波3〜12 (plan.md §13.2) | implementer | todo |
 | M1-TR | テスト実行 | test-runner | todo |
 
@@ -112,6 +112,7 @@
 | 2026-12-04 | 診断 UN 番号 | crate ごとに範囲: syntax UN0xx、preproc UN1xx、sema UN2xx、elab UN3xx、mirgen UN4xx、runtime UN5xx、interp UN6xx、driver UN7xx | マネージャ |
 | 2026-12-04 | M1-T1 | cli に clap、difftest に serde/toml (既存 workspace 依存) を採用。corpus → driver の依存追加は T7 | マネージャ |
 | 2026-12-04 | M1-T21 | 空白だけの :files: はファイル無しケースとして残す / --filter は部分文字列 / --jobs 既定 0 (CPU 数) を採用。T7 は subset 規則を runners.rs に置き、必要なら subset.rs も範囲に含めてよい | マネージャ |
+| 2026-12-04 | M1-T22 | M0-TC64 のゴールド 2 件 (複数行 span・全角幅) は新しい表示に更新 (M1 test-plan で期待値を更新)。render_json は物理位置のまま (スキーマ v1)。`line 反映の位置を JSON に載せるのは M4 (AI/MCP) で検討。名前付きの展開注記は T3 が展開表から付ける | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
