@@ -45,10 +45,11 @@
 | M1-T8 | VCS 確認用テスト集 (波2、別個体、124 項目) | implementer | done |
 | M1-T21 | コーパスの持ち越し作業 (波2) | implementer | done |
 | M1-T22 | common の持ち越し作業 (波2) | implementer | done |
-| M1-T3 | プリプロセッサ (波3) | implementer | doing |
+| M1-T3 | プリプロセッサ (波3、chapter-22 73/73) | implementer | done |
 | M1-T4 | CST とパーサの基盤 (波3) | implementer | done |
 | M1-T14a | MIR の定義・FormatSpec・システムタスク表・検証器 (波3) | implementer | done |
-| M1-T9a | 差分テストの基盤 + VCS テスト集の Icarus 構文確認 (波3) | implementer | doing |
+| M1-T9a | 差分テストの基盤 + VCS テスト集の Icarus 構文確認 (波3) | implementer | done |
+| M1-T3b | プリプロセッサの小修正 (pragma protect、SV_COV_*) | implementer | todo |
 | M1-T5 | 式・型・宣言・属性のパーサ (波4) | implementer | doing |
 | M1-T13 | ランタイムの核 (波4) | implementer | doing |
 | M1-T6〜T20 | 波4〜12 (plan.md §13.2) | implementer | todo |
@@ -136,6 +137,8 @@
 | 2026-12-04 | M1-T8 構文未確認 | VCS テスト集は未コンパイル。T9a の CI ジョブで Icarus に通して構文確認し、問題があれば修正してからユーザに渡す | マネージャ |
 | 2026-12-04 | M1-T4 | SY/UN の診断コードは parser 側で定義し codes.rs で再エクスポートして ALL に並べる (T5/T6 も同じ方式、codes.rs への追記を範囲に含める)。specparam は plan どおり T6b。max_nesting 512 は T6c が実際の文法で再測定。Unsupported ノードを採用 | マネージャ |
 | 2026-12-04 | M1-T14a 規約 | InitAction = Fill/Const/Run{func,inst}。Call の args は input/inout を params 順、output は outs。Sel のビット位置は LSB=0 に正規化、配列添字は宣言範囲の値で ArrayLayout が正規化。Timescale/TimeExp は svsim-mir に置き、preproc (mir 非依存) は独自の値を持ち sema が mir の型に変換。未知のエスケープ \\c は c、旗 - は整数にも許可、空の引数は空白 1 文字 (いずれも VCS 確認候補) | マネージャ |
+| 2026-12-04 | M1-T3 | `"...`" 内の埋め込みマクロ展開は再帰 (上限 16、PP0028) で可。`pragma protect は暗号化エンベロープ (begin_protected〜end_protected) だけ UN0101、それ以外は警告で無視 (sv-tests 5.6.4 を通す)。SV_COV_* は §20.14 の定義済みマクロとして定義する (値は記憶ベース、V 項目に追加)。その他の推測点 (実引数の展開時期、連結と文字列化の順、空白、include の既定キーワード表の引き継ぎ等) は VCS 確認候補として記録 | マネージャ |
+| 2026-12-04 | M1-T9a | VCS テスト集は別ジョブ icarus-vcs-check (落とさない)。known_diff の理由は meta.toml の known_diff_reason。expected.icarus.txt は vvp の生出力、正規化は比較時。workflow_dispatch に icarus_only を追加 (マネージャ) | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
