@@ -49,7 +49,7 @@
 | M1-T4 | CST とパーサの基盤 (波3) | implementer | done |
 | M1-T14a | MIR の定義・FormatSpec・システムタスク表・検証器 (波3) | implementer | done |
 | M1-T9a | 差分テストの基盤 + VCS テスト集の Icarus 構文確認 (波3) | implementer | done |
-| M1-T3b | プリプロセッサの小修正 (pragma protect、SV_COV_*) | implementer | doing |
+| M1-T3b | プリプロセッサの小修正 (pragma protect、SV_COV_*) | implementer | done |
 | M1-T9b | 差分テスト用の設計集 30 本以上 (別個体) | implementer | doing |
 | M1-T9c | CI の Icarus 出力をジョブログ経由で取り込む仕組み | implementer | doing |
 | M1-T5 | 式・型・宣言・属性のパーサ (波4) | implementer | doing |
@@ -143,6 +143,7 @@
 | 2026-12-04 | M1-T9a | VCS テスト集は別ジョブ icarus-vcs-check (落とさない)。known_diff の理由は meta.toml の known_diff_reason。expected.icarus.txt は vvp の生出力、正規化は比較時。workflow_dispatch に icarus_only を追加 (マネージャ) | マネージャ |
 | 2026-12-04 | CI 成果物の取得 | この環境から artifact の zip は取れない (blob ホストがネットワークで拒否、ホスト名も可変)。ジョブログは gh api で取れるので、CI の Icarus 系ジョブは出力をマーカー付きでログに出し、ログから復元する (M1-T9c) | マネージャ |
 | 2026-12-04 | VCS テスト集の Icarus 結果 (初回) | v / v_sv / sv / warn / stop / nots / inc / fl_f / fl_hash / fl_env2 はコンパイル・実行成功 (v: 72 項目中 diff 11、sv: 16 中 diff 5 は Icarus と暫定値の差で、構文の問題ではない)。kw_v / kw_v_sv / kw_sv / kw37_* / fl_F / fl_env1 はコンパイル失敗 (一部は意図した失敗の可能性)。詳細は T9c 後にログから取得して判断 | マネージャ |
+| 2026-12-04 | M1-T3b | `pragma protect の encoding 単独は警告 (暗号化データを持たないため)。SV_COV_* は通常マクロと同じく `undef/`define/`undefineall で変更可。値と扱いは V-43 として VCS 確認リストに追加 (次回の VCS テスト集更新時) | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
