@@ -34,8 +34,8 @@
 ## M1 Verilog コア
 | タスク | 内容 | 担当 | 状態 |
 |---|---|---|---|
-| M1-P | M1 詳細計画 | planner | doing |
-| M1-R | 計画レビュー | plan-reviewer | todo |
+| M1-P | M1 詳細計画 (v1、M1a/M1b に分割) | planner | done |
+| M1-R | 計画レビュー | plan-reviewer | doing |
 | M1-TP | テスト計画 | test-planner | todo |
 | M1-T* | 実装 (計画で分解) | implementer | todo |
 | M1-TR | テスト実行 | test-runner | todo |
