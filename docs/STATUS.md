@@ -39,7 +39,7 @@
 | M1-P2 | M1 計画 v2 (レビュー反映) | planner | done |
 | M1-R2 | 計画 v2 の再レビュー (条件付き承認) | plan-reviewer | done |
 | M1-P3 | 計画 v2.1 (N-1〜N-5, N-7, N-9) — マネージャ照合済み、確定 | planner | done |
-| M1-TP | テスト計画 v1 (75 項目、Q-1〜Q-11 回答済み) | test-planner | done |
+| M1-TP | テスト計画 v2 (77 項目、Q-1〜Q-11 反映済み) | test-planner | done |
 | M1-T1 | 新 crate の骨組み (波1) | implementer | done |
 | M1-T2 | 字句解析・キーワード表 (波2) | implementer | done |
 | M1-T8 | VCS 確認用テスト集 (波2、別個体) | implementer | doing |
