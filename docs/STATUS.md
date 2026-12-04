@@ -49,7 +49,8 @@
 | M1-T4 | CST とパーサの基盤 (波3) | implementer | done |
 | M1-T14a | MIR の定義・FormatSpec・システムタスク表・検証器 (波3) | implementer | done |
 | M1-T9a | 差分テストの基盤 + VCS テスト集の Icarus 構文確認 (波3) | implementer | done |
-| M1-T3b | プリプロセッサの小修正 (pragma protect、SV_COV_*) | implementer | todo |
+| M1-T3b | プリプロセッサの小修正 (pragma protect、SV_COV_*) | implementer | doing |
+| M1-T9b | 差分テスト用の設計集 30 本以上 (別個体) | implementer | doing |
 | M1-T5 | 式・型・宣言・属性のパーサ (波4) | implementer | doing |
 | M1-T13 | ランタイムの核 (波4) | implementer | doing |
 | M1-T6〜T20 | 波4〜12 (plan.md §13.2) | implementer | todo |
