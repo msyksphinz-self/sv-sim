@@ -7,6 +7,9 @@ sv-sim と期待出力の比較そのもの (`cargo test -p svsim-cli --test dif
 |---|---|
 | `gen-icarus.sh` | 設計集 (`tests/designs`) を Icarus で実行して期待出力を作る。中身は `svsim-difftest gen-icarus` (`crates/svsim-difftest`) |
 | `icarus-vcs-check.sh` | VCS 確認用テスト集 (`tests/vcs-check`) を Icarus でコンパイル・実行し、`VCSCHK` の行を集める |
+| `emit-to-log.sh` | CI の結果ファイルをマーカーで囲んでジョブのログに出す (M1-T9c) |
+| `import-from-log.sh` | ジョブのログ (gh api の REST) からマーカーの間を取り出してファイルに復元し、バイト数と sha256 を検証する (M1-T9c) |
+| `selftest-log-import.sh` | 上の 2 つの自己テスト (偽のログから復元できるか。ネットワーク・Icarus 不要) |
 
 ## 1. CI のジョブ
 
@@ -39,7 +42,7 @@ sv-sim と期待出力の比較そのもの (`cargo test -p svsim-cli --test dif
 `-grelative-include` (`inc_rel`) の 2 通り。filelist (V-39) は `-c` (= VCS の `-f`) と `-F`。
 `summary.txt` の先頭の `## <run> compile=<exit> run=<exit> <VCSCHK-END の行>` の表で、どの実行がコンパイルできたかが分かる。
 
-## 2. `icarus-designs` を起動して成果物を取る (gh api の REST だけを使う)
+## 2. `icarus-designs` を起動して結果を取る (gh api の REST だけを使う)
 
 この環境では gh の GraphQL を使うサブコマンド (`gh run`、`gh workflow`、`gh pr` など) が使えないので、
 **すべて `gh api` の REST で行う**。`{owner}`/`{repo}` は `gh api` がカレントのリポジトリの remote から埋める
@@ -72,7 +75,35 @@ gh api "repos/{owner}/{repo}/actions/runs/<run_id>/jobs?per_page=50" \
 `completed` になるまで間をおいて繰り返す。ジョブのログ (テキスト) が要るときは
 `gh api repos/{owner}/{repo}/actions/jobs/<job_id>/logs > job.log`。
 
-### 2.4 成果物を取る
+### 2.4 結果を取る (ジョブのログから。M1-T9c)
+この環境からは成果物の zip をダウンロードできない (保存先のホストがネットワーク設定で許可されていない)。
+そのため 3 つの Icarus ジョブは、結果のファイルを `emit-to-log.sh` で**ジョブのログにも出す** (`if: always()`)。
+```sh
+scripts/difftest/import-from-log.sh --run <run_id> --job icarus-designs            # 一時ディレクトリに復元
+scripts/difftest/import-from-log.sh --run <run_id> --job icarus-designs --out DIR  # DIR (新規か空) に復元
+```
+- 中では `gh api repos/{owner}/{repo}/actions/runs/<run_id>/jobs` でジョブ ID を引き、
+  `gh api repos/{owner}/{repo}/actions/jobs/<job_id>/logs` でログを取る (REST だけ。リポジトリの中で実行する)。
+  ログを既に保存してあれば `--log job.log` で渡せる (ネットワークを使わない)。
+- 最後の行に復元先のディレクトリを出す。`--out` を省くと `mktemp -d` (`$TMPDIR`、既定 `/tmp`) に作るので、
+  scratch に置きたいときは `TMPDIR=<scratch>` を付けるか `--out` を渡す。
+- 各ファイルのバイト数と sha256 がマーカーと合わなければ、そのファイルは置かずに終了コード 1。
+- `--into-designs` を**明示したときだけ**、復元した `summary.txt` で `ok` の設計について
+  `expected.icarus.txt` と `expected.vcd.icarus` を `tests/designs/<name>/` に写す (そのディレクトリがある設計だけ)。
+  写した後は `git diff tests/designs` で中身を確かめてからコミットする。
+- ログに出るファイル: `icarus-golden`/`icarus-designs` は `summary.txt` と各設計の `expected.icarus.txt`、
+  `expected.vcd.icarus`、`status.txt`、`iverilog.stderr`、`vvp.stderr`、`vvp.exit`。`icarus-vcs-check` は
+  `summary.txt`。`work/` や `.vvp` は出さない。
+- ログの形式: ファイルごとに `@@SVSIM-FILE-BEGIN <相対パス> <バイト数> <sha256>`、中身 (末尾に改行が無ければ
+  1 つ足す)、`@@SVSIM-FILE-END <相対パス>`。1 ファイル 1 MiB、合計 16 MiB を超えるもの・NUL を含むもの・
+  相対パスが `[A-Za-z0-9._/+-]` 以外を含むものは出さず、`@@SVSIM-FILE-SKIP <相対パス> <バイト数> <理由>` を出す
+  (取り込み時に標準エラーに表示)。中身の行が `::` で始まってもワークフローコマンドとして解釈されないよう、
+  `::stop-commands::` で止めている。GitHub がログの各行の先頭に付ける時刻 (`2026-12-04T01:02:03.1234567Z `) と
+  先頭の BOM は取り込み時に除く。
+- 自己テスト: `sh scripts/difftest/selftest-log-import.sh` (`icarus-golden` ジョブでも毎回流す)。
+
+### 2.4.1 (参考) 成果物の zip を取る
+ネットワークが許す環境なら、成果物の zip も取れる。
 ```sh
 gh api "repos/{owner}/{repo}/actions/runs/<run_id>/artifacts" \
   --jq '.artifacts[] | [.id, .name, .size_in_bytes, .expired] | @tsv'
@@ -91,8 +122,9 @@ gh api -X POST repos/{owner}/{repo}/actions/runs/<run_id>/cancel
 ```
 
 ### 2.6 期待出力の取り込み (マネージャ)
-`summary.txt` で `ok` の設計について、成果物の `<name>/expected.icarus.txt` (と `expected.vcd.icarus`) を
-`tests/designs/<name>/` に写してコミットする。以後は `icarus-golden` がその設計を毎回作り直して照合する。
+`summary.txt` で `ok` の設計について、成果物 (またはログから復元したもの) の `<name>/expected.icarus.txt`
+(と `expected.vcd.icarus`) を `tests/designs/<name>/` に写してコミットする
+(`import-from-log.sh --into-designs` でもできる)。以後は `icarus-golden` がその設計を毎回作り直して照合する。
 コンパイルエラー (`compile-error`) は `<name>/iverilog.stderr`、実行の問題は `vvp.stderr`・`vvp.exit` を見て、
 設計の担当 (M1-T9b) に返す。
 

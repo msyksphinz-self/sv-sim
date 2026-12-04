@@ -203,6 +203,17 @@ jobs:
       - run: cargo build -p svsim-difftest --locked
       - name: Generate expected outputs (golden mode)
         run: sh scripts/difftest/gen-icarus.sh --mode golden --out target/difftest/icarus
+      # 成果物の zip は開発環境から取れないので、結果をログにも出す (M1-T9c)。
+      # 取り込みは scripts/difftest/import-from-log.sh (README §2.4)。
+      - name: Print results into the log (for import-from-log.sh)
+        if: always()
+        run: >-
+          sh scripts/difftest/emit-to-log.sh target/difftest/icarus
+          summary.txt '*/expected.icarus.txt' '*/expected.vcd.icarus' '*/status.txt'
+          '*/iverilog.stderr' '*/vvp.stderr' '*/vvp.exit'
+      - name: Self test of the log export/import scripts
+        if: always()
+        run: sh scripts/difftest/selftest-log-import.sh
       - name: Committed expected outputs are up to date
         run: git diff --exit-code tests/designs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -244,6 +255,14 @@ jobs:
           # 入力はシェルに直接埋め込まず、環境変数で渡す
           FILTER: ${{ inputs.filter }}
         run: sh scripts/difftest/gen-icarus.sh --mode designs --filter "$FILTER" --out target/difftest/icarus
+      # 成果物の zip は開発環境から取れないので、結果をログにも出す (M1-T9c)。
+      # 取り込みは scripts/difftest/import-from-log.sh (README §2.4)。
+      - name: Print results into the log (for import-from-log.sh)
+        if: always()
+        run: >-
+          sh scripts/difftest/emit-to-log.sh target/difftest/icarus
+          summary.txt '*/expected.icarus.txt' '*/expected.vcd.icarus' '*/status.txt'
+          '*/iverilog.stderr' '*/vvp.stderr' '*/vvp.exit'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -275,6 +294,10 @@ jobs:
       - name: Compile and run tests/vcs-check with Icarus
         continue-on-error: true
         run: sh scripts/difftest/icarus-vcs-check.sh target/difftest/vcs-check
+      # 成果物の zip は開発環境から取れないので、summary.txt をログにも出す (M1-T9c)。
+      - name: Print summary.txt into the log (for import-from-log.sh)
+        if: always()
+        run: sh scripts/difftest/emit-to-log.sh target/difftest/vcs-check summary.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
