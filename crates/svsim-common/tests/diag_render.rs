@@ -4,7 +4,8 @@
 
 use serde_json::json;
 use svsim_common::diag::{
-    DiagCode, Diagnostic, FixIt, JSON_SCHEMA_VERSION, Label, Severity, render_human, render_json,
+    DiagCode, Diagnostic, FixIt, JSON_SCHEMA_VERSION, Label, MAX_EXPANSION_NOTES, Severity,
+    macro_expansion_note, render_human, render_json,
 };
 use svsim_common::source::{FileId, FileOrigin, SourceMap, Span};
 
@@ -134,8 +135,13 @@ error[E0102]: `c` is used before its declaration
     assert_eq!(render_human(&sm, &d), expected);
 }
 
+/// 複数行の span は開始行と終了行を表示する。
+///
+/// ゴールドの変更 (M1-T22): M0 は開始行だけを表示していた (旧名
+/// `human_multiline_span_shows_start_line_only`)。M1 plan.md §3.3 の `render_human` の拡張で、
+/// 終了行 (行頭の空白の後ろから終了位置まで) も表示し、メッセージを終了行に移した。
 #[test]
-fn human_multiline_span_shows_start_line_only() {
+fn human_multiline_span_shows_start_and_end_lines() {
     let (sm, top, _) = setup();
     let d = Diagnostic::new(Severity::Warning, "width mismatch")
         .with_label(Label::primary(multiline_span(top), "33-bit expression"));
@@ -144,7 +150,9 @@ warning: width mismatch
  --> rtl/top.sv:4:14
   |
 4 |   assign b = a +
-  |              ^^^ 33-bit expression
+  |              ^^^
+5 |     1;
+  |     ^ 33-bit expression
 ";
     assert_eq!(render_human(&sm, &d), expected);
 }
@@ -189,6 +197,8 @@ error: expected `;`
     assert_eq!(render_human(&sm, &d), expected);
 }
 
+/// ゴールドの変更 (M1-T22): 全角文字 (`注`、`意`) を表示幅 2 として数えるようにしたため、
+/// 印の位置が 2 桁右に移った (M0 は 1 文字 = 1 桁)。ヘッダの列 (1:8) は文字単位のまま。
 #[test]
 fn human_utf8_and_invalid_bytes() {
     let mut sm = SourceMap::new();
@@ -202,7 +212,7 @@ error: e
  --> u.sv:1:8
   |
 1 | // 注意\u{fffd} y;
-  |        ^
+  |          ^
 ";
     assert_eq!(render_human(&sm, &d), expected);
 }
@@ -305,7 +315,11 @@ error[E0001]: expected ';'
     assert_eq!(render_human(&sm, &d), expected);
 }
 
-/// TC64 の追加ゴールデン 2: 複数行の主ラベルは開始行だけを、開始位置から行末まで印を付ける (規則 6)。
+/// TC64 の追加ゴールデン 2: 複数行の主ラベル (規則 6)。
+///
+/// ゴールドの変更 (M1-T22): M0 の規則 6 は「開始行だけを、開始位置から行末まで」だった。
+/// M1 plan.md §3.3 の拡張で、終了行 (`endmodule` の終了位置まで) も表示し、メッセージを終了行に
+/// 移した。test-plan M0-TC64 の期待値とは異なる (M1 の test-plan で更新が必要)。
 #[test]
 fn tc64_human_a_sv_multiline_primary() {
     let (sm, f) = a_sv();
@@ -315,13 +329,19 @@ error: in scope
  --> a.sv:2:1
   |
 2 |   wire w
-  | ^^^^^^^^ scope
+  | ^^^^^^^^
+3 | endmodule
+  | ^^^^^^^^^ scope
 ";
     assert_eq!(render_human(&sm, &d), expected);
 }
 
 /// TC64 の追加ゴールデン 3: マルチバイト文字の後ろの列は文字単位 (`あ` は 3 バイトで 1 文字、規則 5)。
 /// message が空なら印の後ろに空白を付けない。
+///
+/// ゴールドの変更 (M1-T22): `あ` (East Asian Width W) を表示幅 2 として数えるようにしたため、
+/// 印が 1 桁右に移った。ヘッダの列 (1:9) は文字単位のまま (規則 5 は変わらない)。
+/// test-plan M0-TC64 の期待値とは異なる (M1 の test-plan で更新が必要)。
 #[test]
 fn tc64_human_multibyte_column() {
     let mut sm = SourceMap::new();
@@ -335,7 +355,209 @@ error: e
  --> m.sv:1:9
   |
 1 |   wire あw
-  |         ^
+  |          ^
 ";
     assert_eq!(render_human(&sm, &d), expected);
+}
+
+// ===========================================================================
+// M1-T22: render_human の拡張 (M1 plan.md §3.3)
+// ===========================================================================
+
+/// 3 行以上にまたがる span は間を `...` で省略する。行番号の桁数は終了行も数える (9 → 11 行目)。
+/// 同じ終了行の別のラベルは、その行を再表示せずに印の行だけを足す。
+#[test]
+fn human_multiline_elided_and_gutter_from_end_line() {
+    let mut sm = SourceMap::new();
+    // 8 行の空行の後ろに、9 行目 `begin`、10 行目 `  x = 1;`、11 行目 `end`
+    let text = format!("{}begin\n  x = 1;\nend\n", "\n".repeat(8));
+    let f = sm.add_file(FileOrigin::Disk("b.sv".into()), text.into_bytes());
+    let begin = 8u32;
+    let end_kw = 8 + 6 + 9; // `end` の位置
+    let d = Diagnostic::error("unterminated block")
+        .with_label(Label::primary(
+            Span::new(f, begin, end_kw + 3),
+            "this block",
+        ))
+        .with_label(Label::secondary(
+            Span::new(f, end_kw, end_kw + 3),
+            "closed here",
+        ));
+    let expected = "\
+error: unterminated block
+  --> b.sv:9:1
+   |
+ 9 | begin
+   | ^^^^^
+   | ...
+11 | end
+   | ^^^ this block
+   | --- closed here
+";
+    assert_eq!(render_human(&sm, &d), expected);
+}
+
+/// 改行で終わる span (終了位置が次の行の行頭) は、その改行の行を終了行とする。
+/// 1 行に収まるなら単一行の表示 (行末まで)。
+#[test]
+fn human_span_ending_with_newline() {
+    let (sm, f) = a_sv();
+    // `module m;\n` (0..10) と `module m;\n  wire w\n` (0..19)
+    let d = Diagnostic::error("e").with_label(Label::primary(Span::new(f, 0, 10), "line"));
+    assert_eq!(
+        render_human(&sm, &d),
+        "error: e\n --> a.sv:1:1\n  |\n1 | module m;\n  | ^^^^^^^^^ line\n"
+    );
+    let d = Diagnostic::error("e").with_label(Label::primary(Span::new(f, 0, 19), "two"));
+    let expected = "\
+error: e
+ --> a.sv:1:1
+  |
+1 | module m;
+  | ^^^^^^^^^
+2 |   wire w
+  |   ^^^^^^ two
+";
+    assert_eq!(render_human(&sm, &d), expected);
+}
+
+/// 全角文字を含む span の印の幅は表示幅 (`信号` は 4 桁)。
+#[test]
+fn human_wide_chars_underline_width() {
+    let mut sm = SourceMap::new();
+    let text = "$display(\"信号=%d\", x);\n";
+    let f = sm.add_file(FileOrigin::Disk("w.sv".into()), text.as_bytes().to_vec());
+    let lo = text.find('信').unwrap() as u32;
+    let hi = text.find('=').unwrap() as u32;
+    let x = text.find("x)").unwrap() as u32;
+    let d = Diagnostic::warning("w")
+        .with_label(Label::secondary(Span::new(f, lo, hi), "label"))
+        .with_label(Label::primary(Span::new(f, x, x + 1), "arg"));
+    let expected = "\
+warning: w
+ --> w.sv:1:19
+  |
+1 | $display(\"信号=%d\", x);
+  |           ---- label
+  |                     ^ arg
+";
+    assert_eq!(render_human(&sm, &d), expected);
+}
+
+/// §22.12 `` `line``: 位置の表示 (`-->`、`:::`) は付け替えを反映し、物理的な位置を括弧で付ける。
+/// ソース行の行番号は物理的なもの。JSON (render_json) は物理的な位置のまま。
+#[test]
+fn human_line_directive_22_12() {
+    let mut sm = SourceMap::new();
+    let text = b"`line 20 \"orig.v\" 0\nmodule m;\n  wire w\nendmodule\n".to_vec();
+    let f = sm.add_file(FileOrigin::Disk("gen.sv".into()), text);
+    let other = sm.add_file(FileOrigin::Disk("o.sv".into()), b"wire w;\n".to_vec());
+    sm.add_line_directive(Span::new(f, 0, 19), 20, "orig.v", 0);
+    let w = 20 + 10 + 7; // 3 行目の `w`
+    let d = Diagnostic::error("expected `;`")
+        .with_label(Label::primary(Span::new(f, w, w + 1), "here"))
+        .with_label(Label::secondary(Span::new(other, 5, 6), "also"));
+    let expected = "\
+error: expected `;`
+ --> orig.v:21:8 (gen.sv:3:8)
+  |
+3 |   wire w
+  |        ^ here
+ ::: o.sv:1:6
+1 | wire w;
+  |      - also
+";
+    assert_eq!(render_human(&sm, &d), expected);
+    let v = render_json(&sm, &d);
+    assert_eq!(v["labels"][0]["line"], 3);
+    assert_eq!(v["labels"][0]["file"], "gen.sv");
+}
+
+/// 展開の仮想ファイルを `depth` 段入れ子にする。各段は 1 つ外側の仮想ファイルの中 (の 1 行目) から
+/// 使われ、最も外側は `call` から使われる。最も内側の仮想ファイルの ID を返す。
+fn nested_expansions(sm: &mut SourceMap, call: Span, def: Span, depth: usize) -> FileId {
+    let mut site = call;
+    let mut file = call.file;
+    for _ in 0..depth {
+        file = sm.add_file(
+            FileOrigin::MacroExpansion {
+                call_site: site,
+                def_site: def,
+            },
+            Vec::new(),
+        );
+        site = sm.append_line(file, b"a_b");
+    }
+    file
+}
+
+/// §22.5.1 のマクロ展開 (R-16 の仮想ファイル) の中の主ラベルには、展開の注記を内側から付ける。
+/// 展開の注記は利用者の注記より前。
+#[test]
+fn human_macro_expansion_notes() {
+    let mut sm = SourceMap::new();
+    let src = "`define CAT(a,b) a``_``b\nmodule m;\n  wire `CAT(a,b);\nendmodule\n";
+    let top = sm.add_file(FileOrigin::Disk("m.sv".into()), src.as_bytes().to_vec());
+    let call_lo = src.find("`CAT(a").unwrap() as u32;
+    let call = Span::new(top, call_lo, call_lo + 9);
+    let def = Span::new(top, 8, 11); // `CAT`
+    let v = nested_expansions(&mut sm, call, def, 2);
+    let d = Diagnostic::error("redeclared")
+        .with_label(Label::primary(Span::new(v, 0, 3), "this name"))
+        .with_note("user note");
+    let expected = "\
+error: redeclared
+ --> <macro expansion>:1:1
+  |
+1 | a_b
+  | ^^^ this name
+  |
+  = note: in this macro expansion (used at <macro expansion>:1:1, defined at m.sv:1:9)
+  = note: in this macro expansion (used at m.sv:3:8, defined at m.sv:1:9)
+  = note: user note
+";
+    assert_eq!(render_human(&sm, &d), expected);
+    // プリプロセッサが展開表から作る注記 (名前付き)
+    assert_eq!(
+        macro_expansion_note(&sm, Some("CAT"), call, def),
+        "in expansion of macro `CAT` (used at m.sv:3:8, defined at m.sv:1:9)"
+    );
+}
+
+/// 展開の注記は最大 8 段 (M1 plan.md §3.3)。それより深い分は件数の注記にまとめる。
+#[test]
+fn human_macro_expansion_notes_are_capped() {
+    let mut sm = SourceMap::new();
+    let top = sm.add_file(FileOrigin::Disk("m.sv".into()), b"`A\n".to_vec());
+    let call = Span::new(top, 0, 2);
+    let v = nested_expansions(&mut sm, call, call, MAX_EXPANSION_NOTES + 3);
+    let d = Diagnostic::error("deep").with_label(Label::primary(Span::new(v, 0, 1), ""));
+    let out = render_human(&sm, &d);
+    let notes: Vec<&str> = out.lines().filter(|l| l.contains("= note:")).collect();
+    assert_eq!(notes.len(), MAX_EXPANSION_NOTES + 1, "{out}");
+    assert!(
+        notes[..MAX_EXPANSION_NOTES]
+            .iter()
+            .all(|n| n.contains("in this macro expansion (used at <macro expansion>:1:1")),
+        "{out}"
+    );
+    assert_eq!(
+        notes[MAX_EXPANSION_NOTES],
+        "  = note: ... and 3 more macro expansions"
+    );
+}
+
+/// 副ラベルだけが展開の中にあっても、展開の注記は付けない (主ラベルの位置で決める)。
+#[test]
+fn human_expansion_notes_only_for_primary() {
+    let mut sm = SourceMap::new();
+    let top = sm.add_file(FileOrigin::Disk("m.sv".into()), b"`A x\n".to_vec());
+    let call = Span::new(top, 0, 2);
+    let v = nested_expansions(&mut sm, call, call, 1);
+    let d = Diagnostic::error("e")
+        .with_label(Label::primary(Span::new(top, 3, 4), ""))
+        .with_label(Label::secondary(Span::new(v, 0, 3), "from here"));
+    let out = render_human(&sm, &d);
+    assert!(!out.contains("= note"), "{out}");
+    assert!(out.contains(" ::: <macro expansion>:1:1\n"), "{out}");
 }

@@ -859,3 +859,56 @@ fn tc52_width_boundaries() {
         }
     }
 }
+
+/// 2 値版の 1 パスのシフト (`shl_const2` / `shr_const2` / `ashr_const2`、§11.4.10) が、
+/// in-place 版 (`_const_assign2`) と参照モデルに一致する。src の
+/// `shift::tests::one_pass_matches_in_place` (4 値版) と同じ幅・シフト量の格子で、
+/// 出力先の上位ビット (幅より上) を汚しておき、正規化されることも見る
+/// (plan.md §3.2、M1-T22: 波5レビューの持ち越し)。
+#[test]
+fn one_pass_matches_in_place_two_state() {
+    for w in [1u32, 2, 63, 64, 65, 127, 128, 129, 200] {
+        let mut x = BitVec::zero(w);
+        for i in 0..w {
+            x.set_bit(i, (i * 7 + w) % 3 != 0);
+        }
+        // 最上位ビット (符号ビット) を 1 にして、算術右シフトの符号の埋めを見る。
+        x.set_bit(w - 1, true);
+        let xs = SplitBits::from_vec(&x);
+        for n in [
+            0u64,
+            1,
+            5,
+            63,
+            64,
+            65,
+            (w - 1) as u64,
+            w as u64,
+            1000,
+            u64::MAX,
+        ] {
+            let amt = BitVec::from_u64(64, n);
+            for op in SHIFT_OPS {
+                let ctx = format!("{op:?} w={w} n={n}");
+                let mut d = SplitBits::dirty(w);
+                match op {
+                    ShiftOp::Shl => shift::shl_const2(d.as_mut(), xs.as_ref(), n),
+                    ShiftOp::Shr => shift::shr_const2(d.as_mut(), xs.as_ref(), n),
+                    ShiftOp::Ashr(s) => shift::ashr_const2(d.as_mut(), xs.as_ref(), n, s),
+                }
+                run_case(check_normalized2(d.as_ref(), &ctx));
+                let mut inp = SplitBits::from_vec(&x);
+                match op {
+                    ShiftOp::Shl => shift::shl_const_assign2(inp.as_mut(), n),
+                    ShiftOp::Shr => shift::shr_const_assign2(inp.as_mut(), n),
+                    ShiftOp::Ashr(s) => shift::ashr_const_assign2(inp.as_mut(), n, s),
+                }
+                run_case(check_eq2(d.as_ref(), inp.as_ref(), &ctx));
+                let want = ref_two_state(&ref_shift(op, &bits_to_ref(&x), &bits_to_ref(&amt)));
+                run_case(check_eq_ref2(d.as_ref(), &want, &ctx));
+                // 入力は変わらない
+                run_case(check_eq2(xs.as_ref(), x.as_ref(), &format!("{ctx} input")));
+            }
+        }
+    }
+}

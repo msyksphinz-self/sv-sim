@@ -19,18 +19,31 @@
 //! let all: Vec<_> = nodes.iter_enumerated().collect();
 //! assert_eq!(all, vec![(a, &"A"), (b, &"b")]);
 //! ```
+//!
+//! # `u32::MAX` の予約 (M1-T22)
+//! [`define_index!`](crate::define_index) で作る ID 型と [`crate::Symbol`]、[`crate::source::FileId`] は、
+//! 生の番号 `u32::MAX` ([`RESERVED_INDEX`]) を**予約**し、表への追加
+//! ([`Idx::new`]、[`IndexVec::push`]、`Interner::intern`、`SourceMap::add_file`) では作らない。
+//! 有効な番号は `0..u32::MAX` (最大 `u32::MAX` 個)。予約した番号は、各 crate が
+//! 「無し」を表す番兵 (例: `ExpnId::NONE`、`FrameRef` の `NONE`。M1 plan.md §3.1, §5.4) に
+//! `from_u32(u32::MAX)` で使ってよい。`Option<Id>` を使わずに 4 バイトで「無し」を表せる。
+//! 汎用の [`Idx`] の実装 (`usize`、`u32`) は ID 型ではないので、この予約の対象外。
 
 use std::fmt;
 use std::hash::Hash;
 use std::marker::PhantomData;
 use std::ops::{Index, IndexMut};
 
+/// ID 型が予約する生の番号 (`u32::MAX`)。表への追加では作らない (モジュールの doc を参照)。
+pub const RESERVED_INDEX: u32 = u32::MAX;
+
 /// 型付きインデックス。`usize` の添字と相互に変換できる。
 pub trait Idx: Copy + Eq + Ord + Hash {
     /// 添字 `i` から作る。
     ///
     /// # Panics
-    /// 実装が表せる範囲を超える場合 ([`define_index!`](crate::define_index) の型は `u32` を超える場合)。
+    /// 実装が表せる範囲を超える場合 ([`define_index!`](crate::define_index) の型は
+    /// `i >= u32::MAX` の場合。`u32::MAX` は [`RESERVED_INDEX`] として予約している)。
     fn new(i: usize) -> Self;
     /// `usize` の添字に戻す。
     fn index(self) -> usize;
@@ -63,6 +76,9 @@ impl Idx for u32 {
 /// 生成される型は `Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug` を実装し、
 /// [`Idx`] を実装する。属性 (doc コメントなど) を前に付けられる。
 /// `from_u32` / `as_u32` も生成する。
+///
+/// [`Idx::new`] は `u32::MAX` ([`RESERVED_INDEX`]) を作らない (panic する)。`from_u32` は
+/// 番兵を作るために `u32::MAX` も受け付ける。
 ///
 /// ```
 /// svsim_common::define_index! {
@@ -100,9 +116,12 @@ macro_rules! define_index {
             #[inline]
             fn new(i: usize) -> Self {
                 match u32::try_from(i) {
-                    Ok(raw) => $name(raw),
-                    Err(_) => panic!(
-                        concat!(stringify!($name), "::new: index {} does not fit in u32"),
+                    Ok(raw) if raw != $crate::index::RESERVED_INDEX => $name(raw),
+                    _ => panic!(
+                        concat!(
+                            stringify!($name),
+                            "::new: index {} does not fit in u32 (u32::MAX is reserved)"
+                        ),
                         i
                     ),
                 }
@@ -376,6 +395,19 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     fn new_overflow_panics() {
         let _ = TestId::new(u32::MAX as usize + 1);
+    }
+
+    /// `u32::MAX` は番兵用に予約 (M1-T22)。`new` では作れないが、`from_u32` では作れる。
+    #[test]
+    #[should_panic(expected = "u32::MAX is reserved")]
+    fn new_reserved_max_panics() {
+        let _ = TestId::new(RESERVED_INDEX as usize);
+    }
+
+    #[test]
+    fn largest_valid_index_and_sentinel() {
+        assert_eq!(TestId::new(u32::MAX as usize - 1).as_u32(), u32::MAX - 1);
+        assert_eq!(TestId::from_u32(RESERVED_INDEX).as_u32(), u32::MAX);
     }
 
     #[test]

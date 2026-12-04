@@ -1,16 +1,17 @@
 //! 診断: 重大度、ラベル、fix-it、診断の収集 (plan.md §4.2、タスク M0-T10)。
 //!
 //! 表示は 2 種類ある。
-//! - [`render_human`]: 人間向けの表示。M0 は単一行の span だけに対応する
-//!   (複数行の span は開始位置と開始行だけを表示する)。色付け、複数行の描画、
-//!   fix-it の表示は M1 で入れる。
+//! - [`render_human`]: 人間向けの表示。複数行の span、マクロ展開の注記、`` `line`` の付け替え、
+//!   全角文字の表示幅に対応する (M1-T22)。色付けと fix-it の表示はしない。
 //! - [`render_json`]: AI 向けの構造化診断 (PLAN §8.4)。スキーマの版は
 //!   [`JSON_SCHEMA_VERSION`]。
 
 mod render_human;
 mod render_json;
 
-pub use render_human::render_human;
+pub use render_human::{
+    MAX_EXPANSION_NOTES, macro_expansion_note, omitted_expansions_note, render_human,
+};
 pub use render_json::{JSON_SCHEMA_VERSION, render_json};
 
 use crate::source::Span;
