@@ -1,1 +1,636 @@
-//! 層別イベントキューと `SchedState` (IEEE 1800-2023 §4.4, §4.5、plan.md §6.2, §6.3、M1-T13)。
+//! 層別イベントキューと `SchedState` (IEEE 1800-2023 §4.4, §4.5、plan.md §6.1〜§6.5、M1-T13)。
+//!
+//! # 状態
+//! [`SchedState`] はスケジューラの全状態で、**添字とワード列だけ**で書いてある (ポインタを持たない)。
+//! `Clone` で複製でき、M4 は [`crate::FrameArena`]・[`svsim_common::WordArena`] と合わせて直列化できる
+//! (plan.md §6.3)。`HashMap` は使わない (反復順が決定的でないため。§13.3 T13)。`BTreeMap` と `Vec` だけ。
+//!
+//! # 実行順の規則 (plan.md §6.5)
+//! 1. 時刻 0 に `proc_insts` の順 (連続代入・ポート接続 → `initial`/`always`) で Active に入れる。
+//! 2. Active は FIFO。1 回の書き込みで起きるスレッドは、静的な感度 (`ProcInstId` 順) が先、
+//!    動的な待ち合わせ (登録順) が後で、末尾に入れる (R-21)。
+//! 3. Inactive・未来の時刻スロットの中も予約した順。
+//! 4. NBA は予約した順に一括で反映する (§4.6)。
+//! 5. Postponed は `$strobe` を予約順、その後に `$monitor`。
+//! 6. fork の子は `spawn` の順で Active の末尾に入る。
+//! 7. 逆順モード (N-4): 挿入は通常順と同じで、**Active からの取り出しだけ**を末尾から (LIFO) にする。
+//!    shuffle モード (Q-11): Active からの取り出しを、決定的な乱数 (seed から) で選んだ位置にする。
+//!    どちらも NBA の反映順と begin-end の中の順は変えない (§4.6)。
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
+use std::str::FromStr;
+
+use svsim_common::IndexVec;
+use svsim_logic::ops::edge::Edge;
+use svsim_mir::{EdgeFilter, FuncId, InstId, MirDesign, ProcInstId, SignalId, VType};
+
+use crate::ctx::{ResolvedPlace, RuntimeError, ValueRef};
+use crate::frame::FrameArena;
+use crate::systask::SysState;
+use crate::thread::{Thread, ThreadId};
+use crate::wait::{WaitEntry, WaitList};
+
+/// 全体の精度 (全モジュールの精度の最小) を 1 とした時刻 (plan.md §6.1)。
+pub type SimTime = u64;
+
+/// IEEE 1800-2023 §4.4 の領域。M1 で使うのは Active, Inactive, Nba, Postponed (plan.md §6.1)。
+/// PLI 用の領域 (Pre-Active 等) は M9 で足す。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Region {
+    /// §4.4.2.1 (M1 では空)。
+    Preponed,
+    /// §4.4.2.2。
+    Active,
+    /// §4.4.2.3 (`#0`)。
+    Inactive,
+    /// §4.4.2.4 (ノンブロッキング代入の更新)。
+    Nba,
+    /// §4.4.2.5 (M1 では空)。
+    Observed,
+    /// §4.4.2.6 (M1 では空)。
+    Reactive,
+    /// §4.4.2.7 (M1 では空)。
+    ReInactive,
+    /// §4.4.2.8 (M1 では空)。
+    ReNba,
+    /// §4.4.2.9 (`$strobe`、`$monitor`。書き込み禁止)。
+    Postponed,
+}
+
+/// Active からの取り出し方 (plan.md §6.5 規則 7、N-4、Q-11)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum SchedOrder {
+    /// 先頭から (FIFO。既定)。
+    #[default]
+    Fifo,
+    /// 末尾から (LIFO)。挿入の順は Fifo と同じ。
+    Reverse,
+    /// 決定的な乱数で選んだ位置から。同じ seed なら同じ順。
+    Shuffle {
+        /// 乱数の種 (`u64` の全範囲)。
+        seed: u64,
+    },
+}
+
+impl fmt::Display for SchedOrder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SchedOrder::Fifo => f.write_str("fifo"),
+            SchedOrder::Reverse => f.write_str("reverse"),
+            SchedOrder::Shuffle { seed } => write!(f, "shuffle:{seed}"),
+        }
+    }
+}
+
+/// [`SchedOrder`] の文字列 (`--sched-order` の値) の誤り。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ParseSchedOrderError(pub String);
+
+impl fmt::Display for ParseSchedOrderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "invalid scheduling order `{}` (expected fifo, reverse or shuffle:<seed>)",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for ParseSchedOrderError {}
+
+impl FromStr for SchedOrder {
+    type Err = ParseSchedOrderError;
+
+    /// `fifo`、`reverse`、`shuffle:<seed>` (seed は 10 進か `0x` で始まる 16 進の `u64`)。
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let err = || ParseSchedOrderError(s.to_string());
+        match s {
+            "fifo" => Ok(SchedOrder::Fifo),
+            "reverse" => Ok(SchedOrder::Reverse),
+            _ => {
+                let v = s.strip_prefix("shuffle:").ok_or_else(err)?;
+                let seed = if let Some(h) = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+                    if h.is_empty() || h.starts_with('+') {
+                        return Err(err());
+                    }
+                    u64::from_str_radix(h, 16).map_err(|_| err())?
+                } else {
+                    if v.is_empty() || v.starts_with('+') {
+                        return Err(err());
+                    }
+                    v.parse::<u64>().map_err(|_| err())?
+                };
+                Ok(SchedOrder::Shuffle { seed })
+            }
+        }
+    }
+}
+
+/// ノンブロッキング代入の更新 1 件。値は [`SchedState`] のワード列にコピーして持つ (ポインタを持たない)。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NbaUpdate {
+    /// 書き込み先。
+    pub dst: ResolvedPlace,
+    /// 値の型。
+    pub ty: VType,
+    /// 値のワード列の位置 (スロットの値の列の中)。
+    pub off: u32,
+    /// 値のワード数。
+    pub len: u32,
+}
+
+/// 未来の時刻スロット (M1。時間ホイールは M5)。
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct TimeSlot {
+    /// その時刻の Active に入れるスレッド (予約順)。
+    pub active: Vec<ThreadId>,
+    /// その時刻の NBA 領域で反映する更新 (予約順。代入内遅延 `a <= #d b`)。
+    pub nba: Vec<NbaUpdate>,
+    /// `nba` の値のワード列。
+    pub values: Vec<u64>,
+}
+
+/// 有効な `$monitor` の状態 (§21.2.3、plan.md §6.4)。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MonitorState {
+    /// 合成関数 (`FuncKind::SysArgs`)。
+    pub func: FuncId,
+    /// インスタンス。
+    pub inst: InstId,
+    /// `$monitoron` (真) / `$monitoroff` (偽)。
+    pub enabled: bool,
+    /// 前回表示した値 (`SysArgSlot.compare` が真の引数のワード列を連結したもの。N-20)。
+    pub prev: Vec<u64>,
+    /// `prev` が有効か (偽なら次の Postponed で必ず表示する)。
+    pub has_prev: bool,
+    /// 値が変わっていなくても次の Postponed で 1 回表示する (`$monitoron`。§21.2.3)。
+    pub force: bool,
+}
+
+impl MonitorState {
+    /// 呼んだ時刻のスロットで最初の表示をする状態 (§21.2.3)。
+    pub fn new(func: FuncId, inst: InstId) -> Self {
+        MonitorState {
+            func,
+            inst,
+            enabled: true,
+            prev: Vec::new(),
+            has_prev: false,
+            force: false,
+        }
+    }
+}
+
+/// スケジューラの全状態 (plan.md §6.3)。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SchedState {
+    pub(crate) now: SimTime,
+    pub(crate) order: SchedOrder,
+    /// shuffle モードの乱数の状態 (splitmix64)。スナップショットに含まれる。
+    rng: u64,
+    pub(crate) active: VecDeque<ThreadId>,
+    pub(crate) inactive: Vec<ThreadId>,
+    pub(crate) nba: Vec<NbaUpdate>,
+    pub(crate) nba_values: Vec<u64>,
+    pub(crate) future: BTreeMap<SimTime, TimeSlot>,
+    pub(crate) threads: IndexVec<ThreadId, Option<Thread>>,
+    /// 空きの ID (LIFO で再利用)。
+    pub(crate) free_threads: Vec<ThreadId>,
+    /// 待ち合わせの世代。ID の枠ごとで、ID を再利用しても戻さない (N-1)。
+    pub(crate) gens: IndexVec<ThreadId, u64>,
+    /// 同じスレッドを Active に二重に入れない。
+    pub(crate) queued: IndexVec<ThreadId, bool>,
+    /// 終わったスレッド (`initial`) は `None` (N-6)。
+    pub(crate) proc_threads: IndexVec<ProcInstId, Option<ThreadId>>,
+    pub(crate) waits: IndexVec<SignalId, WaitList>,
+    /// このスロットの `$strobe` (予約順)。
+    pub(crate) postponed: Vec<(FuncId, InstId)>,
+    pub(crate) monitor: Option<MonitorState>,
+    /// システムタスクの状態 (`$timeformat` 等。中身は T16)。
+    pub(crate) sys: SysState,
+    /// 今の時刻のデルタの回数 (N-14)。
+    pub(crate) delta: u64,
+    /// 残りの燃料。
+    pub(crate) fuel: u64,
+    /// 実行中のスレッド (無ければ [`ThreadId::NONE`])。
+    pub(crate) current: ThreadId,
+    /// 初期化 (§5.5) が済んだか。
+    pub(crate) started: bool,
+    /// 時刻の溢れの警告を出したか (1 回だけ出す。N-14)。
+    pub(crate) warned_time_overflow: bool,
+    /// 起こすスレッドの作業領域 (中身は呼び出しの間で空)。
+    wake_buf: Vec<ThreadId>,
+}
+
+impl SchedState {
+    /// 設計の信号・プロセスの数に合わせて空の状態を作る。
+    pub fn new(design: &MirDesign, order: SchedOrder, fuel: u64) -> Self {
+        let rng = match order {
+            SchedOrder::Shuffle { seed } => seed,
+            _ => 0,
+        };
+        SchedState {
+            now: 0,
+            order,
+            rng,
+            active: VecDeque::new(),
+            inactive: Vec::new(),
+            nba: Vec::new(),
+            nba_values: Vec::new(),
+            future: BTreeMap::new(),
+            threads: IndexVec::new(),
+            free_threads: Vec::new(),
+            gens: IndexVec::new(),
+            queued: IndexVec::new(),
+            proc_threads: design.proc_insts.iter().map(|_| None).collect(),
+            waits: design.signals.iter().map(|_| WaitList::new()).collect(),
+            postponed: Vec::new(),
+            monitor: None,
+            sys: SysState::default(),
+            delta: 0,
+            fuel,
+            current: ThreadId::NONE,
+            started: false,
+            warned_time_overflow: false,
+            wake_buf: Vec::new(),
+        }
+    }
+
+    // ---- 読み出し (検査・テスト用) ----
+
+    /// 今の時刻。
+    pub fn now(&self) -> SimTime {
+        self.now
+    }
+
+    /// 取り出し方。
+    pub fn order(&self) -> SchedOrder {
+        self.order
+    }
+
+    /// スレッド (終わった ID は `None`)。
+    pub fn thread(&self, th: ThreadId) -> Option<&Thread> {
+        self.threads.get(th).and_then(|t| t.as_ref())
+    }
+
+    /// 作ったことのある ID の数 (`threads` の長さ)。
+    pub fn thread_slots(&self) -> usize {
+        self.threads.len()
+    }
+
+    /// 生きているスレッドの数。
+    pub fn live_threads(&self) -> usize {
+        self.threads.iter().filter(|t| t.is_some()).count()
+    }
+
+    /// ID の枠の待ち合わせの世代 (N-1)。
+    pub fn generation(&self, th: ThreadId) -> u64 {
+        self.gens.get(th).copied().unwrap_or(0)
+    }
+
+    /// 空きの ID (次の `spawn` は末尾を使う)。
+    pub fn free_threads(&self) -> &[ThreadId] {
+        &self.free_threads
+    }
+
+    /// プロセスの実体のスレッド (終わった `initial` は `None`。N-6)。
+    pub fn proc_thread(&self, pi: ProcInstId) -> Option<ThreadId> {
+        self.proc_threads.get(pi).copied().flatten()
+    }
+
+    /// 信号の待ち合わせのリスト (R-2 の検査用)。
+    pub fn waits(&self, sig: SignalId) -> &WaitList {
+        &self.waits[sig]
+    }
+
+    /// Active の中身 (並び順)。
+    pub fn active(&self) -> impl ExactSizeIterator<Item = ThreadId> + '_ {
+        self.active.iter().copied()
+    }
+
+    /// 今の時刻のデルタの回数。
+    pub fn delta(&self) -> u64 {
+        self.delta
+    }
+
+    /// 残りの燃料。
+    pub fn fuel(&self) -> u64 {
+        self.fuel
+    }
+
+    /// 有効な `$monitor`。
+    pub fn monitor(&self) -> Option<&MonitorState> {
+        self.monitor.as_ref()
+    }
+
+    /// このスロットで予約された `$strobe`。
+    pub fn postponed(&self) -> &[(FuncId, InstId)] {
+        &self.postponed
+    }
+
+    /// 未来の時刻スロットの時刻 (昇順)。
+    pub fn future_times(&self) -> impl Iterator<Item = SimTime> + '_ {
+        self.future.keys().copied()
+    }
+
+    // ---- スレッド ----
+
+    /// スレッドを作る。空きの ID があれば最後に返したものを使う (LIFO、決定的)。
+    pub(crate) fn alloc_thread(&mut self, t: Thread) -> ThreadId {
+        if let Some(th) = self.free_threads.pop() {
+            self.threads[th] = Some(t);
+            th
+        } else {
+            let th = self.threads.push(Some(t));
+            self.gens.push(0);
+            self.queued.push(false);
+            th
+        }
+    }
+
+    /// スレッド (生きていること)。
+    ///
+    /// # Panics
+    /// 終わったスレッドのとき (backend の誤り)。
+    pub(crate) fn th(&self, th: ThreadId) -> &Thread {
+        self.threads[th]
+            .as_ref()
+            .unwrap_or_else(|| panic!("SchedState: thread {th:?} is not alive"))
+    }
+
+    /// スレッド (可変)。
+    pub(crate) fn th_mut(&mut self, th: ThreadId) -> &mut Thread {
+        self.threads[th]
+            .as_mut()
+            .unwrap_or_else(|| panic!("SchedState: thread {th:?} is not alive"))
+    }
+
+    /// Active の末尾に入れる (既に入っていれば何もしない)。
+    pub(crate) fn enqueue(&mut self, th: ThreadId) {
+        if !self.queued[th] {
+            self.queued[th] = true;
+            self.active.push_back(th);
+        }
+    }
+
+    /// Active から 1 つ取り出す (規則 7)。
+    pub(crate) fn pop_active(&mut self) -> Option<ThreadId> {
+        let th = match self.order {
+            SchedOrder::Fifo => self.active.pop_front(),
+            SchedOrder::Reverse => self.active.pop_back(),
+            SchedOrder::Shuffle { .. } => {
+                let n = self.active.len();
+                if n == 0 {
+                    None
+                } else {
+                    let r = self.next_rand();
+                    // [0, n) に一様に写す (乗算の上位)。
+                    let i = ((u128::from(r) * n as u128) >> 64) as usize;
+                    self.active.remove(i)
+                }
+            }
+        }?;
+        self.queued[th] = false;
+        Some(th)
+    }
+
+    /// splitmix64。
+    fn next_rand(&mut self) -> u64 {
+        self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// スレッドを終える (`Suspend::Done`。plan.md §6.3)。フレームを返し、世代を進め、ID を空きにする。
+    /// fork の子なら親の `join_pending` を 1 減らし、0 になったら親を Active の末尾へ (規則 6)。
+    pub(crate) fn finish_thread(&mut self, th: ThreadId, frames: &mut FrameArena) {
+        let t = self.threads[th]
+            .take()
+            .unwrap_or_else(|| panic!("SchedState::finish_thread: {th:?} is not alive"));
+        for act in t.stack.iter().rev() {
+            if !act.frame.is_none() {
+                frames.release(act.frame);
+            }
+        }
+        self.gens[th] += 1;
+        for &s in &t.registered {
+            self.waits[s].mark_dead();
+        }
+        if let Some(pi) = t.proc_inst {
+            self.proc_threads[pi] = None;
+        }
+        if self.queued[th] {
+            // 終わったスレッドが Active に残っていてはならない (ID の再利用で別のスレッドになる)。
+            self.queued[th] = false;
+            self.active.retain(|&x| x != th);
+        }
+        if let Some(p) = t.parent {
+            let pt = self.th_mut(p);
+            debug_assert!(pt.join_pending > 0, "join_pending underflow");
+            pt.join_pending = pt.join_pending.saturating_sub(1);
+            if pt.join_pending == 0 {
+                self.enqueue(p);
+            }
+        }
+        self.free_threads.push(th);
+    }
+
+    // ---- 待ち合わせ ----
+
+    /// 信号 `sig` の変化を待つ登録を足す (R-2)。
+    pub(crate) fn register_wait(&mut self, th: ThreadId, sig: SignalId, edge: EdgeFilter) {
+        let generation = self.gens[th];
+        self.waits[sig].push(
+            WaitEntry {
+                th,
+                generation,
+                edge,
+            },
+            &self.gens,
+        );
+        self.th_mut(th).registered.push(sig);
+    }
+
+    /// 信号 `sig` を見ているもの (有効な待ち合わせか静的な感度) があるか (plan.md §2.6)。
+    pub(crate) fn has_watchers(&self, design: &MirDesign, sig: SignalId) -> bool {
+        self.waits[sig].live() > 0 || !design.static_sens.get(sig).is_empty()
+    }
+
+    /// 信号 `sig` が変化した (`edge` は LSB の遷移)。静的な感度 (`ProcInstId` 順) → 動的な待ち合わせ
+    /// (登録順) の順に Active の末尾へ入れる (規則 2、R-21)。
+    pub(crate) fn notify_change(&mut self, design: &MirDesign, sig: SignalId, edge: Edge) {
+        for &pi in design.static_sens.get(sig) {
+            if let Some(th) = self.proc_threads[pi] {
+                self.enqueue(th);
+            }
+        }
+        if self.waits[sig].live() == 0 {
+            return;
+        }
+        let mut woken = std::mem::take(&mut self.wake_buf);
+        {
+            let Self { waits, gens, .. } = self;
+            for e in waits[sig].entries() {
+                if gens[e.th] != e.generation {
+                    continue;
+                }
+                let hit = match e.edge {
+                    EdgeFilter::Any => true,
+                    EdgeFilter::Pos => edge.is_pos(),
+                    EdgeFilter::Neg => edge.is_neg(),
+                };
+                if hit {
+                    // 同じスレッドの同じリストの後ろの登録はこれで無効になる。
+                    gens[e.th] += 1;
+                    woken.push(e.th);
+                }
+            }
+        }
+        for &th in &woken {
+            let regs = std::mem::take(&mut self.th_mut(th).registered);
+            for &s in &regs {
+                self.waits[s].mark_dead();
+            }
+            // 容量は使い回す (N-12)。
+            let mut regs = regs;
+            regs.clear();
+            self.th_mut(th).registered = regs;
+            self.enqueue(th);
+        }
+        self.waits[sig].maybe_compact(&self.gens);
+        woken.clear();
+        self.wake_buf = woken;
+    }
+
+    // ---- 時刻と領域 ----
+
+    /// 時刻 `t` のスロットの Active にスレッドを予約する (規則 3: 予約順)。
+    pub(crate) fn schedule_thread_at(&mut self, th: ThreadId, t: SimTime) {
+        self.future.entry(t).or_default().active.push(th);
+    }
+
+    /// NBA の更新を予約する。`at` が `None` なら今のスロットの NBA 領域、`Some(t)` なら時刻 `t` の
+    /// スロットの NBA 領域 (代入内遅延)。値はコピーする。
+    pub(crate) fn push_nba(&mut self, at: Option<SimTime>, dst: ResolvedPlace, src: ValueRef<'_>) {
+        let (list, values) = match at {
+            None => (&mut self.nba, &mut self.nba_values),
+            Some(t) => {
+                let slot = self.future.entry(t).or_default();
+                (&mut slot.nba, &mut slot.values)
+            }
+        };
+        let off = values.len() as u32;
+        values.extend_from_slice(src.words);
+        list.push(NbaUpdate {
+            dst,
+            ty: src.ty,
+            off,
+            len: src.words.len() as u32,
+        });
+    }
+
+    /// 次の時刻スロットの時刻。
+    pub(crate) fn next_slot_time(&self) -> Option<SimTime> {
+        self.future.keys().next().copied()
+    }
+
+    /// 時刻 `t` のスロットを始める: そのスロットの Active・NBA を移し、デルタを 0 にする。
+    pub(crate) fn begin_slot(&mut self, t: SimTime) {
+        debug_assert!(self.active.is_empty() && self.inactive.is_empty() && self.nba.is_empty());
+        self.now = t;
+        self.delta = 0;
+        if let Some(slot) = self.future.remove(&t) {
+            for th in slot.active {
+                // 予約の後に終わったスレッドは無い (Delay 中のスレッドは終わらない)。
+                if self.threads.get(th).is_some_and(|x| x.is_some()) {
+                    self.enqueue(th);
+                }
+            }
+            self.nba = slot.nba;
+            self.nba_values = slot.values;
+        }
+    }
+
+    /// デルタを 1 回数える。上限 (`max_delta`) を超えたら `Err` (上限ちょうどまで許す。Q-7、N-14)。
+    pub(crate) fn bump_delta(&mut self, max_delta: u64) -> Result<(), RuntimeError> {
+        self.delta += 1;
+        if self.delta > max_delta {
+            return Err(RuntimeError::DeltaLimit {
+                time: self.now,
+                limit: max_delta,
+            });
+        }
+        Ok(())
+    }
+
+    /// Inactive を全部 Active の末尾に移す (規則 3)。
+    pub(crate) fn move_inactive(&mut self) {
+        let mut v = std::mem::take(&mut self.inactive);
+        for &th in &v {
+            self.enqueue(th);
+        }
+        v.clear();
+        self.inactive = v;
+    }
+
+    /// Active・Inactive・NBA が全部空か。
+    pub(crate) fn slot_idle(&self) -> bool {
+        self.active.is_empty() && self.inactive.is_empty() && self.nba.is_empty()
+    }
+
+    /// 燃料を `n` 減らす。足りなければ 0 にして `Err`。
+    pub(crate) fn consume_fuel(&mut self, n: u64) -> Result<(), RuntimeError> {
+        match self.fuel.checked_sub(n) {
+            Some(f) => {
+                self.fuel = f;
+                Ok(())
+            }
+            None => {
+                self.fuel = 0;
+                Err(RuntimeError::Fuel)
+            }
+        }
+    }
+
+    /// スレッドが Active に入っているか。
+    pub fn is_queued(&self, th: ThreadId) -> bool {
+        self.queued.get(th).copied().unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sched_order_parse() {
+        assert_eq!("fifo".parse::<SchedOrder>(), Ok(SchedOrder::Fifo));
+        assert_eq!("reverse".parse::<SchedOrder>(), Ok(SchedOrder::Reverse));
+        assert_eq!(
+            "shuffle:18446744073709551615".parse::<SchedOrder>(),
+            Ok(SchedOrder::Shuffle { seed: u64::MAX })
+        );
+        assert_eq!(
+            "shuffle:0xdeadbeef".parse::<SchedOrder>(),
+            Ok(SchedOrder::Shuffle { seed: 0xdead_beef })
+        );
+        assert_eq!(
+            "shuffle:0".parse::<SchedOrder>(),
+            Ok(SchedOrder::Shuffle { seed: 0 })
+        );
+        for bad in [
+            "shuffle:",
+            "shuffle:abc",
+            "shuffle:-1",
+            "shuffle:+1",
+            "lifo",
+            "shuffle:0x",
+        ] {
+            assert!(bad.parse::<SchedOrder>().is_err(), "{bad}");
+        }
+        assert_eq!(SchedOrder::Shuffle { seed: 7 }.to_string(), "shuffle:7");
+    }
+}
