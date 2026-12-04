@@ -36,7 +36,8 @@
 |---|---|---|---|
 | M1-P | M1 詳細計画 (v1、M1a/M1b に分割) | planner | done |
 | M1-R | 計画レビュー (差し戻し → v2 改訂中) | plan-reviewer | done |
-| M1-P2 | M1 計画 v2 (レビュー反映) | planner | doing |
+| M1-P2 | M1 計画 v2 (レビュー反映) | planner | done |
+| M1-R2 | 計画 v2 の再レビュー | plan-reviewer | doing |
 | M1-TP | テスト計画 | test-planner | todo |
 | M1-T* | 実装 (計画で分解) | implementer | todo |
 | M1-TR | テスト実行 | test-runner | todo |
