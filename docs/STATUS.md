@@ -51,6 +51,7 @@
 | M1-T9a | 差分テストの基盤 + VCS テスト集の Icarus 構文確認 (波3) | implementer | done |
 | M1-T3b | プリプロセッサの小修正 (pragma protect、SV_COV_*) | implementer | doing |
 | M1-T9b | 差分テスト用の設計集 30 本以上 (別個体) | implementer | doing |
+| M1-T9c | CI の Icarus 出力をジョブログ経由で取り込む仕組み | implementer | doing |
 | M1-T5 | 式・型・宣言・属性のパーサ (波4) | implementer | doing |
 | M1-T13 | ランタイムの核 (波4) | implementer | doing |
 | M1-T6〜T20 | 波4〜12 (plan.md §13.2) | implementer | todo |
@@ -140,6 +141,8 @@
 | 2026-12-04 | M1-T14a 規約 | InitAction = Fill/Const/Run{func,inst}。Call の args は input/inout を params 順、output は outs。Sel のビット位置は LSB=0 に正規化、配列添字は宣言範囲の値で ArrayLayout が正規化。Timescale/TimeExp は svsim-mir に置き、preproc (mir 非依存) は独自の値を持ち sema が mir の型に変換。未知のエスケープ \\c は c、旗 - は整数にも許可、空の引数は空白 1 文字 (いずれも VCS 確認候補) | マネージャ |
 | 2026-12-04 | M1-T3 | `"...`" 内の埋め込みマクロ展開は再帰 (上限 16、PP0028) で可。`pragma protect は暗号化エンベロープ (begin_protected〜end_protected) だけ UN0101、それ以外は警告で無視 (sv-tests 5.6.4 を通す)。SV_COV_* は §20.14 の定義済みマクロとして定義する (値は記憶ベース、V 項目に追加)。その他の推測点 (実引数の展開時期、連結と文字列化の順、空白、include の既定キーワード表の引き継ぎ等) は VCS 確認候補として記録 | マネージャ |
 | 2026-12-04 | M1-T9a | VCS テスト集は別ジョブ icarus-vcs-check (落とさない)。known_diff の理由は meta.toml の known_diff_reason。expected.icarus.txt は vvp の生出力、正規化は比較時。workflow_dispatch に icarus_only を追加 (マネージャ) | マネージャ |
+| 2026-12-04 | CI 成果物の取得 | この環境から artifact の zip は取れない (blob ホストがネットワークで拒否、ホスト名も可変)。ジョブログは gh api で取れるので、CI の Icarus 系ジョブは出力をマーカー付きでログに出し、ログから復元する (M1-T9c) | マネージャ |
+| 2026-12-04 | VCS テスト集の Icarus 結果 (初回) | v / v_sv / sv / warn / stop / nots / inc / fl_f / fl_hash / fl_env2 はコンパイル・実行成功 (v: 72 項目中 diff 11、sv: 16 中 diff 5 は Icarus と暫定値の差で、構文の問題ではない)。kw_v / kw_v_sv / kw_sv / kw37_* / fl_F / fl_env1 はコンパイル失敗 (一部は意図した失敗の可能性)。詳細は T9c 後にログから取得して判断 | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
