@@ -2,8 +2,14 @@
 //!
 //! - `list`: マニフェストのエントリの一覧
 //! - `fetch [NAME...] [--offline] [--force-unlock]`: 取得 (名前を省略すると全部)
-//! - `discover NAME [--json]`: ケースを列挙し、件数とメタデータの統計を表示する (M0-T13)
-//! - `run NAME [--out DIR]`: 段階評価を実行し、`results.jsonl` と `summary.json` を書く (M0-T13)
+//! - `discover NAME [--json] [--strict] [--expect-count N]`: ケースを列挙し、件数とメタデータの統計を
+//!   表示する (M0-T13)。`--strict` は解析エラーか警告が 1 件でもあれば、`--expect-count N` はケース数が
+//!   N でなければ、表示のあとで終了コード 1 にする (M1 plan.md §8.6、M1-T21。CI で使う)
+//! - `run NAME [--out DIR] [--jobs N] [--filter S]...`: 段階評価を実行し、`results.jsonl` と
+//!   `summary.json` を書く (M0-T13)。`--jobs` で並列に評価し (結果はジョブ数に依らない)、`--filter` で
+//!   ID が S を含むケースだけを評価する (M1-T21)
+//! - `subset NAME --rule RULE`: 規則に合うケースの ID を 1 行に 1 つ出す (M1 plan.md §8.3。M1-T21 は枠だけで、
+//!   規則 `m1` は M1-T7 が実装する)
 //!
 //! `discover` と `run` はネットワークに出ない。取得していなければエラー (終了コード 1) にする。
 //! `run` はケースが失敗しても 0 以外にしない (計測用のため。plan.md §7.5)。
@@ -16,12 +22,13 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use svsim_corpus::discover::{self, Discovery};
 use svsim_corpus::fetch::{self, FetchOptions, FetchStatus};
 use svsim_corpus::manifest::ManifestOptions;
 use svsim_corpus::report::{self, Summary};
 use svsim_corpus::stage::{Pipeline, RunEnv};
+use svsim_corpus::subset::{self, SubsetRule};
 use svsim_corpus::{Error, Manifest, cache, manifest};
 
 /// sv-sim test corpus manager.
@@ -62,6 +69,12 @@ enum Cmd {
         /// Print the statistics and all cases as JSON.
         #[arg(long)]
         json: bool,
+        /// Exit with status 1 if any file could not be analyzed or produced a warning.
+        #[arg(long)]
+        strict: bool,
+        /// Exit with status 1 unless exactly N cases are found.
+        #[arg(long, value_name = "N")]
+        expect_count: Option<usize>,
     },
     /// Run the staged evaluation and write results.jsonl and summary.json.
     Run {
@@ -70,7 +83,50 @@ enum Cmd {
         /// Output directory (default: target/corpus-results/<NAME>/).
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
+        /// Number of worker threads (0 = number of available CPUs). Results do not depend on it.
+        #[arg(long, short = 'j', value_name = "N", default_value_t = 0)]
+        jobs: usize,
+        /// Only run cases whose ID contains this string (repeatable; a case matching any is run).
+        #[arg(long, value_name = "SUBSTRING")]
+        filter: Vec<String>,
     },
+    /// Print the IDs of the cases selected by a subset rule, one per line.
+    Subset {
+        /// Entry name.
+        name: String,
+        /// Subset rule.
+        #[arg(long, value_enum)]
+        rule: RuleArg,
+    },
+}
+
+/// `subset --rule` の値。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum RuleArg {
+    /// M1 subset: no SystemVerilog-only keywords, operators or `'0`-style literals; no UVM
+    /// (docs/milestones/M1/plan.md §8.3).
+    M1,
+}
+
+/// 規則の名前から規則を作る。
+///
+/// M1-T21 は枠だけ。規則 `m1` は字句解析器を使うので M1-T7 が実装し、ここで返すようにする。
+/// 未実装の規則は実行時のエラー (終了コード 1)。
+fn make_rule(rule: RuleArg) -> Result<Box<dyn SubsetRule>, Failure> {
+    match rule {
+        RuleArg::M1 => Err(Failure::Runtime(Error::Other(
+            "subset rule `m1` is not implemented yet (M1-T7)".into(),
+        ))),
+    }
+}
+
+/// `--jobs` の値を実際のスレッド数にする (0 は使える CPU の数)。
+fn effective_jobs(jobs: usize) -> usize {
+    if jobs == 0 {
+        std::thread::available_parallelism().map_or(1, usize::from)
+    } else {
+        jobs
+    }
 }
 
 /// 実行時のエラー (終了コード 1) と使い方の誤り (終了コード 2) を分ける。
@@ -163,7 +219,12 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Discover { name, json } => {
+        Cmd::Discover {
+            name,
+            json,
+            strict,
+            expect_count,
+        } => {
             let (entry, checkout, disc) = discover_named(&m, &name)?;
             print_diagnostics(&disc);
             let stats = disc.stats();
@@ -191,17 +252,35 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
                     println!("    {k}: {n}");
                 }
             }
-            Ok(ExitCode::SUCCESS)
+            let problems = check_discovery(&stats, strict, expect_count);
+            for p in &problems {
+                eprintln!("svsim-corpus: error: {}: {p}", entry.name);
+            }
+            Ok(if problems.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
         }
-        Cmd::Run { name, out } => {
+        Cmd::Run {
+            name,
+            out,
+            jobs,
+            filter,
+        } => {
             let (entry, checkout, disc) = discover_named(&m, &name)?;
             print_diagnostics(&disc);
+            let all = disc.cases.len();
+            let cases = discover::filter_cases(disc.cases, &filter);
+            if !filter.is_empty() {
+                println!("filter: {} of {all} cases selected", cases.len());
+            }
             // M0 には runner が無いので、全ケースが Preprocess: NotImplemented になる
             let pipeline = Pipeline::new();
             let env = RunEnv {
                 checkout_dir: checkout,
             };
-            let results = pipeline.run_all(&disc.cases, &env);
+            let results = pipeline.run_all_jobs(&cases, &env, effective_jobs(jobs));
             let summary = Summary::new(&entry.name, &entry.source.rev, &results);
             let out = out.unwrap_or_else(|| {
                 report::default_out_dir(manifest::default_manifest_path().as_deref(), &entry.name)
@@ -211,6 +290,30 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
                 println!("{line}");
             }
             println!("results: {}", out.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Subset { name, rule } => {
+            // 知らないエントリ名 (使い方の誤り、2) を、未実装の規則 (1) より先に検査する
+            if m.get(&name).is_none() {
+                return Err(Error::UnknownEntry(name).into());
+            }
+            let rule = make_rule(rule)?;
+            let (_, checkout, disc) = discover_named(&m, &name)?;
+            print_diagnostics(&disc);
+            let env = RunEnv {
+                checkout_dir: checkout,
+            };
+            let selected = subset::select(rule.as_ref(), &disc.cases, &env)?;
+            let stdout = std::io::stdout().lock();
+            subset::write_ids(stdout, &selected)
+                .map_err(|e| Failure::Runtime(Error::Other(format!("stdout: {e}"))))?;
+            eprintln!(
+                "svsim-corpus: {}: {} of {} cases selected by rule `{}`",
+                name,
+                selected.len(),
+                disc.cases.len(),
+                rule.name()
+            );
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Fetch {
@@ -286,6 +389,33 @@ fn discover_json(entry: &manifest::Entry, disc: &Discovery) -> Result<String, Fa
     serde_json::to_string_pretty(&v).map_err(|e| Failure::Runtime(Error::Other(e.to_string())))
 }
 
+/// `discover --strict` / `--expect-count` の検査。問題の説明を返す (空なら合格)。
+fn check_discovery(
+    stats: &discover::DiscoverStats,
+    strict: bool,
+    expect_count: Option<usize>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if strict && stats.errors > 0 {
+        out.push(format!(
+            "--strict: {} file(s) could not be analyzed",
+            stats.errors
+        ));
+    }
+    if strict && stats.warnings > 0 {
+        out.push(format!("--strict: {} warning(s)", stats.warnings));
+    }
+    if let Some(n) = expect_count
+        && stats.total != n
+    {
+        out.push(format!(
+            "--expect-count: expected {n} cases, found {}",
+            stats.total
+        ));
+    }
+    out
+}
+
 /// 列挙の警告とエラーを標準エラー出力に出す。
 fn print_diagnostics(d: &Discovery) {
     for w in &d.warnings {
@@ -319,6 +449,41 @@ mod tests {
             ManifestOptions::default(),
         );
         assert!(matches!(r, Err(Failure::Runtime(Error::Io { .. }))));
+    }
+
+    // M1 plan.md §8.6: discover --strict / --expect-count
+    #[test]
+    fn strict_and_expect_count() {
+        let stats = |total, warnings, errors| discover::DiscoverStats {
+            total,
+            warnings,
+            errors,
+            ..Default::default()
+        };
+        assert!(check_discovery(&stats(3, 0, 0), true, Some(3)).is_empty());
+        // --strict が無ければ警告・エラーは問題にしない
+        assert!(check_discovery(&stats(3, 2, 1), false, None).is_empty());
+        let p = check_discovery(&stats(3, 2, 0), true, None);
+        assert_eq!(p.len(), 1);
+        assert!(p[0].contains("2 warning"), "{p:?}");
+        let p = check_discovery(&stats(3, 0, 1), true, None);
+        assert_eq!(p.len(), 1);
+        assert!(p[0].contains("1 file(s)"), "{p:?}");
+        let p = check_discovery(&stats(1027, 0, 0), false, Some(1028));
+        assert_eq!(p, ["--expect-count: expected 1028 cases, found 1027"]);
+        assert_eq!(check_discovery(&stats(2, 1, 1), true, Some(3)).len(), 3);
+    }
+
+    #[test]
+    fn jobs_zero_means_available_cpus() {
+        assert!(effective_jobs(0) >= 1);
+        assert_eq!(effective_jobs(3), 3);
+    }
+
+    // M1-T21 は subset の枠だけ。m1 は未実装で実行時のエラー
+    #[test]
+    fn m1_rule_is_not_implemented_yet() {
+        assert!(matches!(make_rule(RuleArg::M1), Err(Failure::Runtime(_))));
     }
 
     // Q-18: 存在しないエントリ名は使い方の誤り (終了コード 2)

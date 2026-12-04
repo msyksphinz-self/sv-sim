@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -213,11 +213,12 @@ pub fn is_valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// リポジトリ内の相対パスとして安全か (絶対パス、`..`、空を禁じる)。
+/// リポジトリ内の相対パスとして安全か (絶対パス、`..`、空、`\`、`:` を禁じる)。
+///
+/// 規則は OS に依らない ([`crate::paths::check_rel_path`]。M1 plan.md §8.6)。
 fn is_safe_relative(p: &Path) -> bool {
-    !p.as_os_str().is_empty()
-        && p.components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    p.to_str()
+        .is_some_and(|s| crate::paths::check_rel_path(s).is_ok())
 }
 
 /// `source.git` の URL を検証する。
@@ -466,6 +467,11 @@ root = "tests"
             base.replace("submodules = []", "submodules = [\"--init\"]"),
             base.replace("root = \"tests\"", "root = \"../up\""),
             base.replace("root = \"tests\"", "root = \"\""),
+            // Windows 形式は OS に依らず拒否する (M1 plan.md §8.6)
+            base.replace("root = \"tests\"", "root = 'C:\\tests'"),
+            base.replace("root = \"tests\"", "root = \"C:/tests\""),
+            base.replace("root = \"tests\"", "root = '..\\up'"),
+            base.replace("sparse = []", "sparse = [':(glob)x']"),
             base.replace(
                 "git = \"https://example.invalid/repo\"",
                 "git = \"--upload-pack=x\"",

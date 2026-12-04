@@ -16,9 +16,12 @@
 //! - 既定値: `files` = そのファイル、`incdirs` = そのファイルのディレクトリ、`type` = `parsing elaboration`、
 //!   `should_fail` = `should_fail_because` があれば 1。`files` / `incdirs` / `defines` は空白区切りで、
 //!   明示された `files` と `incdirs` は `<root>/` からの相対パスとして解釈する。
-//!   明示された `files` / `incdirs` に絶対パス、`..`、プレフィックス (Windows の `C:` 等) を含むものが
-//!   あれば、そのケースは列挙から除外し、警告 ([`Discovery::warnings`]) にする
-//!   (取得したファイルは信頼しない入力なので、リポジトリの外を読まないため)。
+//!   明示された `files` / `incdirs` の各パスは [`crate::paths::check_rel_path`] で検査する
+//!   (実行している OS に依らない規則。区切りは `/` だけで、絶対パス、`..`、`\`、`:` を含むものを拒否する。
+//!   M1 plan.md §8.6)。拒否したパスがあれば、そのケースは列挙から除外し、警告 ([`Discovery::warnings`])
+//!   にする (取得したファイルは信頼しない入力なので、リポジトリの外を読まないため)。
+//!   結合したパスは [`crate::paths::join_normalized`] で正規化する (`./x` や `a//b` を `x`、`a/b` にする)。
+//! - `:files:` の値が空白だけのときは、sv-tests の runner と同じくソースファイルの無いケースにして、警告する。
 //! - 期待する段階 ([`Expectation::target`]) は `:type:` の語のうち最も後の段階。
 //! - `tags` によるライブラリの追加ファイル (sv-tests の `libs.json`) は M0 では扱わず、`meta` に残すだけ。
 //!
@@ -37,6 +40,9 @@
 //!   (固定コミットでは `:files:` を使うファイルは無い)。
 //! - 明示された `files` / `incdirs` のうちリポジトリの外を指しうるもの (上記) を持つケースは除外する。
 //!
+//! 字句の検査では、リポジトリの中のシンボリックリンクで外に出るものは防げない。runner がファイルを
+//! 開くときに [`crate::paths::CheckoutGuard`] で検査する (M1-T7)。
+//!
 //! # パス
 //!
 //! [`TestCase`] のパス (`files`、`incdirs`) は、チェックアウトのディレクトリからの相対パス
@@ -52,6 +58,7 @@ use serde::Serialize;
 
 use crate::Error;
 use crate::manifest::{DiscoverKind, Entry};
+use crate::paths::{RelPathError, check_rel_path, join_normalized};
 use crate::stage::Stage;
 
 /// 列挙したテストケース 1 件。
@@ -184,6 +191,18 @@ pub fn discover_entry(entry: &Entry, checkout_dir: &Path) -> Result<Discovery, E
     }
 }
 
+/// `--filter` の照合: `patterns` が空ならすべて、そうでなければ id がどれかの文字列を
+/// (部分文字列として) 含むケースだけを残す。順序は変えない。
+pub fn filter_cases(cases: Vec<TestCase>, patterns: &[String]) -> Vec<TestCase> {
+    if patterns.is_empty() {
+        return cases;
+    }
+    cases
+        .into_iter()
+        .filter(|c| patterns.iter().any(|p| c.id.contains(p.as_str())))
+        .collect()
+}
+
 /// sv-tests アダプタ。`root` はチェックアウトからの相対パス (マニフェストの `discover.root`)。
 pub fn discover_sv_tests(
     entry_name: &str,
@@ -228,7 +247,7 @@ pub fn discover_sv_tests(
             .path()
             .strip_prefix(&root_abs)
             .expect("walkdir yields paths under its root");
-        let rel_checkout = root.join(rel_root);
+        let rel_checkout = join_normalized(root, rel_root);
         let ft = ent.file_type();
         if ft.is_dir() {
             continue;
@@ -347,27 +366,15 @@ fn type_word_stage(word: &str) -> Option<Stage> {
     }
 }
 
-/// メタデータで明示された相対パスを検査する。
-///
-/// [`Component::Normal`] と [`Component::CurDir`] だけからなるパスなら `Some`。
-/// 絶対パス (`RootDir`)、`..` (`ParentDir`)、プレフィックス (`Prefix`) を含むなら `None`
-/// (`a/../../b` のように途中に `..` があるものも拒否する)。
-fn checked_rel_path(s: &str) -> Option<&Path> {
-    let p = Path::new(s);
-    p.components()
-        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-        .then_some(p)
-}
-
-/// `:files:` / `:incdirs:` の値を空白で分け、`root` と結合する。
-/// 不正なパスがあれば、そのパスを `Err` で返す。
-fn explicit_paths(root: &Path, value: &str) -> Result<Vec<PathBuf>, String> {
+/// `:files:` / `:incdirs:` の値を空白で分け、検査して `root` と結合する (正規化する)。
+/// 不正なパスがあれば、最初の 1 つとその理由を `Err` で返す。
+fn explicit_paths(root: &Path, value: &str) -> Result<Vec<PathBuf>, (String, RelPathError)> {
     value
         .split_whitespace()
         .map(|f| {
-            checked_rel_path(f)
-                .map(|p| root.join(p))
-                .ok_or_else(|| f.to_string())
+            check_rel_path(f)
+                .map(|p| join_normalized(root, &p))
+                .map_err(|e| (f.to_string(), e))
         })
         .collect()
 }
@@ -401,9 +408,10 @@ pub fn sv_tests_case(
         let v = meta.get(key)?;
         match explicit_paths(root, v) {
             Ok(ps) => Some(ps),
-            Err(bad) => {
+            Err((bad, why)) => {
                 bad_paths.push(format!(
-                    ":{key}: path `{bad}` is absolute or contains `..` or a prefix; case excluded"
+                    ":{key}: path `{bad}` {}; case excluded",
+                    why.describe()
                 ));
                 Some(Vec::new())
             }
@@ -418,15 +426,21 @@ pub fn sv_tests_case(
     let get = |k: &str| meta.get(k).map(String::as_str);
 
     let files = match files {
-        Some(v) => v,
-        None => vec![root.join(rel)],
+        Some(v) => {
+            if v.is_empty() {
+                // `:files:` の後が空白だけ (値は前後の空白を除くので空になる)。sv-tests の runner も
+                // ファイル無しで実行するので、ケースは残して警告する (M1 plan.md §8.6)
+                warnings.push(
+                    ":files: is blank (whitespace only); the case has no source files".into(),
+                );
+            }
+            v
+        }
+        None => vec![join_normalized(root, rel)],
     };
     let incdirs = match incdirs {
         Some(v) => v,
-        None => {
-            let parent = rel.parent().filter(|p| !p.as_os_str().is_empty());
-            vec![parent.map_or_else(|| root.to_path_buf(), |p| root.join(p))]
-        }
+        None => vec![join_normalized(root, rel.parent().unwrap_or(Path::new("")))],
     };
     let defines = get("defines")
         .map(|v| v.split_whitespace().map(str::to_string).collect())
@@ -632,6 +646,97 @@ mod tests {
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(c.files, vec![PathBuf::from("tests/x.sv")]);
         assert_eq!(c.incdirs, vec![PathBuf::from("tests")]);
+    }
+
+    // Windows 形式のパス (4 例) は、どの OS でもケースを除外する (M1 plan.md §8.6)
+    #[test]
+    fn windows_style_paths_exclude_the_case_on_every_os() {
+        for (text, why) in [
+            (":files: C:\\x\\a.sv\n", "`\\`"),
+            (":files: C:/x/a.sv\n", "`:`"),
+            (":incdirs: \\\\server\\share\n", "`\\`"),
+            (":files: ok.sv ..\\a.sv\n", "`\\`"),
+        ] {
+            let (c, w) = try_case_of(text);
+            assert!(c.is_none(), "{text:?}");
+            assert_eq!(w.len(), 1, "{text:?}: {w:?}");
+            assert!(w[0].contains("case excluded"), "{w:?}");
+            assert!(w[0].contains(why), "{text:?}: {w:?}");
+        }
+    }
+
+    // 結合したパスは正規化する (`.`、空の要素を含めない。M1 plan.md §8.6)
+    #[test]
+    fn joined_paths_are_normalized() {
+        let (c, w) = case_of(":files: ./sub/./x.sv sub//y.sv\n:incdirs: inc/ ./\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(
+            c.files,
+            vec![
+                PathBuf::from("tests/sub/x.sv"),
+                PathBuf::from("tests/sub/y.sv")
+            ]
+        );
+        assert_eq!(
+            c.incdirs,
+            vec![PathBuf::from("tests/inc"), PathBuf::from("tests")]
+        );
+        for p in c.files.iter().chain(&c.incdirs) {
+            assert!(
+                p.components().all(|c| matches!(c, Component::Normal(_))),
+                "{p:?}"
+            );
+        }
+        // root が `./tests/` や `.` でも正規化する
+        let (c, _) = sv_tests_case(
+            "x".into(),
+            Path::new("./tests/"),
+            Path::new("sub/z.sv"),
+            ":incdirs: ./i\n",
+        );
+        let c = c.unwrap();
+        assert_eq!(c.files, vec![PathBuf::from("tests/sub/z.sv")]);
+        assert_eq!(c.incdirs, vec![PathBuf::from("tests/i")]);
+        let (c, _) = sv_tests_case("x".into(), Path::new("."), Path::new("z.sv"), "");
+        let c = c.unwrap();
+        assert_eq!(c.files, vec![PathBuf::from("z.sv")]);
+        assert_eq!(c.incdirs, vec![PathBuf::from(".")]);
+    }
+
+    // 空白だけの `:files:` は警告する (ケースは残し、ファイルは無し。M1 plan.md §8.6)
+    #[test]
+    fn blank_files_warns() {
+        let (c, w) = case_of(":files:   \t \n");
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains(":files: is blank"), "{w:?}");
+        assert!(c.files.is_empty());
+        // `:files:` の直後で行が終わるものはメタデータとして一致しない (既定値のまま、警告なし)
+        let (c, w) = case_of(":files:\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(c.files, vec![PathBuf::from("tests/a.sv")]);
+    }
+
+    #[test]
+    fn filter_by_substring() {
+        let mk = |id: &str| {
+            let (c, _) = sv_tests_case(id.into(), Path::new("t"), Path::new("a.sv"), "");
+            c.unwrap()
+        };
+        let cases: Vec<TestCase> = ["e/ch5/a.sv", "e/ch6/b.sv", "e/ch5/c.sv"]
+            .into_iter()
+            .map(mk)
+            .collect();
+        let ids = |v: Vec<TestCase>| v.into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(filter_cases(cases.clone(), &[])).len(), 3);
+        assert_eq!(
+            ids(filter_cases(cases.clone(), &["ch5/".into()])),
+            ["e/ch5/a.sv", "e/ch5/c.sv"]
+        );
+        assert_eq!(
+            ids(filter_cases(cases.clone(), &["c.sv".into(), "ch6".into()])),
+            ["e/ch6/b.sv", "e/ch5/c.sv"]
+        );
+        assert!(filter_cases(cases, &["nope".into()]).is_empty());
     }
 
     #[test]

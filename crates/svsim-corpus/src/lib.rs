@@ -8,6 +8,9 @@
 //! - [`discover`] — テストケースの列挙 (sv-tests アダプタ。§7.3、M0-T13)
 //! - [`stage`] — 段階評価の枠組み (§7.4、M0-T13)
 //! - [`report`] — 結果の出力 (`results.jsonl`、`summary.json`。§7.4、M0-T13)
+//! - [`paths`] — 取得したリポジトリの中のパスの検査 (OS に依らない字句の検査とシンボリックリンクの検査。
+//!   M1 plan.md §8.6、M1-T21)
+//! - [`subset`] — ケースの部分集合の選択 (`subset` サブコマンドの枠。M1 plan.md §8.3、M1-T21。規則は M1-T7)
 
 #![forbid(unsafe_code)]
 
@@ -15,8 +18,10 @@ pub mod cache;
 pub mod discover;
 pub mod fetch;
 pub mod manifest;
+pub mod paths;
 pub mod report;
 pub mod stage;
+pub mod subset;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -80,6 +85,15 @@ pub enum Error {
     },
     /// マニフェストに無いエントリ名が指定された。
     UnknownEntry(String),
+    /// シンボリックリンク等を解決すると、チェックアウトの外を指す ([`paths::CheckoutGuard`])。
+    OutsideCheckout {
+        /// 渡されたパス。
+        path: PathBuf,
+        /// 解決したパス。
+        resolved: PathBuf,
+        /// チェックアウトのディレクトリ (正規化したもの)。
+        checkout: PathBuf,
+    },
     /// その他。
     Other(String),
 }
@@ -131,6 +145,17 @@ impl fmt::Display for Error {
                 path.display()
             ),
             Error::UnknownEntry(name) => write!(f, "no manifest entry named `{name}`"),
+            Error::OutsideCheckout {
+                path,
+                resolved,
+                checkout,
+            } => write!(
+                f,
+                "{} resolves to {}, which is outside the checkout {}",
+                path.display(),
+                resolved.display(),
+                checkout.display()
+            ),
             Error::Other(msg) => f.write_str(msg),
         }
     }

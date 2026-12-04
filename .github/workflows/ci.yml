@@ -160,3 +160,6 @@ jobs:
       - run: cargo build -p svsim-corpus --locked
       - run: cargo corpus fetch sv-tests
       - run: cargo corpus discover sv-tests
+      # 厳格モード: 解析エラー・警告が 1 件でもあるか、件数が 1028 でなければ失敗 (M1 plan.md §8.6 K-1、M1-T21)
+      - name: Discover sv-tests (strict, 1028 cases)
+        run: cargo corpus discover sv-tests --strict --expect-count 1028
