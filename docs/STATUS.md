@@ -46,7 +46,7 @@
 | M1-T21 | コーパスの持ち越し作業 (波2) | implementer | done |
 | M1-T22 | common の持ち越し作業 (波2) | implementer | done |
 | M1-T3 | プリプロセッサ (波3) | implementer | doing |
-| M1-T4 | CST とパーサの基盤 (波3) | implementer | doing |
+| M1-T4 | CST とパーサの基盤 (波3) | implementer | done |
 | M1-T14a | MIR の定義・FormatSpec・システムタスク表・検証器 (波3) | implementer | doing |
 | M1-T9a | 差分テストの基盤 + VCS テスト集の Icarus 構文確認 (波3) | implementer | doing |
 | M1-T5〜T20 | 波4〜12 (plan.md §13.2) | implementer | todo |
@@ -132,6 +132,7 @@
 | 2026-12-04 | M1-T2 | Trivia に expn 欄を追加し、再構成規則を「file 由来で expn == NONE」に (T3 は従う)。キーワード表の版ごとの分類は記憶ベース → sv-tests 22.14 系で T3/T7 時に照合。BOM を列番号に数えない処理は common の小修正として後続で (T7 の前) | マネージャ |
 | 2026-12-04 | M1-T8 $sformat | $sformat/$swrite* を M1 のシステムタスクに追加 (plan v2.3)。T14a/T16 に伝達 | マネージャ |
 | 2026-12-04 | M1-T8 構文未確認 | VCS テスト集は未コンパイル。T9a の CI ジョブで Icarus に通して構文確認し、問題があれば修正してからユーザに渡す | マネージャ |
+| 2026-12-04 | M1-T4 | SY/UN の診断コードは parser 側で定義し codes.rs で再エクスポートして ALL に並べる (T5/T6 も同じ方式、codes.rs への追記を範囲に含める)。specparam は plan どおり T6b。max_nesting 512 は T6c が実際の文法で再測定。Unsupported ノードを採用 | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
