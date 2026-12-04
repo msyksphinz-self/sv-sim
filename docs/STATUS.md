@@ -47,9 +47,10 @@
 | M1-T22 | common の持ち越し作業 (波2) | implementer | done |
 | M1-T3 | プリプロセッサ (波3) | implementer | doing |
 | M1-T4 | CST とパーサの基盤 (波3) | implementer | done |
-| M1-T14a | MIR の定義・FormatSpec・システムタスク表・検証器 (波3) | implementer | doing |
+| M1-T14a | MIR の定義・FormatSpec・システムタスク表・検証器 (波3) | implementer | done |
 | M1-T9a | 差分テストの基盤 + VCS テスト集の Icarus 構文確認 (波3) | implementer | doing |
 | M1-T5 | 式・型・宣言・属性のパーサ (波4) | implementer | doing |
+| M1-T13 | ランタイムの核 (波4) | implementer | doing |
 | M1-T6〜T20 | 波4〜12 (plan.md §13.2) | implementer | todo |
 | M1-TR | テスト実行 | test-runner | todo |
 
@@ -134,6 +135,7 @@
 | 2026-12-04 | M1-T8 $sformat | $sformat/$swrite* を M1 のシステムタスクに追加 (plan v2.3)。T14a/T16 に伝達 | マネージャ |
 | 2026-12-04 | M1-T8 構文未確認 | VCS テスト集は未コンパイル。T9a の CI ジョブで Icarus に通して構文確認し、問題があれば修正してからユーザに渡す | マネージャ |
 | 2026-12-04 | M1-T4 | SY/UN の診断コードは parser 側で定義し codes.rs で再エクスポートして ALL に並べる (T5/T6 も同じ方式、codes.rs への追記を範囲に含める)。specparam は plan どおり T6b。max_nesting 512 は T6c が実際の文法で再測定。Unsupported ノードを採用 | マネージャ |
+| 2026-12-04 | M1-T14a 規約 | InitAction = Fill/Const/Run{func,inst}。Call の args は input/inout を params 順、output は outs。Sel のビット位置は LSB=0 に正規化、配列添字は宣言範囲の値で ArrayLayout が正規化。Timescale/TimeExp は svsim-mir に置き、preproc (mir 非依存) は独自の値を持ち sema が mir の型に変換。未知のエスケープ \\c は c、旗 - は整数にも許可、空の引数は空白 1 文字 (いずれも VCS 確認候補) | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
