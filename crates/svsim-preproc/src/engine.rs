@@ -377,8 +377,43 @@ pub(crate) fn lex_frame(sm: &SourceMap, file: FileId, include: bool, cond_base: 
     }
 }
 
+/// §20.14 (カバレッジ制御関数) の定義済みマクロ `SV_COV_*` の名前と値。
+///
+/// 値は規格の §20.14 の一覧 (`` `define SV_COV_START 0`` 等) による。記憶に基づく (VCS 確認候補)。
+pub const PREDEFINED_COVERAGE_MACROS: &[(&str, &str)] = &[
+    // カバレッジ制御 (§20.14.1 `$coverage_control` の control_constant)
+    ("SV_COV_START", "0"),
+    ("SV_COV_STOP", "1"),
+    ("SV_COV_RESET", "2"),
+    ("SV_COV_CHECK", "3"),
+    // 範囲 (scope_def)
+    ("SV_COV_MODULE", "10"),
+    ("SV_COV_HIER", "11"),
+    // カバレッジの種類 (coverage_type)
+    ("SV_COV_ASSERTION", "20"),
+    ("SV_COV_FSM_STATE", "21"),
+    ("SV_COV_STATEMENT", "22"),
+    ("SV_COV_TOGGLE", "23"),
+    // 結果の状態
+    ("SV_COV_OVERFLOW", "-2"),
+    ("SV_COV_ERROR", "-1"),
+    ("SV_COV_NOCOV", "0"),
+    ("SV_COV_OK", "1"),
+    ("SV_COV_PARTIAL", "2"),
+];
+
+/// 定義済みマクロを `` `define`` の行として並べた仮想ファイルの内容。
+fn predefined_macros_text() -> Vec<u8> {
+    let mut text = Vec::new();
+    for (name, val) in PREDEFINED_COVERAGE_MACROS {
+        text.extend_from_slice(format!("`define {name} {val}\n").as_bytes());
+    }
+    text
+}
+
 impl<'a> Preprocessor<'a> {
-    /// プリプロセッサを作る。コマンドラインの定義 (`opts.defines`) をここで処理する
+    /// プリプロセッサを作る。§20.14 の定義済みマクロ ([`PREDEFINED_COVERAGE_MACROS`]、仮想ファイル
+    /// `<built-in>`) と、コマンドラインの定義 (`opts.defines`) をここで処理する
     /// (仮想ファイル `<command line>` に `` `define`` の行として書く)。
     pub fn new(opts: PreprocOptions, sm: &'a mut SourceMap, diags: &'a mut DiagSink) -> Self {
         let fuel = opts.fuel;
@@ -399,6 +434,17 @@ impl<'a> Preprocessor<'a> {
             cmdline: false,
             out: FileOut::new(DirectiveState::default(), KeywordVersion::V1800_2023),
         };
+        // §20.14: カバレッジ制御の定義済みマクロ (仮想ファイル `<built-in>`)。コマンドラインの定義より先に
+        // 処理するので、`+define+` やソースの `` `define``/`` `undef`` で上書き・削除できる (普通のマクロと同じ)。
+        let f = pp.sm.add_file(
+            FileOrigin::Virtual {
+                name: "<built-in>".into(),
+            },
+            predefined_macros_text(),
+        );
+        pp.cmdline = true;
+        let _ = pp.process_source(f);
+        pp.cmdline = false;
         if !pp.opts.defines.is_empty() {
             let mut text = Vec::new();
             for (name, val) in &pp.opts.defines {

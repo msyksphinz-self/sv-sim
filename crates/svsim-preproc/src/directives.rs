@@ -39,6 +39,17 @@ fn is_name(kind: TokenKind) -> bool {
     )
 }
 
+/// `` `pragma protect`` の式の中で、暗号化エンベロープ (IEEE 1735) を示すキーワードか。
+/// `begin_protected`/`end_protected` はエンベロープの始めと終わり、`key_block`/`data_block`/
+/// `digest_block` は後ろに暗号化 (符号化) されたデータを持つ。
+/// `encoding` 等の他のキーワードはそれだけでは暗号化データを持たないので含めない。
+fn is_protect_envelope_keyword(s: &[u8]) -> bool {
+    matches!(
+        s,
+        b"begin_protected" | b"end_protected" | b"key_block" | b"data_block" | b"digest_block"
+    )
+}
+
 /// 文字列リテラルの綴りから引用符を除く (エスケープはそのまま)。
 fn unquote(s: &[u8]) -> &[u8] {
     let s = s.strip_prefix(b"\"").unwrap_or(s);
@@ -906,18 +917,20 @@ impl Preprocessor<'_> {
                 return;
             }
         };
-        if name == "protect" {
-            self.error(
-                codes::UN0101,
-                p.tok.span,
-                "unsupported: `pragma protect (encrypted source, IEEE 1735) is not supported",
-                expn,
-            );
-        }
+        let protect = name == "protect";
+        // `pragma protect の暗号化エンベロープ (IEEE 1735 の begin_protected〜end_protected と、
+        // 暗号化データを持つ key_block/data_block/digest_block) を含むか。
+        let mut envelope = false;
         // 式の並び: 括弧の対応だけ検査する。
         let mut depth = 0i64;
         let mut bad = false;
         while let Some(t) = self.take(mode, TriviaKind::Directive) {
+            if protect
+                && is_name(t.tok.kind)
+                && is_protect_envelope_keyword(self.spelling(t.tok.span))
+            {
+                envelope = true;
+            }
             match t.tok.kind {
                 TokenKind::Punct(Punct::LParen) => depth += 1,
                 TokenKind::Punct(Punct::RParen) => {
@@ -936,6 +949,27 @@ impl Preprocessor<'_> {
                 "unbalanced parentheses in `pragma expression (§22.11)",
                 expn,
             );
+        }
+        if protect {
+            if envelope {
+                // §22.11 / §34: 暗号化されたソースは M1 では扱わない (PLAN §10.3)。
+                self.error(
+                    codes::UN0101,
+                    p.tok.span,
+                    "unsupported: encrypted `pragma protect envelope (IEEE 1735) is not supported",
+                    expn,
+                );
+            } else {
+                // §22.11: 実装が知らない pragma は無視してよい。暗号化データを持たない `pragma protect
+                // (暗号化前の入力の目印 `pragma protect begin`/`end` 等) は警告 1 件で無視する。
+                self.diag(
+                    Severity::Warning,
+                    codes::PP0029,
+                    p.tok.span,
+                    "`pragma protect without an encrypted envelope is ignored (§22.11)".to_string(),
+                    expn,
+                );
+            }
         }
         self.out.pragmas.push(PragmaRecord {
             span: p.tok.span,

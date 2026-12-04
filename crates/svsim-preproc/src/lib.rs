@@ -54,7 +54,7 @@ use svsim_common::source::{FileId, SourceMap, Span};
 use svsim_syntax::keywords::KeywordVersion;
 use svsim_syntax::token::{ExpnId, TokenStream};
 
-pub use engine::Preprocessor;
+pub use engine::{PREDEFINED_COVERAGE_MACROS, Preprocessor};
 pub use options::{PreprocOptions, default_keywords_for_path, sverilog_keywords};
 pub use render::{render_include_trace, render_spellings, render_text, render_tokens};
 pub use state::{

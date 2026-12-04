@@ -360,3 +360,52 @@ fn undefined_macro_continues() {
     assert_eq!(r.out(), "a b");
     r.assert_lossless();
 }
+
+/// §20.14: カバレッジ制御の定義済みマクロ `SV_COV_*` (値は記憶ベース、VCS 確認候補)。
+#[test]
+fn predefined_coverage_macros_20_14() {
+    assert_eq!(
+        ok("`SV_COV_START `SV_COV_STOP `SV_COV_RESET `SV_COV_CHECK\n"),
+        "0 1 2 3"
+    );
+    assert_eq!(ok("`SV_COV_MODULE `SV_COV_HIER\n"), "10 11");
+    assert_eq!(
+        ok("`SV_COV_ASSERTION `SV_COV_FSM_STATE `SV_COV_STATEMENT `SV_COV_TOGGLE\n"),
+        "20 21 22 23"
+    );
+    assert_eq!(
+        ok("`SV_COV_OVERFLOW `SV_COV_ERROR `SV_COV_NOCOV `SV_COV_OK `SV_COV_PARTIAL\n"),
+        "- 2 - 1 0 1 2"
+    );
+    assert_eq!(svsim_preproc::PREDEFINED_COVERAGE_MACROS.len(), 15);
+    // `ifdef で見える
+    assert_eq!(ok("`ifdef SV_COV_OK\ny\n`endif\n"), "y");
+    // sv-tests 20.14--coverage の形: 未定義マクロのエラーにならない
+    let r = pp("i = $coverage_control(`SV_COV_CHECK, `SV_COV_TOGGLE, `SV_COV_HIER, $root);\n");
+    assert!(r.codes().is_empty(), "{}", r.rendered());
+    assert_eq!(r.out(), "i = $coverage_control ( 3 , 23 , 11 , $root ) ;");
+    r.assert_lossless();
+}
+
+/// §20.14 の定義済みマクロは普通のテキストマクロとして扱う: `` `undef`` で消せ、`` `define`` で上書きでき
+/// (内容が違えば PP0010 の警告)、`` `undefineall`` (§22.5.3) でも消える。`` `resetall`` (§22.3) は
+/// マクロに影響しない。(規格に明記なし。VCS 確認候補)
+#[test]
+fn predefined_coverage_macros_override() {
+    let r = pp("`undef SV_COV_OK\n`SV_COV_OK\n");
+    assert_eq!(r.errors(), ["PP0001"]);
+    let r = pp("`define SV_COV_OK 7\n`SV_COV_OK\n");
+    assert_eq!(r.codes(), ["PP0010"]);
+    assert_eq!(r.out(), "7");
+    // 同じ内容の再定義は警告なし
+    assert!(pp("`define SV_COV_OK 1\n").codes().is_empty());
+    assert_eq!(pp("`undefineall\n`SV_COV_OK\n").errors(), ["PP0001"]);
+    assert_eq!(ok("`resetall\n`SV_COV_OK\n"), "1");
+    // コマンドラインの +define+ で上書きできる
+    let opts = PreprocOptions {
+        defines: vec![("SV_COV_OK".into(), Some("9".into()))],
+        ..PreprocOptions::default()
+    };
+    let r = run_files_with(&[("a.sv", "`SV_COV_OK\n")], opts);
+    assert_eq!(r.out(), "9");
+}

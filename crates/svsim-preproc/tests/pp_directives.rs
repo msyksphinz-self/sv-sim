@@ -174,7 +174,43 @@ fn pragma_22_11() {
     assert!(pp("`pragma pragma_number 123\n").codes().is_empty());
     assert_eq!(pp("`pragma\n").errors(), ["PP0022"]);
     assert_eq!(pp("`pragma p (a\n").errors(), ["PP0022"]);
-    assert_eq!(pp("`pragma protect begin\n").errors(), ["UN0101"]);
+}
+
+/// §22.11 / §34: `` `pragma protect`` は、暗号化エンベロープ (IEEE 1735) だけ UN0101 (エラー)。
+/// それ以外は PP0029 (警告) 1 件で無視する (STATUS 決定事項ログ M1-T3)。
+#[test]
+fn pragma_protect_22_11() {
+    // sv-tests 5.6.4--compiler-directives-pragma: エラーにならない (警告 2 件だけ)
+    let r = pp(
+        "module ts();\n`pragma protect\n  wire protected_wire;\n`pragma protect end\nendmodule\n",
+    );
+    assert!(r.errors().is_empty(), "{}", r.rendered());
+    assert_eq!(r.codes(), ["PP0029", "PP0029"]);
+    assert_eq!(r.out(), "module ts ( ) ; wire protected_wire ; endmodule");
+    r.assert_lossless();
+    // 暗号化前の入力の目印は警告だけ
+    assert_eq!(pp("`pragma protect begin\n").codes(), ["PP0029"]);
+    assert_eq!(
+        pp("`pragma protect encoding=(enctype=\"base64\")\n").codes(),
+        ["PP0029"]
+    );
+    // 暗号化エンベロープは UN0101 (1 指令につき 1 件)
+    assert_eq!(pp("`pragma protect begin_protected\n").codes(), ["UN0101"]);
+    assert_eq!(pp("`pragma protect end_protected\n").codes(), ["UN0101"]);
+    assert_eq!(pp("`pragma protect data_block\n").codes(), ["UN0101"]);
+    assert_eq!(
+        pp("`pragma protect key_keyowner=\"a\", key_block\n").codes(),
+        ["UN0101"]
+    );
+    assert_eq!(
+        pp("`pragma protect encoding=(enctype=\"base64\", line_length=76, bytes=16), digest_block\n")
+            .codes(),
+        ["UN0101"]
+    );
+    // 記録は従来どおり残る
+    let r = pp("`pragma protect begin_protected\n");
+    assert_eq!(r.outs[0].pragmas.len(), 1);
+    assert_eq!(r.outs[0].pragmas[0].name, "protect");
 }
 
 /// §22.12: `` `line`` は次の行の位置を付け替える。`` `__LINE__``/`` `__FILE__`` にも効く。

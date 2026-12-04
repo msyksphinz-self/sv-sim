@@ -61,11 +61,15 @@ pub const PP0026: DiagCode = DiagCode("PP0026");
 pub const PP0027: DiagCode = DiagCode("PP0027");
 /// `` `"...`" `` の中の埋め込みマクロの展開の入れ子が深すぎる (実装の上限。plan.md §3.2、R-7)。
 pub const PP0028: DiagCode = DiagCode("PP0028");
+/// 暗号化エンベロープを持たない `` `pragma protect`` を無視した (警告。§22.11。暗号化エンベロープは UN0101)。
+pub const PP0029: DiagCode = DiagCode("PP0029");
 
 /// 1800-2023 の `` `ifdef``/`` `ifndef``/`` `elsif`` の括弧付きの式 (§22.6)。構文だけ読み、偽として扱う
 /// (M1 plan.md §1.3、R-15。対応は M3)。
 pub const UN0100: DiagCode = DiagCode("UN0100");
-/// `` `pragma protect`` (IEEE 1735 の暗号化。§22.11、§34)。M1 では扱わない (PLAN §10.3)。
+/// `` `pragma protect`` の暗号化エンベロープ (IEEE 1735 の `begin_protected`〜`end_protected`、
+/// `key_block`/`data_block`/`digest_block`。§22.11、§34)。M1 では扱わない (PLAN §10.3)。
+/// それ以外の `` `pragma protect`` は PP0029 (警告) で無視する。
 pub const UN0101: DiagCode = DiagCode("UN0101");
 
 /// この crate の全診断コード。一意性は svsim-driver の単体テストで全 crate の表を集めて検査する (plan.md §2.7)。
@@ -74,7 +78,7 @@ pub const UN0101: DiagCode = DiagCode("UN0101");
 pub const ALL: &[DiagCode] = &[
     PP0001, PP0002, PP0003, PP0004, PP0005, PP0006, PP0007, PP0008, PP0009, PP0010, PP0011, PP0012,
     PP0013, PP0014, PP0015, PP0016, PP0017, PP0018, PP0019, PP0020, PP0021, PP0022, PP0023, PP0024,
-    PP0025, PP0026, PP0027, PP0028, UN0100, UN0101,
+    PP0025, PP0026, PP0027, PP0028, PP0029, UN0100, UN0101,
 ];
 
 #[cfg(test)]

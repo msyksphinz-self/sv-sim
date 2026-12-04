@@ -136,8 +136,9 @@ fn one_virtual_file_per_top_level_expansion_r16() {
     assert_eq!(macro_files(&r2), 2);
     assert_eq!(r2.sm.len(), before + 1);
     // 連結の無い展開は仮想ファイルを作らない
+    // (ファイルは入力と、§20.14 の定義済みマクロの仮想ファイル `<built-in>` の 2 個)
     let r = pp("`define A x\n`A `A `A\n");
-    assert_eq!(r.sm.len(), 1);
+    assert_eq!(r.sm.len(), 2);
 }
 
 /// R-16: 1 万回使われるマクロでも仮想ファイルは最上位の展開の数以下。
@@ -150,8 +151,9 @@ fn many_uses_r16() {
     src.push('\n');
     let r = pp(&src);
     assert!(r.codes().is_empty());
-    assert_eq!(r.sm.len(), 1 + 10_000);
-    let total: usize = (1..r.sm.len())
+    // 入力 + `<built-in>` (§20.14 の定義済みマクロ) + 展開ごとの仮想ファイル
+    assert_eq!(r.sm.len(), 2 + 10_000);
+    let total: usize = (2..r.sm.len())
         .map(|i| {
             let id = r.outs[0]
                 .tokens
