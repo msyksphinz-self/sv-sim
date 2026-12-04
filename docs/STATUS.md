@@ -37,7 +37,8 @@
 | M1-P | M1 詳細計画 (v1、M1a/M1b に分割) | planner | done |
 | M1-R | 計画レビュー (差し戻し → v2 改訂中) | plan-reviewer | done |
 | M1-P2 | M1 計画 v2 (レビュー反映) | planner | done |
-| M1-R2 | 計画 v2 の再レビュー | plan-reviewer | doing |
+| M1-R2 | 計画 v2 の再レビュー (条件付き承認) | plan-reviewer | done |
+| M1-P3 | 計画 v2.1 (N-1〜N-5, N-7, N-9) | planner | doing |
 | M1-TP | テスト計画 | test-planner | todo |
 | M1-T* | 実装 (計画で分解) | implementer | todo |
 | M1-TR | テスト実行 | test-runner | todo |
@@ -94,6 +95,16 @@
 | 2026-11-27 | CI トリガ | T13 で push を main 限定にした結果、作業ブランチで CI が走らなくなっていた → 全ブランチに戻す (T15)。corpus-fetch は workflow_dispatch でも実行 | マネージャ |
 | 2026-11-27 | L64::bit の範囲外 | 層1 (JIT 仕様・ホットパス) は debug_assert のみで可。Q-1 の「release でも panic」は層2/層3 の API に適用 | マネージャ |
 
+| 2026-12-04 | M1 分割 | M1a (フロントエンド・コーパス P/Parse・VCS テスト集・差分テスト基盤) / M1b (sema〜interp・システムタスク・VCD・CLI) の 2 段階に分ける。PLAN §11 を更新 | ユーザ |
+| 2026-12-04 | Icarus/Verilator の手元実行 | 入れない。差分比較は CI (GitHub Actions に apt で iverilog) だけ。設計集作成用に workflow_dispatch の軽いジョブを用意 (M1-R R-10) | ユーザ |
+| 2026-12-04 | M1-R | 差し戻し (部分改訂)。B-1/B-2 と major R-1〜R-11 を全採用。minor は planner が v2 に反映 (タスク指示に回すものは明記) | マネージャ |
+| 2026-12-04 | M1-R Q-1 | マクロ本体のキーワード化は slang 方式 (定義時の字句種別、連結結果だけ使用位置の版)。VCS 確認に追加 | マネージャ |
+| 2026-12-04 | M1-R Q-2 | fork の子は親フレームの automatic 変数を参照できる (§9.3.2)。B-1 の設計に含める | マネージャ |
+| 2026-12-04 | M1-R Q-3 | VType は svsim-mir に置く (mir/runtime/jit を sema に依存させない) | マネージャ |
+| 2026-12-04 | M1-R Q-4 | ivtest は取得・計測のみ M1、取り込み (ゴールド照合) は M2。verilator-diff ジョブは M1 から外す | マネージャ |
+| 2026-12-04 | M1-R2 | 条件付き承認。major N-1〜N-5 を v2.1 で修正 (マネージャが照合、再レビュー不要)。N-7/N-9 も T13 前に反映 | マネージャ |
+| 2026-12-04 | M1-R2 Q2-1 | automatic 変数 (フレーム上の値) の変化待ち (wait/@ で参照) は M1 では sema で検出して UN 診断 (未対応)。M3/M7 で対応 | マネージャ |
+
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
 |---|---|
@@ -107,10 +118,3 @@
 | VCS 確認用 SV テスト集 (plan.md §11 の V-1〜V-18、test-plan 付録 A) を作成し、ユーザに業務環境の VCS で実行してもらう | U-7 |
 | FileOrigin::Include の設計見直し、全角文字の表示幅 | T10 |
 | リテラル幅 > MAX_WIDTH の診断 (警告/エラー) | T7 |
-| 2026-12-04 | M1 分割 | M1a (フロントエンド・コーパス P/Parse・VCS テスト集・差分テスト基盤) / M1b (sema〜interp・システムタスク・VCD・CLI) の 2 段階に分ける。PLAN §11 を更新 | ユーザ |
-| 2026-12-04 | Icarus/Verilator の手元実行 | 入れない。差分比較は CI (GitHub Actions に apt で iverilog) だけ。設計集作成用に workflow_dispatch の軽いジョブを用意 (M1-R R-10) | ユーザ |
-| 2026-12-04 | M1-R | 差し戻し (部分改訂)。B-1/B-2 と major R-1〜R-11 を全採用。minor は planner が v2 に反映 (タスク指示に回すものは明記) | マネージャ |
-| 2026-12-04 | M1-R Q-1 | マクロ本体のキーワード化は slang 方式 (定義時の字句種別、連結結果だけ使用位置の版)。VCS 確認に追加 | マネージャ |
-| 2026-12-04 | M1-R Q-2 | fork の子は親フレームの automatic 変数を参照できる (§9.3.2)。B-1 の設計に含める | マネージャ |
-| 2026-12-04 | M1-R Q-3 | VType は svsim-mir に置く (mir/runtime/jit を sema に依存させない) | マネージャ |
-| 2026-12-04 | M1-R Q-4 | ivtest は取得・計測のみ M1、取り込み (ゴールド照合) は M2。verilator-diff ジョブは M1 から外す | マネージャ |
