@@ -444,15 +444,7 @@ fn finish_passes_argument_and_stops() {
     let two = d.c(VType::INTEGER, 2);
     let one = d.c(L8, 1);
     let mut b = BodyB::new();
-    let args = b.args(&[two]);
-    b.push(
-        bb(0),
-        Inst::SysTask {
-            id: SysTaskId::Finish,
-            fmt: None,
-            args,
-        },
-    );
+    b.sys_task(bb(0), SysTaskId::Finish, None, &[SysArg::Val(two)]);
     b.store(bb(0), SigPlace::whole(r), one);
     d.initial(b);
     let run = run(d.build());
@@ -473,14 +465,11 @@ fn sys_func_error_propagates() {
         false,
     );
     let mut b = BodyB::new();
-    let args = b.args(&[name]);
-    b.push(
+    b.sys_func(
         bb(0),
-        Inst::SysFunc {
-            id: SysFuncId::FOpen,
-            dst: Place::Sig(SigPlace::whole(r)),
-            args,
-        },
+        SysFuncId::FOpen,
+        Place::Sig(SigPlace::whole(r)),
+        &[SysArg::Val(name)],
     );
     d.initial(b);
     let run = run(d.build());
@@ -679,5 +668,124 @@ fn edge_match() {
     let run = run(d.build());
     for (r, want, e, old, new) in sigs {
         assert_eq!(run.bstr(r), want, "{e:?} {old} -> {new}");
+    }
+}
+
+/// §9.4.1 (TC70): 負の遅延は 64 ビットの 2 の補数を符号なしとして読む。32 ビット符号付きの `-1` は
+/// 2^64-1 刻み (時刻 1 から待つと `now + ticks` が溢れ、事象は起きず `RT0008` の警告。N-14)。
+/// 符号なしの 32 ビットの 0xffff_ffff はそのままの刻み。幅 65 以上: 上位のワードが 0 でない正の値は
+/// MAX (起きない)、上位が 0 ならその値。幅 > 64 の符号付きの負の値は下位 64 ビット。
+/// `` `timescale 1ns/100ps`` の `#1.55` は 16 刻み、`#1.54` は 15 刻み (精度に四捨五入。V-31)。
+#[test]
+fn delay_negative_wide_and_fraction() {
+    enum Amt {
+        /// (幅, 符号付き, 下位ワード, 上位ワード)
+        I(u32, bool, u64, u64),
+        R(f64),
+    }
+    // (単位, 精度, 遅延, 期待する再開の時刻 (None は起きない))
+    let cases = [
+        (
+            TimeExp::NS,
+            TimeExp::NS,
+            Amt::I(32, true, 0xffff_ffff, 0),
+            None,
+        ),
+        (TimeExp::NS, TimeExp::NS, Amt::I(8, true, 0xff, 0), None),
+        // 8 ビットの -2 → 2^64-2 刻み: 時刻 1 + 2^64-2 = 2^64-1 (= SimTime::MAX) は「起きない」側
+        // (runtime の wake_time。時刻 0 からの `#(-1)` も同じ扱いにするため)。
+        (TimeExp::NS, TimeExp::NS, Amt::I(8, true, 0xfe, 0), None),
+        // 8 ビットの -3 → 2^64-3 刻み: 時刻 2^64-2 に起きる。
+        (
+            TimeExp::NS,
+            TimeExp::NS,
+            Amt::I(8, true, 0xfd, 0),
+            Some(u64::MAX - 1),
+        ),
+        (
+            TimeExp::NS,
+            TimeExp::NS,
+            Amt::I(32, false, 0xffff_ffff, 0),
+            Some(1 + 0xffff_ffffu64),
+        ),
+        (TimeExp::NS, TimeExp::NS, Amt::I(65, false, 0, 1), None),
+        (TimeExp::NS, TimeExp::NS, Amt::I(65, false, 5, 0), Some(6)),
+        (TimeExp::NS, TimeExp::NS, Amt::I(70, false, 5, 0), Some(6)),
+        // 幅 70 の符号付き -1 → 下位 64 ビット = 2^64-1 → 溢れて起きない。
+        (TimeExp::NS, TimeExp::NS, Amt::I(70, true, !0, 0x3f), None),
+        // 幅 70 の符号付き -3 → 下位 64 ビット = 2^64-3 → 時刻 2^64-2。
+        (
+            TimeExp::NS,
+            TimeExp::NS,
+            Amt::I(70, true, !2, 0x3f),
+            Some(u64::MAX - 1),
+        ),
+        // 幅 70 の符号付き -2^69 (下位 64 ビットが 0): -2^63 より小さいので MAX。
+        (TimeExp::NS, TimeExp::NS, Amt::I(70, true, 0, 0x20), None),
+        (TimeExp::NS, TimeExp(-10), Amt::R(1.55), Some(10 + 16)),
+        (TimeExp::NS, TimeExp(-10), Amt::R(1.54), Some(10 + 15)),
+    ];
+    for (k, (unit, prec, amt, want)) in cases.into_iter().enumerate() {
+        let mut d = DesignB::new();
+        d.unit = unit;
+        d.precision = prec;
+        d.global = prec;
+        let r = d.sig(L8);
+        let a = match amt {
+            Amt::I(w, signed, lo, hi) => {
+                let mut v = LogicVec::zero(w);
+                for i in 0..w {
+                    let word = if i < 64 { lo } else { hi };
+                    let bit = (word >> (i % 64)) & 1 == 1;
+                    v.set_bit(
+                        i,
+                        if bit {
+                            svsim_logic::Logic::L1
+                        } else {
+                            svsim_logic::Logic::L0
+                        },
+                    );
+                }
+                d.cl(&v, signed)
+            }
+            Amt::R(v) => d.cr(v),
+        };
+        // まず 1 単位待つ (時刻 0 からの 2^64-1 は溢れないため)。
+        let one_unit = d.c(VType::INTEGER, 1);
+        let one = d.c(L8, 1);
+        let mut b = BodyB::new();
+        let b1 = b.block();
+        let b2 = b.block();
+        b.term(
+            bb(0),
+            Terminator::Delay {
+                amount: one_unit,
+                resume: b1,
+            },
+        );
+        b.term(
+            b1,
+            Terminator::Delay {
+                amount: a,
+                resume: b2,
+            },
+        );
+        b.store(b2, SigPlace::whole(r), one);
+        d.initial(b);
+        let run = run(d.build());
+        let start = if prec == TimeExp::NS { 1 } else { 10 };
+        match want {
+            Some(t) => {
+                assert_eq!(run.result.time, t, "case {k}");
+                assert_eq!(run.logic(r).to_u64(), Some(1), "case {k}");
+            }
+            None => {
+                assert_eq!(run.result.time, start, "case {k}");
+                assert!(run.logic(r).has_unknown(), "case {k}: must not resume");
+                let diags = run.out.diags();
+                assert_eq!(diags.len(), 1, "case {k}");
+                assert_eq!(diags[0].code.0, "RT0008", "case {k}");
+            }
+        }
     }
 }

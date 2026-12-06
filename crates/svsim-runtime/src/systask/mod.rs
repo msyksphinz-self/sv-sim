@@ -8,22 +8,25 @@
 //! |---|---|---|---|
 //! | 表示 | `$display`/`$write` (と b/o/h 版) | §21.2.1 | [`sys_task`]、[`format`] |
 //! | Postponed の表示 | `$strobe`/`$monitor` (と b/o/h 版)、`$monitoron`/`$monitoroff` | §21.2.2, §21.2.3 | [`run_postponed`] |
-//! | 文字列への書式化 | `$swrite` (と b/o/h 版)、`$sformat` | §21.3.3 | [`sys_task_with_output`] (提案中) |
+//! | 文字列への書式化 | `$swrite` (と b/o/h 版)、`$sformat` | §21.3.3 | [`sys_task`] (出力先は書き戻しの引数) |
 //! | 制御 | `$finish`/`$stop` | §20.2 | [`sys_task`] |
 //! | 時間 | `$time`/`$stime`/`$realtime`、`$timeformat`/`$printtimescale` | §20.3, §20.4 | [`sys_func`]、[`time`] |
 //! | 変換・数学 | `$signed`/`$unsigned`/`$rtoi`/`$itor`/`$realtobits`/`$bitstoreal`/`$clog2` | §11.7, §20.5, §20.8.1 | [`sys_func`] |
-//! | 乱数 | `$random` | §20.15.1, Annex N | [`sys_func`] (seed なし)、[`sys_func_with_output`] (seed あり。提案中)、[`random`] |
-//! | メモリ | `$readmemh`/`$readmemb` | §21.4 | [`readmem::readmem`] (提案中) |
-//! | 引数 | `$test$plusargs`/`$value$plusargs` | §21.6 | [`sys_func`]、[`sys_func_with_output`] (提案中)、[`plusargs`] |
+//! | 乱数 | `$random` | §20.15.1, Annex N | [`sys_func`] (seed は書き戻しの引数)、[`random`] |
+//! | メモリ | `$readmemh`/`$readmemb` | §21.4 | [`readmem::readmem`] (メモリの引数) |
+//! | 引数 | `$test$plusargs`/`$value$plusargs` | §21.6 | [`sys_func`]、[`plusargs`] |
 //! | VCD | `$dumpfile` 等 | §21.7 | 今は何もしない (中身は M1-T17 が `vcd.rs` に書く) |
 //! | VCS/Verdi 固有 | `$fsdbDumpvars` 等 | — | no-op + 初回だけ注記 (PLAN §10.4) |
 //!
-//! # 出力先の引数を持つもの (提案中の API)
-//! `RtCtx::sys_task`/`sys_func` は引数を読むだけで、出力先 (`$swrite` の第 1 引数、`$random(seed)` の seed、
-//! `$value$plusargs` の第 2 引数、`$readmem` のメモリ) に書けない。これらは T13 のシグネチャを変えずに、
-//! **追加の入口** [`sys_task_with_output`]・[`sys_func_with_output`]・[`readmem::readmem`] で実行する
-//! (backend が出力先の値を作業領域に用意して呼び、書き戻す)。採否はマネージャの判断待ち
-//! (M1-T16 の報告)。`sys_task`/`sys_func` にこれらが来たら `UN5001` を返す。
+//! # 書き戻しの引数とメモリの引数 (M1-T23)
+//! 出力先 (`$swrite` の第 1 引数、`$random(seed)` の seed、`$value$plusargs` の第 2 引数) は
+//! [`SysArgValue::Out`] で `outs` ([`SysOut`]) を指す。ここでは `outs[k].value` に書いて `written` を真にし、
+//! backend が書き戻す。`$readmem` のメモリは [`SysArgValue::Mem`] で、ここで [`RtCtx::store`] で書く。
+//!
+//! # 名前とソースの位置 (M1-T23)
+//! `%m` (§21.2.1.6) と `$printtimescale` の名前は [`RtCtx::names`]、`$finish`/`$stop` の位置は
+//! [`RtCtx::sources`] を使う (`Simulation::set_interner`/`set_source_map`)。無ければ仮の表示
+//! (`sym#<番号>`、`file#<番号>@<バイト位置>`)。
 
 pub mod format;
 pub mod plusargs;
@@ -39,43 +42,31 @@ use svsim_logic::real::{from_f64_trunc, from_f64_trunc2};
 use svsim_logic::{BitMut, LogicMut, ops::math::clog2, ops::math::clog2_2};
 use svsim_mir::fmt::{FmtArg, FormatSpec};
 use svsim_mir::{
-    FmtId, FuncId, FuncKind, InstId, InstLoc, MirDesign, MirScopeId, Support, SysFuncId, SysTaskId,
-    TaskExec, VType,
+    FmtId, FuncId, FuncKind, InstId, InstLoc, MirDesign, MirScopeId, SYS_TASKS, Support,
+    SysArgSlot, SysFuncId, SysTaskId, TaskExec, VType,
 };
 
 use crate::ctx::{
-    Backend, CtxMode, FuncOutcome, RtCtx, RuntimeError, SysArgValue, SysOutcome, ValueMut, ValueRef,
+    Backend, CtxMode, FuncOutcome, RtCtx, RuntimeError, SysArgValue, SysOut, SysOutcome, ValueMut,
+    ValueRef,
 };
 use crate::frame::FrameRef;
 use crate::output::RtDiag;
 use crate::sched::MonitorState;
-use format::{FmtEnv, format_plain, format_spec, module_unit, scope_path};
+use format::{FmtEnv, format_spec, module_unit, scope_path};
 use time::TimeFormat;
 use value::{
     IntRef, arg_f64, arg_i128, arg_string, copy_int, with_int, write_f64, write_i128, write_string,
     write_x,
 };
 
-/// システムタスクの診断コード (`RT01xx`。M1-T16)。
-///
-/// `crate::codes::ALL` への追加はマネージャの判断待ち (codes.rs は M1-T16 の変更範囲の外)。
+/// システムタスクの診断コード (`RT01xx`。M1-T16)。定義は [`crate::codes`] (全コードの表 `ALL` に並ぶ)。
 pub mod codes {
     use svsim_common::diag::DiagCode;
 
-    /// (警告) `$readmemh`/`$readmemb` のファイルを開けない。メモリは変えない (§21.4、Q-8 決定)。
-    pub const RT0101: DiagCode = DiagCode("RT0101");
-    /// (警告) `$readmemh`/`$readmemb` のファイルの書式の誤り・対象がメモリでない等。メモリは変えない (§21.4)。
-    pub const RT0102: DiagCode = DiagCode("RT0102");
-    /// (警告) `$readmemh`/`$readmemb` のアドレスが範囲外 (§21.4、[要VCS確認 V-35])。
-    pub const RT0103: DiagCode = DiagCode("RT0103");
-    /// (警告) `$readmemh`/`$readmemb` のデータが指定の範囲より少ない (§21.4、[要VCS確認 V-35])。
-    pub const RT0104: DiagCode = DiagCode("RT0104");
-    /// (注記) VCS/Verdi 固有のタスクを無視した (初回だけ。PLAN §10.4)。
-    pub const RT0105: DiagCode = DiagCode("RT0105");
-    /// (警告) システムタスクの引数の誤り (`$timeformat` の範囲外の単位、実行時の書式の誤り等)。
-    pub const RT0106: DiagCode = DiagCode("RT0106");
+    pub use crate::codes::{RT0101, RT0102, RT0103, RT0104, RT0105, RT0106};
 
-    /// このモジュールの全診断コード。
+    /// このモジュールの全診断コード (`crate::codes::ALL` の部分集合)。
     pub const ALL: &[DiagCode] = &[RT0101, RT0102, RT0103, RT0104, RT0105, RT0106];
 }
 
@@ -91,12 +82,20 @@ pub struct SysState {
     noop_noted: u128,
 }
 
+// `noop_noted` のビットはタスクの番号で引く (タスクの数は 128 以下)。
+const _: () = assert!(SYS_TASKS.len() <= 128);
+
 impl SysState {
     /// 今の `$timeformat` の設定 (呼ばれていなければ既定。§20.4.2)。
     pub fn timeformat(&self, design: &MirDesign) -> TimeFormat {
         self.timeformat
             .clone()
             .unwrap_or_else(|| TimeFormat::default_for(design.time_precision))
+    }
+
+    /// `$timeformat` で設定した値 (呼ばれていなければ `None`。複製しない)。
+    pub fn timeformat_set(&self) -> Option<&TimeFormat> {
+        self.timeformat.as_ref()
     }
 
     /// seed 引数の無い `$random` の内部の seed。
@@ -116,13 +115,18 @@ fn unimplemented_err(name: &str) -> RuntimeError {
     }
 }
 
-fn needs_output_err(name: &str) -> RuntimeError {
+fn bad_arg_err(name: &str, what: &str) -> RuntimeError {
     RuntimeError::Other {
-        code: crate::codes::UN5001,
-        message: format!(
-            "{name} writes to an argument; the backend must call \
-             svsim_runtime::systask::{{sys_task_with_output, sys_func_with_output, readmem::readmem}}"
-        ),
+        code: crate::codes::RT0009,
+        message: format!("{name}: {what}"),
+    }
+}
+
+/// 位置 `i` の書き戻しの引数の `outs` の番号。
+fn out_index(args: &[SysArgValue<'_>], i: usize, n_outs: usize) -> Option<usize> {
+    match args.get(i) {
+        Some(SysArgValue::Out(k)) if *k < n_outs => Some(*k),
+        _ => None,
     }
 }
 
@@ -150,45 +154,91 @@ pub fn loc_string(design: &MirDesign, loc: InstLoc, sources: Option<&SourceMap>)
     }
 }
 
-/// 呼び出しの環境で書式化して 1 行分のバイト列を作る。
+/// 呼び出しの環境で書式化して `out` に足す (§21.2.1)。`fmt` が `None` なら `$sformat` の実行時の書式
+/// (第 2 引数) を解析する (§21.3.3)。それ以外の `None` は MIR の誤り (検証器が拒否する)。
+///
+/// 書式の誤り (実行時の書式) は `Ok(false)` (`RT0106` の警告を出す。`out` は途中まで書かれうる)。
 #[allow(clippy::too_many_arguments)]
 fn render(
-    cx: &RtCtx<'_>,
+    cx: &mut RtCtx<'_>,
     sys: SysTaskId,
     inst: InstId,
     scope: MirScopeId,
     fmt: Option<FmtId>,
     args: &[SysArgValue<'_>],
     out: &mut Vec<u8>,
-) -> Result<(), RuntimeError> {
+) -> Result<bool, RuntimeError> {
     let design = cx.design;
-    let tf = cx.sched.sys.timeformat(design);
+    let names = cx.names;
+    let info = sys.info();
+    let start = info.args.format_start().unwrap_or(0);
+    let fa = args.get(start..).unwrap_or(&[]);
+    let parsed;
+    let spec: &FormatSpec = match fmt {
+        Some(f) => match design.formats.get(f) {
+            Some(spec) => spec,
+            None => {
+                return Err(RuntimeError::Other {
+                    code: crate::codes::RT0009,
+                    message: format!("format #{} is out of range", f.as_u32()),
+                });
+            }
+        },
+        None if sys == SysTaskId::SFormat => {
+            // §21.3.3: 第 2 引数 (文字列を入れた変数) だけを書式とし、残りは値として扱う。
+            let fbytes = fa.first().and_then(arg_string);
+            let fargs: Vec<FmtArg<'_>> = fa
+                .iter()
+                .enumerate()
+                .map(|(i, a)| match (i, &fbytes, a) {
+                    (0, Some(b), _) => FmtArg::RuntimeFormat(b),
+                    (_, _, SysArgValue::Empty) => FmtArg::Empty,
+                    _ => FmtArg::Value,
+                })
+                .collect();
+            let radix = info
+                .default_radix
+                .unwrap_or(svsim_logic::fmt::FmtRadix::Dec);
+            match FormatSpec::from_args(&fargs, radix) {
+                Ok(sp) => {
+                    parsed = sp;
+                    &parsed
+                }
+                Err(e) => {
+                    diag(
+                        cx,
+                        codes::RT0106,
+                        Severity::Warning,
+                        format!("{}: format error: {e}; output not written", sys.name()),
+                    );
+                    return Ok(false);
+                }
+            }
+        }
+        None => {
+            return Err(bad_arg_err(
+                sys.name(),
+                "no FormatSpec (MIR must attach one to formatted tasks)",
+            ));
+        }
+    };
+    let default_tf;
+    let tf = match cx.sched.sys.timeformat_set() {
+        Some(t) => t,
+        None => {
+            default_tf = TimeFormat::default_for(design.time_precision);
+            &default_tf
+        }
+    };
     let env = FmtEnv {
         design,
         inst,
         scope,
-        timeformat: &tf,
-        names: None,
+        timeformat: tf,
+        names,
     };
-    let info = sys.info();
-    let radix = info
-        .default_radix
-        .unwrap_or(svsim_logic::fmt::FmtRadix::Dec);
-    let start = info.args.format_start().unwrap_or(0);
-    let fa = args.get(start..).unwrap_or(&[]);
-    match fmt {
-        Some(f) => match design.formats.get(f) {
-            Some(spec) => format_spec(&env, spec, fa, out),
-            None => Err(RuntimeError::Other {
-                code: crate::codes::RT0009,
-                message: format!("format #{} is out of range", f.as_u32()),
-            }),
-        },
-        None => {
-            format_plain(&env, radix, fa, out);
-            Ok(())
-        }
-    }
+    format_spec(&env, spec, fa, out)?;
+    Ok(true)
 }
 
 /// `$display` 系の 1 回分を書式化して標準出力に書く (§21.2.1)。
@@ -201,7 +251,9 @@ fn display(
     args: &[SysArgValue<'_>],
 ) -> Result<(), RuntimeError> {
     let mut line = Vec::new();
-    render(cx, sys, inst, scope, fmt, args, &mut line)?;
+    if !render(cx, sys, inst, scope, fmt, args, &mut line)? {
+        return Ok(());
+    }
     if sys.info().newline {
         line.push(b'\n');
     }
@@ -267,11 +319,11 @@ fn printtimescale(
             let spec = design.scopes.get(*s).map(|si| si.spec);
             let name = spec
                 .and_then(|sp| design.specs.get(sp))
-                .map_or_else(|| "?".to_string(), |si| format::sym_name(None, si.name));
+                .map_or_else(|| "?".to_string(), |si| format::sym_name(cx.names, si.name));
             (name, spec)
         }
         _ => (
-            scope_path(design, inst, scope, None),
+            scope_path(design, inst, scope, cx.names),
             design.insts.get(inst).map(|i| i.spec),
         ),
     };
@@ -295,8 +347,10 @@ fn printtimescale(
 
 /// その場で完結するシステムタスク (`Inst::SysTask`) を実行する。
 ///
-/// `scope` は呼び出し箇所のスコープ (`%m`)、`loc` は呼び出し箇所の命令の位置 (`$finish` の表示用)、`fmt` は事前に解析した書式 (`MirDesign.formats`)、
-/// `args` は呼び出しの引数の順 (書式文字列の引数を含む)。
+/// `scope` は呼び出し箇所のスコープ (`%m`)、`loc` は呼び出し箇所の命令の位置 (`$finish` の表示用)、
+/// `fmt` は事前に解析した書式 (`MirDesign.formats`)、`args` は呼び出しの引数の順 (書式文字列の引数を含む)、
+/// `outs` は書き戻しの引数 (`$swrite`/`$sformat` の出力先)。
+#[allow(clippy::too_many_arguments)]
 pub fn sys_task(
     cx: &mut RtCtx<'_>,
     id: SysTaskId,
@@ -305,13 +359,14 @@ pub fn sys_task(
     loc: InstLoc,
     fmt: Option<FmtId>,
     args: &[SysArgValue<'_>],
+    outs: &mut [SysOut<'_>],
 ) -> SysOutcome {
     let info = id.info();
     match info.support {
         Support::Exec => {}
         Support::NoOp => {
             // VCS/Verdi 固有のタスク: 無害な no-op。初回だけ注記を出す (PLAN §10.4)。
-            let bit = 1u128 << (id as u16 as u32 % 128);
+            let bit = 1u128 << (id as u16 as u32);
             if cx.sched.sys.noop_noted & bit == 0 {
                 cx.sched_mut().sys.noop_noted |= bit;
                 diag(
@@ -336,7 +391,7 @@ pub fn sys_task(
                     "{} called at {} ({})\n",
                     id.name(),
                     cx.now(),
-                    loc_string(design, loc, None)
+                    loc_string(design, loc, cx.sources)
                 );
                 cx.out().write_stdout(line.as_bytes());
             }
@@ -376,9 +431,11 @@ pub fn sys_task(
         | SysTaskId::SWriteB
         | SysTaskId::SWriteO
         | SysTaskId::SWriteH
-        | SysTaskId::SFormat
-        | SysTaskId::ReadMemH
-        | SysTaskId::ReadMemB => SysOutcome::Error(needs_output_err(id.name())),
+        | SysTaskId::SFormat => match swrite(cx, id, inst, scope, fmt, args, outs) {
+            Ok(()) => SysOutcome::Continue,
+            Err(e) => SysOutcome::Error(e),
+        },
+        SysTaskId::ReadMemH | SysTaskId::ReadMemB => readmem::readmem(cx, id, args),
         _ if info.default_radix.is_some() && info.exec == TaskExec::Immediate => {
             match display(cx, id, inst, scope, fmt, args) {
                 Ok(()) => SysOutcome::Continue,
@@ -391,13 +448,13 @@ pub fn sys_task(
 
 /// システム関数 (`Inst::SysFunc`) を実行し、結果を `dst` に書く。
 ///
-/// `$random(seed)` (seed あり) と `$value$plusargs` は引数に書くので [`sys_func_with_output`] を使う
-/// (ここに来たら `UN5001`)。
+/// `$random(seed)` の seed と `$value$plusargs` の変数は書き戻しの引数 (`outs`)。
 pub fn sys_func(
     cx: &mut RtCtx<'_>,
     id: SysFuncId,
     inst: InstId,
     args: &[SysArgValue<'_>],
+    outs: &mut [SysOut<'_>],
     dst: ValueMut<'_>,
 ) -> Result<(), RuntimeError> {
     let mut dst = dst;
@@ -470,14 +527,24 @@ pub fn sys_func(
             }
         }
         // §20.15.1: seed なしは内部の seed。
-        SysFuncId::Random => {
-            if !args.is_empty() {
-                return Err(needs_output_err(id.name()));
-            }
+        SysFuncId::Random if args.is_empty() => {
             let mut s = cx.sched.sys.random_seed;
             let r = random::random(&mut s);
             cx.sched_mut().sys.random_seed = s;
             write_i128(&mut dst, i128::from(r));
+        }
+        // §20.15.1: seed は inout。今の値の下位 32 ビットを seed として使い、更新した seed を書き戻す。
+        SysFuncId::Random => {
+            let Some(k) = out_index(args, 0, outs.len()) else {
+                return Err(bad_arg_err(id.name(), "seed must be a writable argument"));
+            };
+            let o = &mut outs[k];
+            let cur = SysArgValue::Value(o.value.as_ref());
+            let mut s = with_int(&cur, low_u64).unwrap_or(0) as u32 as i32;
+            let r = random::random(&mut s);
+            write_i128(&mut dst, i128::from(r));
+            write_i128(&mut o.value, i128::from(s));
+            o.written = true;
         }
         // §21.6。
         SysFuncId::TestPlusargs => {
@@ -485,7 +552,31 @@ pub fn sys_func(
             let hit = plusargs::test_plusargs(cx.plusargs, &name);
             write_i128(&mut dst, i128::from(hit));
         }
-        SysFuncId::ValuePlusargs => return Err(needs_output_err(id.name())),
+        // §21.6: 見つからなければ 0 を返し、変数を変えない。
+        SysFuncId::ValuePlusargs => {
+            let Some(k) = out_index(args, 1, outs.len()) else {
+                return Err(bad_arg_err(
+                    id.name(),
+                    "argument 2 must be a writable variable",
+                ));
+            };
+            let f = a0.and_then(arg_string).unwrap_or_default();
+            let (prefix, conv) = match plusargs::parse_plus_format(&f) {
+                Some((p, c)) => (p.to_vec(), Some(c)),
+                None => (f.clone(), None),
+            };
+            match plusargs::find_plusarg(cx.plusargs, &prefix) {
+                None => write_i128(&mut dst, 0),
+                Some(rest) => {
+                    write_i128(&mut dst, 1);
+                    if let Some(c) = conv {
+                        let o = &mut outs[k];
+                        plusargs::convert_plus_value(&mut o.value, rest, c);
+                        o.written = true;
+                    }
+                }
+            }
+        }
         _ => return Err(unimplemented_err(id.name())),
     }
     Ok(())
@@ -501,159 +592,39 @@ fn low_u64(x: IntRef<'_>) -> u64 {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 出力先を持つもの (提案中の追加の入口。M1-T16)
+// $swrite / $sformat (§21.3.3)
 // ---------------------------------------------------------------------------------------------
 
-/// 出力先の変数を持つシステムタスク (`$swrite`/`$swriteb`/`$swriteo`/`$swriteh`/`$sformat`、§21.3.3)。
+/// `$swrite`/`$swriteb`/`$swriteo`/`$swriteh`/`$sformat` (§21.3.3): 書式化した文字列を出力先 (第 1 引数。
+/// 書き戻しの引数) に §21.3.3 の規則で書く (最後の文字を LSB にして右詰め、広ければ左を 0、狭ければ先頭を
+/// 切り詰める)。
 ///
-/// **提案中の API** (マネージャの判断待ち)。`args` は呼び出しの引数の順 (`args[0]` は出力先。値は使わない)。
-/// 書式化した文字列を `out` (出力先の型の作業領域) に §21.3.3 の規則で書く (最後の文字を LSB にして
-/// 右詰め、広ければ左を 0、狭ければ先頭を切り詰める)。backend はその後で `out` を出力先に書き戻す。
-///
-/// - `fmt` が `Some` なら事前に解析した書式。`None` なら実行時に解析する: `$sformat` は第 2 引数
-///   (文字列リテラルか、文字列を入れた変数) だけを書式とし (§21.3.3)、残りの文字列リテラルは値として扱う。
-///   `$swrite` は文字列リテラルの引数を書式とする。
-/// - 実行時の書式の誤りは警告 (`RT0106`) を出し、`out` を変えずに続ける。
-///
-/// それ以外の `id` は [`sys_task`] と同じ (`out` は使わない)。
+/// `fmt` が `None` なのは書式が変数の `$sformat` だけ (実行時に解析する。検証器の規則)。実行時の書式の誤りは
+/// 警告 (`RT0106`) を出し、出力先を変えずに続ける。
 #[allow(clippy::too_many_arguments)]
-pub fn sys_task_with_output(
+fn swrite(
     cx: &mut RtCtx<'_>,
     id: SysTaskId,
     inst: InstId,
     scope: MirScopeId,
-    loc: InstLoc,
     fmt: Option<FmtId>,
     args: &[SysArgValue<'_>],
-    out: ValueMut<'_>,
-) -> SysOutcome {
-    let mut out = out;
-    let is_sformat = id == SysTaskId::SFormat;
-    if !matches!(
-        id,
-        SysTaskId::SWrite
-            | SysTaskId::SWriteB
-            | SysTaskId::SWriteO
-            | SysTaskId::SWriteH
-            | SysTaskId::SFormat
-    ) {
-        return sys_task(cx, id, inst, scope, loc, fmt, args);
-    }
-    let design = cx.design;
-    let mut text = Vec::new();
-    let r = match fmt {
-        Some(_) => render(cx, id, inst, scope, fmt, args, &mut text),
-        None => {
-            // 実行時に書式を解析する (§21.3.3)。
-            let fa = args.get(1..).unwrap_or(&[]);
-            let owned: Vec<Option<Vec<u8>>> = fa
-                .iter()
-                .enumerate()
-                .map(|(i, a)| {
-                    let as_format = if is_sformat {
-                        i == 0
-                    } else {
-                        matches!(a, SysArgValue::Str(_))
-                    };
-                    if as_format { arg_string(a) } else { None }
-                })
-                .collect();
-            let fargs: Vec<FmtArg<'_>> = fa
-                .iter()
-                .zip(&owned)
-                .map(|(a, o)| match (o, a) {
-                    (Some(b), _) => FmtArg::RuntimeFormat(b),
-                    (None, SysArgValue::Empty) => FmtArg::Empty,
-                    _ => FmtArg::Value,
-                })
-                .collect();
-            let radix = id
-                .info()
-                .default_radix
-                .unwrap_or(svsim_logic::fmt::FmtRadix::Dec);
-            match FormatSpec::from_args(&fargs, radix) {
-                Ok(spec) => {
-                    let tf = cx.sched.sys.timeformat(design);
-                    let env = FmtEnv {
-                        design,
-                        inst,
-                        scope,
-                        timeformat: &tf,
-                        names: None,
-                    };
-                    format_spec(&env, &spec, fa, &mut text)
-                }
-                Err(e) => {
-                    diag(
-                        cx,
-                        codes::RT0106,
-                        Severity::Warning,
-                        format!("{}: format error: {e}; output not written", id.name()),
-                    );
-                    return SysOutcome::Continue;
-                }
-            }
-        }
+    outs: &mut [SysOut<'_>],
+) -> Result<(), RuntimeError> {
+    let Some(k) = out_index(args, 0, outs.len()) else {
+        return Err(bad_arg_err(
+            id.name(),
+            "the output argument must be a writable variable",
+        ));
     };
-    if let Err(e) = r {
-        return SysOutcome::Error(e);
+    let mut text = Vec::new();
+    if !render(cx, id, inst, scope, fmt, args, &mut text)? {
+        return Ok(());
     }
-    write_string(&mut out, &text);
-    SysOutcome::Continue
-}
-
-/// 出力先の引数を持つシステム関数 (`$random(seed)`、`$value$plusargs`)。
-///
-/// **提案中の API** (マネージャの判断待ち)。`args` は呼び出しの引数の順で、出力先の引数には今の値を
-/// 入れる (`$random` の seed は inout なので値を使う)。`out` は出力先の引数 (`$random` は第 1 引数、
-/// `$value$plusargs` は第 2 引数) の型の作業領域。戻り値が `true` なら backend は `out` を出力先に
-/// 書き戻す (`false` なら出力先を変えない: `$value$plusargs` で見つからなかった場合等。§21.6)。
-///
-/// それ以外 (seed の無い `$random` を含む) は [`sys_func`] と同じで `false` を返す。
-pub fn sys_func_with_output(
-    cx: &mut RtCtx<'_>,
-    id: SysFuncId,
-    inst: InstId,
-    args: &[SysArgValue<'_>],
-    dst: ValueMut<'_>,
-    out: ValueMut<'_>,
-) -> Result<bool, RuntimeError> {
-    let (mut dst, mut out) = (dst, out);
-    match id {
-        // §20.15.1: seed は inout。下位 32 ビットを seed として使い、更新した seed を書き戻す。
-        SysFuncId::Random if !args.is_empty() => {
-            let mut s = with_int(&args[0], low_u64).unwrap_or(0) as u32 as i32;
-            let r = random::random(&mut s);
-            write_i128(&mut dst, i128::from(r));
-            write_i128(&mut out, i128::from(s));
-            Ok(true)
-        }
-        // §21.6: 見つからなければ 0 を返し、変数を変えない。
-        SysFuncId::ValuePlusargs => {
-            let f = args.first().and_then(arg_string).unwrap_or_default();
-            let (prefix, conv) = match plusargs::parse_plus_format(&f) {
-                Some((p, c)) => (p.to_vec(), Some(c)),
-                None => (f.clone(), None),
-            };
-            match plusargs::find_plusarg(cx.plusargs, &prefix) {
-                None => {
-                    write_i128(&mut dst, 0);
-                    Ok(false)
-                }
-                Some(rest) => {
-                    write_i128(&mut dst, 1);
-                    match conv {
-                        Some(c) => {
-                            plusargs::convert_plus_value(&mut out, rest, c);
-                            Ok(true)
-                        }
-                        None => Ok(false),
-                    }
-                }
-            }
-        }
-        _ => sys_func(cx, id, inst, args, dst).map(|()| false),
-    }
+    let o = &mut outs[k];
+    write_string(&mut o.value, &text);
+    o.written = true;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -754,12 +725,15 @@ fn eval_and_emit<B: Backend + ?Sized>(
     let mut cmp: Vec<u64> = Vec::new();
     let mut spans: Vec<(VType, usize, usize)> = Vec::with_capacity(args.len());
     for a in args {
-        let n = a.ty.storage_words();
-        let off = func.body.temps[a.temp].off;
+        let Some((temp, ty, compare)) = a.as_val() else {
+            continue;
+        };
+        let n = ty.storage_words();
+        let off = func.body.temps[temp].off;
         let w = cx.frames().words(frame, off, n);
-        spans.push((a.ty, vals.len(), w.len()));
+        spans.push((ty, vals.len(), w.len()));
         vals.extend_from_slice(w);
-        if a.compare {
+        if compare {
             cmp.extend_from_slice(w);
         }
     }
@@ -773,13 +747,21 @@ fn eval_and_emit<B: Backend + ?Sized>(
             return Ok(FuncOutcome::Done);
         }
     }
-    let argv: Vec<SysArgValue<'_>> = spans
+    // 文字列・スコープ・空の引数は合成関数の情報から (M1-T23)。
+    let mut vi = spans.iter();
+    let argv: Vec<SysArgValue<'_>> = args
         .iter()
-        .map(|&(ty, s, n)| {
-            SysArgValue::Value(ValueRef {
-                ty,
-                words: &vals[s..s + n],
-            })
+        .map(|a| match *a {
+            SysArgSlot::Val { .. } => {
+                let &(ty, s, n) = vi.next().expect("one span per value slot");
+                SysArgValue::Value(ValueRef {
+                    ty,
+                    words: &vals[s..s + n],
+                })
+            }
+            SysArgSlot::Str(r) => SysArgValue::Str(r.get(&func.body.strs).unwrap_or(&[])),
+            SysArgSlot::Scope(sc) => SysArgValue::Scope(sc),
+            SysArgSlot::Empty => SysArgValue::Empty,
         })
         .collect();
     display(cx, *sys, inst, func.scope, *fmt, &argv)?;

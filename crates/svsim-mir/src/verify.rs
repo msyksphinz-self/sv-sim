@@ -16,6 +16,14 @@
 //! - `WaitStatic` は `ContAssign`/`PortConn` の本体だけ、`Return` は `Func` の本体だけ、`Halt` は `Proc` の本体だけ、
 //!   `Fork.children` の各 `Proc` が `ForkChild` でその `parent` が自分 (N-13)。
 //! - システムタスク・関数の引数の数と書式、`Strobe`/`Monitor` の相手が合成関数であること。
+//! - システムタスク・関数の引数の種類 ([`VerifyErrorKind::SysArgKind`]。M1-T23): [`SysArg::Out`] は表の
+//!   書き戻しの位置 ([`ArgDir::Out`]) にだけ、[`SysArg::Mem`] はメモリの位置 ([`ArgDir::Mem`]) にだけ置き、
+//!   その位置には必ずそれを置く。`Mem` の信号は unpacked 配列。`Scope` はスコープの引数か書式付きの引数、
+//!   `Str` は文字列・書式付き・値の引数、`Empty` は書式付きの引数 (と no-op のタスク) の位置だけ。
+//!   配列全体の `Val` はスコープまたは信号の引数と no-op のタスクだけ。文字列の範囲は `Body::strs` の中。
+//! - 書式付きの引数を取るタスク (表示系、`$swrite`、`$sformat`、`$strobe`/`$monitor` の合成関数) は
+//!   `FormatSpec` を持つ ([`VerifyErrorKind::SysCallArgs`])。例外は書式の引数が文字列リテラルでない
+//!   `$sformat` (§21.3.3。実行時に解析する) で、このときは `fmt: None` でなければならない。
 //!
 //! `sens` が空の `WaitEvent` (`wait (0)` 等) はエラーにしない (mirgen が警告を出す。N-2)。
 
@@ -24,12 +32,14 @@ use std::fmt;
 use svsim_common::{Idx, IndexVec};
 
 use crate::ids::{BlockId, LocalSigId, MirSpecId, SensId, TempId};
+use crate::ids::{FmtId, MirScopeId};
 use crate::ir::{
     AutoPlace, BitSel, Body, CallTarget, CodeRef, FuncKind, InitAction, Inst, Lifetime, MirDesign,
-    MirOp, Operand, ParamPlace, Place, ProcKind, Sel, SigPlace, SignalKind, Terminator,
+    MirOp, Operand, ParamPlace, Place, ProcKind, Sel, SigPlace, SignalKind, StrRange, SysArg,
+    SysArgSlot, Terminator,
 };
 use crate::layout::{ArrayLayout, FRAME_HEADER_WORDS};
-use crate::systask::TaskExec;
+use crate::systask::{ArgDir, ArgKind, ArgRule, Support, SysTaskId, TaskExec};
 use crate::vtype::VType;
 
 /// 検証の誤りの種類 (テストはこれで照合する)。
@@ -65,6 +75,8 @@ pub enum VerifyErrorKind {
     SysCallArgs,
     /// `Strobe`/`Monitor` の相手が合成関数でない、または表示系のタスクの下ろし方が違う。
     StrobeTarget,
+    /// システムタスク・関数の引数の種類 ([`SysArg`]) が表の位置の種類と合わない (M1-T23)。
+    SysArgKind,
 }
 
 /// 検証の誤り 1 件。
@@ -958,8 +970,8 @@ impl<'a> Verifier<'a> {
                     ),
                 );
             }
-            if let Some(fm) = fmt {
-                match self.d.formats.get(*fm) {
+            match fmt {
+                Some(fm) => match self.d.formats.get(*fm) {
                     None => self.err_at(
                         None,
                         VerifyErrorKind::OutOfRange,
@@ -976,21 +988,48 @@ impl<'a> Verifier<'a> {
                         ),
                     ),
                     _ => {}
-                }
+                },
+                // mirgen は表示系のタスクに必ず書式を付ける (M1-T23)。
+                None => self.err_at(
+                    None,
+                    VerifyErrorKind::SysCallArgs,
+                    format!("func{}: {} needs a FormatSpec", fid.as_u32(), sys.name()),
+                ),
             }
             for a in args {
-                match f.body.temps.get(a.temp) {
-                    None => self.err_at(
-                        None,
-                        VerifyErrorKind::OutOfRange,
-                        format!("func{}: SysArgs temp out of range", fid.as_u32()),
-                    ),
-                    Some(t) if !t.ty.same_shape(a.ty) => self.err_at(
-                        None,
-                        VerifyErrorKind::TypeMismatch,
-                        format!("func{}: SysArgs slot type", fid.as_u32()),
-                    ),
-                    _ => {}
+                match *a {
+                    SysArgSlot::Val { temp, ty, .. } => match f.body.temps.get(temp) {
+                        None => self.err_at(
+                            None,
+                            VerifyErrorKind::OutOfRange,
+                            format!("func{}: SysArgs temp out of range", fid.as_u32()),
+                        ),
+                        Some(t) if !t.ty.same_shape(ty) => self.err_at(
+                            None,
+                            VerifyErrorKind::TypeMismatch,
+                            format!("func{}: SysArgs slot type", fid.as_u32()),
+                        ),
+                        _ => {}
+                    },
+                    SysArgSlot::Str(r) => {
+                        if !self.str_ok(&f.body, r) {
+                            self.err_at(
+                                None,
+                                VerifyErrorKind::OutOfRange,
+                                format!("func{}: SysArgs string out of Body::strs", fid.as_u32()),
+                            );
+                        }
+                    }
+                    SysArgSlot::Scope(sc) => {
+                        if !self.scope_ok(sc) {
+                            self.err_at(
+                                None,
+                                VerifyErrorKind::OutOfRange,
+                                format!("func{}: SysArgs scope out of range", fid.as_u32()),
+                            );
+                        }
+                    }
+                    SysArgSlot::Empty => {}
                 }
             }
             if !f.params.is_empty() || f.ret.is_some() {
@@ -1288,6 +1327,175 @@ impl<'a> Verifier<'a> {
         }
     }
 
+    fn str_ok(&self, body: &Body, r: StrRange) -> bool {
+        r.get(&body.strs).is_some()
+    }
+
+    fn scope_ok(&self, s: MirScopeId) -> bool {
+        s.index() < self.d.scopes.len()
+    }
+
+    /// システムタスク・関数の引数の列を検査する (M1-T23)。戻り値は各引数の値の型
+    /// (`Val` と `Out` だけ。他は `None`)。
+    fn check_sys_args(
+        &mut self,
+        cx: &BodyCx<'_>,
+        name: &str,
+        rule: &ArgRule,
+        noop: bool,
+        args: &[SysArg],
+    ) -> Vec<Option<VType>> {
+        use VerifyErrorKind as K;
+        let mut tys = Vec::with_capacity(args.len());
+        if !rule.accepts_count(args.len()) {
+            self.err_at(
+                Some(cx),
+                K::SysCallArgs,
+                format!("{name}: {} arguments", args.len()),
+            );
+        }
+        for (i, a) in args.iter().enumerate() {
+            let kind = rule.kind_of(i);
+            let dir = kind.map(ArgKind::dir);
+            let bad = |v: &mut Self, what: &str| {
+                v.err_at(
+                    Some(cx),
+                    K::SysArgKind,
+                    format!("{name}: argument {i} cannot be {what} (expects {kind:?})"),
+                )
+            };
+            // 書き戻し・メモリの位置には必ずそれを置く。
+            match (dir, a) {
+                (Some(ArgDir::Out), SysArg::Out(_)) | (Some(ArgDir::Mem), SysArg::Mem(_)) => {}
+                (Some(ArgDir::Out), _) => bad(self, "an input (needs SysArg::Out)"),
+                (Some(ArgDir::Mem), _) => bad(self, "an input (needs SysArg::Mem)"),
+                (_, SysArg::Out(_)) => bad(self, "an output (SysArg::Out)"),
+                (_, SysArg::Mem(_)) => bad(self, "a memory (SysArg::Mem)"),
+                _ => {}
+            }
+            let ty = match a {
+                SysArg::Val(o) => {
+                    let allow_array = noop || kind == Some(ArgKind::ScopeOrSignal);
+                    self.operand_ty(cx, o, allow_array)
+                }
+                SysArg::Out(p) => self.place_ty(cx, p),
+                SysArg::Str(r) => {
+                    if !self.str_ok(cx.body(), *r) {
+                        self.err_at(Some(cx), K::OutOfRange, "string range out of Body::strs");
+                    }
+                    let ok = noop
+                        || matches!(
+                            kind,
+                            Some(ArgKind::Str | ArgKind::Formatted | ArgKind::Value)
+                        );
+                    if !ok {
+                        bad(self, "a string literal");
+                    }
+                    None
+                }
+                SysArg::Scope(sc) => {
+                    if !self.scope_ok(*sc) {
+                        self.err_at(Some(cx), K::OutOfRange, "scope out of range");
+                    }
+                    let ok =
+                        noop || matches!(kind, Some(ArgKind::ScopeOrSignal | ArgKind::Formatted));
+                    if !ok {
+                        bad(self, "a scope");
+                    }
+                    None
+                }
+                SysArg::Empty => {
+                    if !(noop || kind == Some(ArgKind::Formatted)) {
+                        bad(self, "empty");
+                    }
+                    None
+                }
+                SysArg::Mem(slot) => {
+                    if slot.as_u32() >= self.d.specs[cx.spec].n_slots {
+                        self.err_at(
+                            Some(cx),
+                            K::OutOfRange,
+                            format!("slot s{} out of range", slot.as_u32()),
+                        );
+                    } else if let Some(v) = self.view(cx.spec, *slot)
+                        && v.array.is_none()
+                    {
+                        self.err_at(
+                            Some(cx),
+                            K::SysArgKind,
+                            format!(
+                                "{name}: argument {i}: s{} is not a memory (unpacked array)",
+                                slot.as_u32()
+                            ),
+                        );
+                    }
+                    None
+                }
+            };
+            tys.push(ty);
+        }
+        tys
+    }
+
+    /// 書式の検査 (`fmt` と表の書式付きの引数の位置、`FormatSpec.n_args`)。
+    fn check_sys_fmt(
+        &mut self,
+        cx: &BodyCx<'_>,
+        id: SysTaskId,
+        fmt: Option<FmtId>,
+        args: &[SysArg],
+    ) {
+        use VerifyErrorKind as K;
+        let info = id.info();
+        match (fmt, info.args.format_start()) {
+            (Some(f), Some(start)) => match self.d.formats.get(f) {
+                None => self.err_at(Some(cx), K::OutOfRange, "format out of range"),
+                Some(spec) => {
+                    if spec.n_args as usize + start != args.len() {
+                        self.err_at(
+                            Some(cx),
+                            K::SysCallArgs,
+                            format!(
+                                "{}: format has {} args, call has {}",
+                                info.name,
+                                spec.n_args,
+                                args.len()
+                            ),
+                        );
+                    }
+                }
+            },
+            (Some(_), None) => {
+                self.err_at(
+                    Some(cx),
+                    K::SysCallArgs,
+                    format!("{} takes no format", info.name),
+                );
+            }
+            (None, Some(start)) => {
+                // 書式が文字列リテラルでない `$sformat` (§21.3.3) だけは実行時に解析する。
+                let runtime_fmt =
+                    id == SysTaskId::SFormat && matches!(args.get(start), Some(SysArg::Val(_)));
+                if !runtime_fmt && info.support != Support::NoOp {
+                    self.err_at(
+                        Some(cx),
+                        K::SysCallArgs,
+                        format!("{} needs a FormatSpec", info.name),
+                    );
+                }
+            }
+            (None, None) => {}
+        }
+        if id == SysTaskId::SFormat && fmt.is_some() && matches!(args.get(1), Some(SysArg::Val(_)))
+        {
+            self.err_at(
+                Some(cx),
+                K::SysCallArgs,
+                "$sformat with a non-literal format must have fmt: None (parsed at run time)",
+            );
+        }
+    }
+
     fn args_of<'b>(&mut self, cx: &'b BodyCx<'_>, r: crate::ir::ArgRange) -> Option<&'b [Operand]> {
         let a = r.get(&cx.chain[0].args);
         if a.is_none() {
@@ -1376,69 +1584,35 @@ impl<'a> Verifier<'a> {
                         format!("{} must be lowered to Strobe/Monitor", info.name),
                     );
                 }
-                let Some(ops) = self.args_of(cx, *args) else {
-                    return;
-                };
-                for o in ops {
-                    self.operand_ty(cx, o, true);
-                }
-                if !info.args.accepts_count(ops.len()) {
+                let Some(sargs) = args.get(&cx.chain[0].sys_args) else {
                     self.err_at(
                         Some(cx),
-                        K::SysCallArgs,
-                        format!("{}: {} arguments", info.name, ops.len()),
+                        K::OutOfRange,
+                        format!(
+                            "sys argument range {}..+{} out of Body::sys_args",
+                            args.start, args.len
+                        ),
                     );
-                }
-                match (fmt, info.args.format_start()) {
-                    (Some(f), Some(start)) => match self.d.formats.get(*f) {
-                        None => self.err_at(Some(cx), K::OutOfRange, "format out of range"),
-                        Some(spec) => {
-                            if spec.n_args as usize + start != ops.len() {
-                                self.err_at(
-                                    Some(cx),
-                                    K::SysCallArgs,
-                                    format!(
-                                        "{}: format has {} args, call has {}",
-                                        info.name,
-                                        spec.n_args,
-                                        ops.len()
-                                    ),
-                                );
-                            }
-                        }
-                    },
-                    (Some(_), None) => {
-                        self.err_at(
-                            Some(cx),
-                            K::SysCallArgs,
-                            format!("{} takes no format", info.name),
-                        );
-                    }
-                    // 書式が定数でない (`$sformat` の変数の書式) ときは実行時に解析するので `None` でよい。
-                    (None, Some(0)) => {
-                        self.err_at(
-                            Some(cx),
-                            K::SysCallArgs,
-                            format!("{} needs a FormatSpec", info.name),
-                        );
-                    }
-                    _ => {}
-                }
+                    return;
+                };
+                let noop = info.support == Support::NoOp;
+                self.check_sys_args(cx, info.name, &info.args, noop, sargs);
+                self.check_sys_fmt(cx, *id, *fmt, sargs);
             }
             Inst::SysFunc { id, dst, args } => {
                 let info = id.info();
-                let Some(ops) = self.args_of(cx, *args) else {
-                    return;
-                };
-                let tys: Vec<Option<VType>> =
-                    ops.iter().map(|o| self.operand_ty(cx, o, false)).collect();
-                if !info.args.accepts_count(ops.len()) {
+                let Some(sargs) = args.get(&cx.chain[0].sys_args) else {
                     self.err_at(
                         Some(cx),
-                        K::SysCallArgs,
-                        format!("{}: {} arguments", info.name, ops.len()),
+                        K::OutOfRange,
+                        format!(
+                            "sys argument range {}..+{} out of Body::sys_args",
+                            args.start, args.len
+                        ),
                     );
-                }
+                    return;
+                };
+                let tys = self.check_sys_args(cx, info.name, &info.args, false, sargs);
                 let dt = self.place_ty(cx, dst);
                 let arg0 = tys.first().copied().flatten();
                 if tys.is_empty() || arg0.is_some() {

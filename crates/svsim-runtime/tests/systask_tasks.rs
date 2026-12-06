@@ -12,8 +12,8 @@ use harness::*;
 use svsim_common::Idx;
 use svsim_common::diag::Severity;
 use svsim_logic::fmt::FmtRadix;
-use svsim_mir::{FmtId, InstId, MirScopeId, SignalId, SysFuncId, SysTaskId, TimeExp, VType};
-use svsim_runtime::systask::{self, codes};
+use svsim_mir::{InstId, MirScopeId, SignalId, SysFuncId, SysTaskId, TimeExp, VType};
+use svsim_runtime::systask::codes;
 use svsim_runtime::{ExitReason, RtCtx, SysArgValue, SysOutcome, ValueMut};
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -34,7 +34,7 @@ fn s32(w: &[u64]) -> i64 {
 fn func(cx: &mut RtCtx<'_>, id: SysFuncId, ty: VType, vals: &[V]) -> Vec<u64> {
     let mut w = vec![0u64; ty.storage_words() as usize];
     with_args(vals, |a| {
-        cx.sys_func(id, InstId::new(0), a, ValueMut::new(ty, &mut w))
+        cx.sys_func(id, InstId::new(0), a, &mut [], ValueMut::new(ty, &mut w))
             .unwrap()
     });
     w
@@ -53,14 +53,16 @@ fn finish_verbosity() {
         (vec![i32v(1)], "$finish called at 2 (?)\n"),
         (vec![i32v(2)], "$finish called at 2 (?)\n"),
     ] {
-        let (d, _) = Tb::default().build();
+        let mut tb = Tb::default();
+        let f = tb.format(spec_of(&[V::S("after")], FmtRadix::Dec));
+        let (d, _) = tb.build();
         let n = args.len();
         let r = run(
             d,
             vec![
                 step_delay(2),
                 step_task(SysTaskId::Finish, None, args),
-                step_task(SysTaskId::Display, None, vec![V::S("after")]),
+                step_task(SysTaskId::Display, Some(f), vec![V::S("after")]),
             ],
             vec![],
             &[],
@@ -69,6 +71,40 @@ fn finish_verbosity() {
         assert!(matches!(r.result.reason, ExitReason::Finish { .. }));
         assert_eq!((r.result.time, r.result.exit_code), (2, 0));
     }
+}
+
+/// `$finish`/`$stop` の位置はソースの表があれば `<file>:<line>` (§20.2、M1-T23)。
+#[test]
+fn finish_location_with_source_map() {
+    use svsim_common::source::{FileOrigin, SourceMap, Span};
+    let mut sm = SourceMap::new();
+    let file = sm.add_file(
+        FileOrigin::Virtual {
+            name: "tb.v".into(),
+        },
+        b"module top;\ninitial begin\n  #2 $finish;\nend\nendmodule\n".to_vec(),
+    );
+    let (mut d, _) = Tb::default().build();
+    d.debug.spans.insert(loc(), Span::new(file, 29, 36));
+    let r = run_full(
+        d,
+        vec![step_delay(2), step_task(SysTaskId::Finish, None, vec![])],
+        vec![],
+        &[],
+        None,
+        Some(sm),
+    );
+    assert_eq!(r.stdout(), "$finish called at 2 (tb.v:3)\n");
+    // ソースの表が無ければ仮の表示。
+    let (mut d, _) = Tb::default().build();
+    d.debug.spans.insert(loc(), Span::new(file, 29, 36));
+    let r = run(
+        d,
+        vec![step_task(SysTaskId::Stop, None, vec![])],
+        vec![],
+        &[],
+    );
+    assert_eq!(r.stdout(), "$stop called at 0 (file#0@29)\n");
 }
 
 /// `$stop`: バッチでは停止の旨を表示して終了コード 0 [要VCS確認 V-24]。
@@ -115,37 +151,43 @@ fn time_functions_use_module_unit() {
     assert_eq!(*l.borrow(), vec!["[2, 0] [2, 0] 1.6".to_string()]);
 }
 
+fn printtimescale_steps() -> Vec<Step> {
+    vec![
+        step_task(SysTaskId::PrintTimescale, None, vec![]),
+        Box::new(|cx| {
+            cx.sys_task(
+                SysTaskId::PrintTimescale,
+                InstId::new(0),
+                MirScopeId::new(0),
+                loc(),
+                None,
+                &[SysArgValue::Scope(MirScopeId::new(0))],
+                &mut [],
+            );
+            None
+        }),
+    ]
+}
+
 /// `$printtimescale` (§20.4.1)。書式は `Time scale of (<名前>) is <単位> / <精度>` (暫定。TC70 で記録)。
-/// 名前は runtime に名前の表が無いので `sym#<番号>` (M1-T16 の未解決事項)。
+/// 名前の表を与えれば名前 (M1-T23)、与えなければ `sym#<番号>`。
 #[test]
 fn printtimescale_output() {
     let (d, names) = Tb::default().timescale(TimeExp(-8), TimeExp::PS).build();
     let top = names.get("top").unwrap().as_u32();
     let module = names.get("top_mod").unwrap().as_u32();
-    let r = run(
-        d,
-        vec![
-            step_task(SysTaskId::PrintTimescale, None, vec![]),
-            Box::new(|cx| {
-                cx.sys_task(
-                    SysTaskId::PrintTimescale,
-                    InstId::new(0),
-                    MirScopeId::new(0),
-                    loc(),
-                    None,
-                    &[SysArgValue::Scope(MirScopeId::new(0))],
-                );
-                None
-            }),
-        ],
-        vec![],
-        &[],
-    );
+    let r = run(d, printtimescale_steps(), vec![], &[]);
     assert_eq!(
         r.stdout(),
         format!(
             "Time scale of (sym#{top}) is 10ns / 1ps\nTime scale of (sym#{module}) is 10ns / 1ps\n"
         )
+    );
+    let (d, names) = Tb::default().timescale(TimeExp(-8), TimeExp::PS).build();
+    let r = run_named(d, printtimescale_steps(), vec![], &[], names);
+    assert_eq!(
+        r.stdout(),
+        "Time scale of (top) is 10ns / 1ps\nTime scale of (top_mod) is 10ns / 1ps\n"
     );
 }
 
@@ -243,7 +285,7 @@ fn random_seed_is_in_snapshot() {
     assert_eq!(v[0], "303379748");
 }
 
-/// `$random(seed)` (seed は inout。§20.15.1) は提案中の `sys_func_with_output` で seed を書き戻す。
+/// `$random(seed)` (seed は inout。§20.15.1): seed は書き戻しの引数 (M1-T23)。
 /// 期待値は設計集 random_seed の Icarus の期待出力 [要VCS確認 V-21]。
 #[test]
 fn random_with_seed_updates_seed() {
@@ -255,31 +297,27 @@ fn random_with_seed_updates_seed() {
         vec![Box::new(move |cx| {
             let mut seed = vec![0u64, 0];
             for _ in 0..3 {
-                let mut r = vec![0u64; 2];
-                let mut out = vec![0u64; 2];
-                let cur = V::I(32, true, seed[0], seed[1]);
-                let wrote = with_args(&[cur], |a| {
-                    systask::sys_func_with_output(
-                        cx,
-                        SysFuncId::Random,
-                        InstId::new(0),
-                        a,
-                        ValueMut::new(VType::INTEGER, &mut r),
-                        ValueMut::new(VType::INTEGER, &mut out),
-                    )
-                    .unwrap()
-                });
+                let (r, wrote, out) = func_out(
+                    cx,
+                    SysFuncId::Random,
+                    VType::INTEGER,
+                    &[V::E],
+                    0,
+                    VType::INTEGER,
+                    &seed,
+                );
                 assert!(wrote);
                 seed = out;
                 l2.borrow_mut().push(format!("{} {}", s32(&r), s32(&seed)));
             }
-            // 引数付きの `$random` を `sys_func` に渡すと UN5001。
+            // seed の位置が書き戻しの引数でなければ RT0009。
             let mut r = vec![0u64; 2];
             let e = with_args(&[i32v(1)], |a| {
                 cx.sys_func(
                     SysFuncId::Random,
                     InstId::new(0),
                     a,
+                    &mut [],
                     ValueMut::new(VType::INTEGER, &mut r),
                 )
             })
@@ -296,7 +334,7 @@ fn random_with_seed_updates_seed() {
             "303379748 -1844104698",
             "-1064739199 1082744015",
             "-2071669239 75814084",
-            "UN5001",
+            "RT0009",
         ]
     );
 }
@@ -326,19 +364,16 @@ fn plusargs_test_and_value() {
                 ("r=%f", VType::Real),
                 ("nope=%d", VType::INTEGER),
             ] {
-                let mut r = vec![0u64; 2];
-                let mut out = vec![7u64; ty.storage_words() as usize];
-                let wrote = with_args(&[V::S(f), V::E], |a| {
-                    systask::sys_func_with_output(
-                        cx,
-                        SysFuncId::ValuePlusargs,
-                        InstId::new(0),
-                        a,
-                        ValueMut::new(VType::INTEGER, &mut r),
-                        ValueMut::new(ty, &mut out),
-                    )
-                    .unwrap()
-                });
+                let cur = vec![7u64; ty.storage_words() as usize];
+                let (r, wrote, out) = func_out(
+                    cx,
+                    SysFuncId::ValuePlusargs,
+                    VType::INTEGER,
+                    &[V::S(f), V::E],
+                    1,
+                    ty,
+                    &cur,
+                );
                 l2.borrow_mut()
                     .push(format!("value {f} {} {wrote} {:x?}", r[0], out));
             }
@@ -400,20 +435,10 @@ fn swrite_and_sformat() {
     let call =
         move |cx: &mut RtCtx<'_>, id: SysTaskId, fmt: Option<u32>, vals: &[V], width: u32| {
             let ty = VType::int(width, false, true);
-            let mut out = vec![0u64; ty.storage_words() as usize];
-            let r = with_args(vals, |a| {
-                systask::sys_task_with_output(
-                    cx,
-                    id,
-                    InstId::new(0),
-                    MirScopeId::new(0),
-                    loc(),
-                    fmt.map(|f| FmtId::new(f as usize)),
-                    a,
-                    ValueMut::new(ty, &mut out),
-                )
-            });
+            let cur = vec![0u64; ty.storage_words() as usize];
+            let (r, wrote, out) = task_out(cx, id, fmt, vals, 0, ty, &cur);
             assert_eq!(r, SysOutcome::Continue);
+            assert!(wrote);
             text_of(&out, width)
         };
     run(
@@ -428,6 +453,34 @@ fn swrite_and_sformat() {
                 &[lv.clone(), V::S("v=%h, d=%04d"), v.clone(), v.clone()],
                 96,
             ));
+            // 実行時の書式の誤り: 警告して出力先を変えない (書き戻さない)。
+            let bad = b"%q";
+            let mut out = vec![0u64; 2];
+            let bw = [
+                u64::from_be_bytes([0, 0, 0, 0, 0, bad[0], bad[1], 0]) >> 8,
+                0,
+            ];
+            let a = [
+                SysArgValue::Out(0),
+                SysArgValue::Value(svsim_runtime::ValueRef::new(
+                    VType::int(16, false, true),
+                    &bw,
+                )),
+            ];
+            let mut outs = [svsim_runtime::SysOut::new(ValueMut::new(
+                VType::int(32, false, true),
+                &mut out,
+            ))];
+            let r = cx.sys_task(
+                SysTaskId::SFormat,
+                InstId::new(0),
+                MirScopeId::new(0),
+                loc(),
+                None,
+                &a,
+                &mut outs,
+            );
+            assert_eq!((r, outs[0].written), (SysOutcome::Continue, false));
             p(call(
                 cx,
                 SysTaskId::SWriteO,
@@ -454,20 +507,23 @@ fn swrite_and_sformat() {
             let mut out = vec![0u64; 4];
             let args_words = [V::I(32, true, 3, 0).words(), V::I(32, true, 9, 0).words()];
             let a = [
-                SysArgValue::Empty,
+                SysArgValue::Out(0),
                 SysArgValue::Value(svsim_runtime::ValueRef::new(ty, &words)),
                 SysArgValue::Value(svsim_runtime::ValueRef::new(VType::INTEGER, &args_words[0])),
                 SysArgValue::Value(svsim_runtime::ValueRef::new(VType::INTEGER, &args_words[1])),
             ];
-            let r = systask::sys_task_with_output(
-                cx,
+            let mut outs = [svsim_runtime::SysOut::new(ValueMut::new(
+                VType::int(96, false, true),
+                &mut out,
+            ))];
+            let r = cx.sys_task(
                 SysTaskId::SFormat,
                 InstId::new(0),
                 MirScopeId::new(0),
                 loc(),
                 None,
                 &a,
-                ValueMut::new(VType::int(96, false, true), &mut out),
+                &mut outs,
             );
             assert_eq!(r, SysOutcome::Continue);
             p(text_of(&out, 96));
@@ -479,7 +535,7 @@ fn swrite_and_sformat() {
                 &[lv.clone(), V::S("v=%h, d=%04d"), v.clone(), v.clone()],
                 32,
             ));
-            // sys_task に来たら UN5001 (出力先に書けないため)。
+            // 出力先が書き戻しの引数でなければ RT0009。
             match task(
                 cx,
                 SysTaskId::SWrite,
@@ -503,7 +559,7 @@ fn swrite_and_sformat() {
             "abcdefghijkl",
             "i=03 sq=0009",
             "0165",
-            "UN5001",
+            "RT0009",
         ]
     );
 }
@@ -605,7 +661,17 @@ fn readmem(id: SysTaskId, file: &str, range: &[i64]) -> Run {
         d,
         vec![Box::new(move |cx| {
             let r = with_args(&vals, |a| {
-                systask::readmem::readmem(cx, id, a, SignalId::new(0))
+                let mut a = a.to_vec();
+                a[1] = SysArgValue::Mem(SignalId::new(0));
+                cx.sys_task(
+                    id,
+                    InstId::new(0),
+                    MirScopeId::new(0),
+                    loc(),
+                    None,
+                    &a,
+                    &mut [],
+                )
             });
             assert_eq!(r, SysOutcome::Continue);
             None
@@ -732,9 +798,9 @@ fn readmem_missing_or_bad_file() {
     assert!(r.out.diags()[0].message.contains("line 2"));
 }
 
-/// `$readmemh` を `sys_task` に渡すと UN5001 (書き込み先が分からないため。提案中の API を使う)。
+/// メモリの位置が `SysArgValue::Mem` でなければ RT0009 (MIR の検証器が拒否するもの)。
 #[test]
-fn readmem_via_sys_task_is_unsupported() {
+fn readmem_without_memory_argument_is_error() {
     let (d, _) = Tb::default().build();
     let r = run(
         d,
@@ -747,6 +813,76 @@ fn readmem_via_sys_task_is_unsupported() {
         &[],
     );
     assert_eq!(r.result.exit_code, 3);
+    assert!(matches!(r.result.reason, ExitReason::Error(ref e) if e.code().0 == "RT0009"));
+}
+
+/// 極端な開始・終了アドレス (i64 の両端、32 ビットを超える値): 溢れずに警告して戻る (m-4)。
+#[test]
+fn readmem_extreme_addresses() {
+    let f = tmpfile("ext.hex", "01 02\n");
+    for range in [
+        vec![i64::MAX],
+        vec![i64::MIN],
+        vec![i64::MIN, i64::MAX],
+        vec![i64::MAX, i64::MIN],
+        vec![1 << 40, 1 << 41],
+    ] {
+        let (d, _) = Tb::default().mem(VType::int(8, false, true), 0, 7).build();
+        let f2 = f.clone();
+        let r = run(
+            d,
+            vec![Box::new(move |cx| {
+                // 64 ビットの開始・終了 (i32v では入らないので 64 ビット符号付き)。
+                let vals: Vec<V> = std::iter::once(V::S(Box::leak(f2.clone().into_boxed_str())))
+                    .chain(std::iter::once(V::E))
+                    .chain(range.iter().map(|&v| V::I(64, true, v as u64, 0)))
+                    .collect();
+                let r = with_args(&vals, |a| {
+                    let mut a = a.to_vec();
+                    a[1] = SysArgValue::Mem(SignalId::new(0));
+                    cx.sys_task(
+                        SysTaskId::ReadMemH,
+                        InstId::new(0),
+                        MirScopeId::new(0),
+                        loc(),
+                        None,
+                        &a,
+                        &mut [],
+                    )
+                });
+                assert_eq!(r, SysOutcome::Continue);
+                None
+            })],
+            vec![],
+            &[],
+        );
+        assert_eq!(r.result.exit_code, 0);
+        assert_eq!(r.out.diags()[0].code, codes::RT0103);
+    }
+    // [MIN:MAX] は配列全体を含む: 0 から読む (範囲の警告は出る)。
+}
+
+/// §21.4: タスクとファイルの両方にアドレスがあり、ファイルの `@addr` がタスクの範囲の外ならエラーを出して
+/// ロードを打ち切る (それまでに書いた要素は残す。m-5、[要VCS確認 V-35])。
+#[test]
+fn readmem_file_address_outside_task_range() {
+    let f = tmpfile("tr.hex", "@2 01 02\n@6 03\n@3 04\n");
+    let r = readmem(SysTaskId::ReadMemH, &f, &[2, 4]);
+    assert_eq!(
+        elems(&r),
+        vec!["xx", "xx", "01", "02", "xx", "xx", "xx", "xx"]
+    );
+    let d = r.out.diags();
+    assert_eq!(d.len(), 1);
+    assert_eq!((d[0].code, d[0].severity), (codes::RT0103, Severity::Error));
+    assert_eq!(r.result.exit_code, 0);
+    // タスクにアドレスが無ければ従来どおり (範囲外は警告して無視)。
+    let r = readmem(SysTaskId::ReadMemH, &f, &[]);
+    assert_eq!(
+        elems(&r),
+        vec!["xx", "xx", "01", "04", "xx", "xx", "03", "xx"]
+    );
+    assert!(r.out.diags().is_empty());
 }
 
 // ---------------------------------------------------------------------------------------------

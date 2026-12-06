@@ -17,15 +17,23 @@
 //! [`crate::ops::eval_op`] が作業領域の上で行い、結果を書き込み先に書く。信号への書き込みは
 //! [`RtCtx::store`] を通す (変化の検出と待ち合わせの起動)。システムタスク・関数の引数も作業領域に
 //! コピーしてから渡す (ctx.rs の「借用の規則」、M1-T13 の決定)。作業領域は使い回すので、
-//! 最初に十分な大きさになった後は実行時に確保しない (§2.6)。
+//! 最初に十分な大きさになった後は実行時に確保しない (§2.6)。例外: システムタスク・関数の引数が
+//! 17 個以上、または書き戻しの引数が 2 個以上のときは引数の列を `Vec` に置く (表のタスクには無い)。
+//!
+//! # システムタスク・関数の引数 (M1-T23)
+//! MIR の [`SysArg`] ごとに: `Val` は作業領域に読み込む (unpacked 配列全体は `Empty` で渡す)、`Str` は
+//! MIR の `Body::strs` を直接指す、`Scope`/`Empty` はそのまま、`Mem` は信号の実体
+//! ([`SysArgValue::Mem`])。`Out` (書き戻しの引数) は書き込み先の今の値を作業領域に読み (動的な添字は
+//! この時点で評価する)、[`SysOut`] にして渡し、runtime が書いたもの (`written`) だけを呼び出しの後で
+//! [`place::write_place`] で書き戻す (信号なら `Store` と同じ意味)。書き戻しは結果 (`dst`) より先。
 
 use svsim_logic::{Logic, Scratch, words_for};
 use svsim_mir::{
     BlockId, CaseKind, CodeRef, FuncId, InstId, InstLoc, MirDesign, MirScopeId, Operand, Place,
-    Terminator, VType,
+    SignalId, StrRange, SysArg, SysArgRange, Terminator, VType,
 };
 use svsim_runtime::{
-    Backend, FrameRef, FuncOutcome, RtCtx, RuntimeError, Suspend, SysArgValue, SysOutcome,
+    Backend, FrameRef, FuncOutcome, RtCtx, RuntimeError, Suspend, SysArgValue, SysOut, SysOutcome,
     ThreadId, ValueMut, ValueRef,
 };
 
@@ -46,6 +54,27 @@ pub struct Interp {
     pub(crate) zeros: Vec<u64>,
     /// 層 2 の乗除算・べき乗の作業領域。
     pub(crate) scratch: Scratch,
+    /// システムタスク・関数の引数の列 (命令ごとに空にして使い回す。M1-T23)。
+    pub(crate) sargs: Vec<ArgDesc>,
+    /// 書き戻しの引数 (書き込み先と、作業領域の中の今の値。M1-T23)。
+    pub(crate) souts: Vec<(Place, Val)>,
+}
+
+/// 作業領域に読み込んだシステムタスク・関数の引数 1 個 (M1-T23)。
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ArgDesc {
+    /// 値 (作業領域の中)。
+    Val(Val),
+    /// 文字列リテラル (本体の `strs` の範囲)。
+    Str(StrRange),
+    /// スコープ。
+    Scope(MirScopeId),
+    /// 空の引数 (配列全体の値も)。
+    Empty,
+    /// 書き戻しの引数 (`souts` の番号)。
+    Out(usize),
+    /// メモリの信号。
+    Mem(SignalId),
 }
 
 /// ブロックを実行した結果。
@@ -108,8 +137,11 @@ fn scale_pow10(n: u64, e: i32) -> u64 {
 
 /// 遅延の値 (本体のスコープの時間の単位) を全体の精度の刻みに変える (§9.4.1、§3.14、§22.7、plan.md §6.1)。
 ///
-/// - 整数: 単位 → 全体の精度の刻み。値は符号なしとして読む (負の遅延は大きな値。§9.4.1、未検証)。
-///   64 ビットを超える値・溢れは `u64::MAX` (ランタイムが「起きない」として警告する。N-14)。
+/// - 整数: 単位 → 全体の精度の刻み。§9.4.1: 負の遅延は `time` と同じ 64 ビットの 2 の補数を符号なしとして
+///   読む (64 ビット未満の符号付きの負の値は符号拡張する。32 ビットの `-1` は 2^64-1)。64 ビットを超える
+///   正の値 (上位のワードが 0 でない)・溢れは `u64::MAX` (ランタイムが「起きない」として警告する。N-14)。
+///   64 ビットを超える符号付きの負の値は下位 64 ビット (2^63 未満になるもの、すなわち -2^63 より小さい値は
+///   `u64::MAX`)。
 /// - X/Z を含む遅延は 0 [要VCS確認 V-31]。
 /// - 実数: スコープの精度に四捨五入してから刻みに変える [要VCS確認 V-31]。負の値は 2 の補数の
 ///   64 ビットとして符号なしに読む (整数と同じく大きな値)。NaN は 0、+∞ は `u64::MAX`。
@@ -120,7 +152,9 @@ pub fn delay_ticks(d: &MirDesign, code: CodeRef, ins: &[u64], v: Val) -> u64 {
     let prec = i32::from(ts.precision.0);
     match v.ty {
         VType::Int {
-            width, four_state, ..
+            width,
+            signed,
+            four_state,
         } => {
             if width == 0 {
                 return 0;
@@ -129,10 +163,29 @@ pub fn delay_ticks(d: &MirDesign, code: CodeRef, ins: &[u64], v: Val) -> u64 {
             if four_state && ins[v.at + nw..v.at + 2 * nw].iter().any(|&b| b != 0) {
                 return 0;
             }
-            if ins[v.at + 1..v.at + nw].iter().any(|&w| w != 0) {
-                return u64::MAX;
-            }
-            scale_pow10(ins[v.at], unit - g)
+            let w = &ins[v.at..v.at + nw];
+            let top = width - 1;
+            let neg = signed && (w[(top / 64) as usize] >> (top % 64)) & 1 == 1;
+            let x = if width <= 64 {
+                if neg && width < 64 {
+                    // §9.4.1: 64 ビットへ符号拡張して符号なしとして読む。
+                    w[0] | (u64::MAX << width)
+                } else {
+                    w[0]
+                }
+            } else if neg {
+                // 下位 64 ビット。-2^63 より小さい値は表せないので MAX。
+                if w[0] >> 63 == 0 {
+                    return u64::MAX;
+                }
+                w[0]
+            } else {
+                if w[1..].iter().any(|&x| x != 0) {
+                    return u64::MAX;
+                }
+                w[0]
+            };
+            scale_pow10(x, unit - g)
         }
         VType::Real => {
             let r = f64::from_bits(ins[v.at]);
@@ -158,31 +211,84 @@ pub fn delay_ticks(d: &MirDesign, code: CodeRef, ins: &[u64], v: Val) -> u64 {
     }
 }
 
-/// 作業領域の値をシステムタスク・関数の引数にする。型が `Void` の値は「配列全体」等の値として渡せない
-/// 引数で、`Empty` にする (M1-T15a の報告を参照)。
-fn sys_arg<'a>(ins: &'a [u64], v: Val) -> SysArgValue<'a> {
-    if v.ty == VType::Void {
-        SysArgValue::Empty
-    } else {
-        SysArgValue::Value(ValueRef {
+/// 読み込んだ引数をシステムタスク・関数の引数にする。
+fn sys_arg<'a>(ins: &'a [u64], strs: &'a [u8], a: ArgDesc) -> SysArgValue<'a> {
+    match a {
+        ArgDesc::Val(v) => SysArgValue::Value(ValueRef {
             ty: v.ty,
             words: &ins[v.at..v.at + v.words()],
-        })
+        }),
+        // 範囲は検証器が確かめる。
+        ArgDesc::Str(r) => SysArgValue::Str(r.get(strs).unwrap_or(&[])),
+        ArgDesc::Scope(s) => SysArgValue::Scope(s),
+        ArgDesc::Empty => SysArgValue::Empty,
+        ArgDesc::Out(k) => SysArgValue::Out(k),
+        ArgDesc::Mem(sig) => SysArgValue::Mem(sig),
     }
 }
 
-/// 引数の列を作って `f` に渡す。16 個までは配列に置く (実行時に確保しない)。
-fn with_sys_args<R>(ins: &[u64], vals: &[Val], f: impl FnOnce(&[SysArgValue<'_>]) -> R) -> R {
+/// 引数の列を作って `f` に渡す。16 個までは配列に置く (17 個以上なら `Vec` を確保する)。
+fn with_sys_args<R>(
+    ins: &[u64],
+    strs: &[u8],
+    descs: &[ArgDesc],
+    f: impl FnOnce(&[SysArgValue<'_>]) -> R,
+) -> R {
     const N: usize = 16;
-    if vals.len() <= N {
+    if descs.len() <= N {
         let mut arr = [SysArgValue::Empty; N];
-        for (a, v) in arr.iter_mut().zip(vals) {
-            *a = sys_arg(ins, *v);
+        for (a, d) in arr.iter_mut().zip(descs) {
+            *a = sys_arg(ins, strs, *d);
         }
-        f(&arr[..vals.len()])
+        f(&arr[..descs.len()])
     } else {
-        let v: Vec<SysArgValue<'_>> = vals.iter().map(|v| sys_arg(ins, *v)).collect();
+        let v: Vec<SysArgValue<'_>> = descs.iter().map(|d| sys_arg(ins, strs, *d)).collect();
         f(&v)
+    }
+}
+
+/// 書き戻しの引数の作業領域を [`SysOut`] にして `f` に渡す。`region` は作業領域の `base` 以降。
+/// 戻り値は (`f` の結果, 書かれた引数のビット)。1 個までは配列に置く (2 個以上なら `Vec`)。
+fn with_sys_outs<R>(
+    region: &mut [u64],
+    base: usize,
+    outs: &[(Place, Val)],
+    f: impl FnOnce(&mut [SysOut<'_>]) -> R,
+) -> (R, u64) {
+    debug_assert!(outs.len() <= 64);
+    match outs {
+        [] => (f(&mut []), 0),
+        [(_, v)] => {
+            let s = v.at - base;
+            let mut o = [SysOut::new(ValueMut {
+                ty: v.ty,
+                words: &mut region[s..s + v.words()],
+            })];
+            let r = f(&mut o);
+            (r, u64::from(o[0].written))
+        }
+        _ => {
+            let mut list = Vec::with_capacity(outs.len());
+            let mut rest = region;
+            let mut pos = base;
+            for (_, v) in outs {
+                let r = std::mem::take(&mut rest);
+                let (_, r) = r.split_at_mut(v.at - pos);
+                let (cur, r) = r.split_at_mut(v.words());
+                list.push(SysOut::new(ValueMut {
+                    ty: v.ty,
+                    words: cur,
+                }));
+                rest = r;
+                pos = v.at + v.words();
+            }
+            let r = f(&mut list);
+            let bits = list
+                .iter()
+                .enumerate()
+                .fold(0u64, |m, (k, o)| m | (u64::from(o.written) << k));
+            (r, bits)
+        }
     }
 }
 
@@ -206,9 +312,9 @@ impl Interp {
         v
     }
 
-    /// システムタスクの引数を 1 個読み込む。unpacked 配列全体 (`$readmemh` のメモリ等。
-    /// `Sel.elem` が `None` の配列) は値として渡せないので `Void` の値にする (`Empty` で渡す)。
-    fn push_sys_operand(&mut self, cx: &RtCtx<'_>, act: &Act, op: &Operand) {
+    /// システムタスクの値の引数を 1 個読み込む。unpacked 配列全体 (`$dumpvars` の信号等。
+    /// `Sel.elem` が `None` の配列) は値として渡せないので `Empty` にする。
+    fn sys_operand(&mut self, cx: &RtCtx<'_>, act: &Act, op: &Operand) -> ArgDesc {
         let d = cx.design();
         let whole_array = match op {
             Operand::Sig(sp) => {
@@ -226,13 +332,75 @@ impl Interp {
             _ => false,
         };
         if whole_array {
-            self.vals.push(Val {
-                ty: VType::Void,
-                at: self.buf.len(),
-            });
+            ArgDesc::Empty
         } else {
-            self.push_operand(cx, act, op);
+            let v = place::load_operand(cx, act, op, &mut self.buf);
+            if v.ty == VType::Void {
+                ArgDesc::Empty
+            } else {
+                ArgDesc::Val(v)
+            }
         }
+    }
+
+    /// システムタスク・関数の引数 `range` を読み込んで `sargs`・`souts` に置く (M1-T23)。
+    /// 戻り値は書き戻しの引数の値の先頭 (作業領域の中。それより前が入力の値)。
+    fn load_sys_args(
+        &mut self,
+        cx: &RtCtx<'_>,
+        act: &Act,
+        range: SysArgRange,
+    ) -> Result<usize, RuntimeError> {
+        let d = cx.design();
+        let args = range
+            .get(&d.body(act.code).sys_args)
+            .ok_or_else(|| malformed("system task argument range"))?;
+        self.sargs.clear();
+        self.souts.clear();
+        for a in args {
+            let desc = match a {
+                SysArg::Val(op) => self.sys_operand(cx, act, op),
+                SysArg::Str(r) => ArgDesc::Str(*r),
+                SysArg::Scope(sc) => ArgDesc::Scope(*sc),
+                SysArg::Empty => ArgDesc::Empty,
+                SysArg::Mem(slot) => ArgDesc::Mem(cx.slot(act.inst, *slot).sig),
+                SysArg::Out(p) => {
+                    self.souts.push((
+                        *p,
+                        Val {
+                            ty: VType::Void,
+                            at: 0,
+                        },
+                    ));
+                    ArgDesc::Out(self.souts.len() - 1)
+                }
+            };
+            self.sargs.push(desc);
+        }
+        // 書き戻しの引数の今の値 (inout の `$random` の seed は値を使う)。入力の値の後ろに並べる。
+        let mark = self.buf.len();
+        for k in 0..self.souts.len() {
+            let op = place_operand(&self.souts[k].0);
+            let v = place::load_operand(cx, act, &op, &mut self.buf);
+            self.souts[k].1 = v;
+        }
+        Ok(mark)
+    }
+
+    /// 書かれた書き戻しの引数を書き込み先に書く (信号なら `Store` と同じ意味)。
+    fn write_back_outs(
+        &mut self,
+        cx: &mut RtCtx<'_>,
+        act: &Act,
+        written: u64,
+    ) -> Result<(), RuntimeError> {
+        for k in 0..self.souts.len() {
+            if written >> k & 1 == 1 {
+                let (p, v) = self.souts[k];
+                place::write_place(cx, act, &p, v, &mut self.buf)?;
+            }
+        }
+        Ok(())
     }
 
     /// ブロック `b` の命令を順に実行し、終端命令を評価する。
@@ -305,24 +473,29 @@ impl Interp {
                 cx.trigger(sig)?;
             }
             Inst::SysTask { id, fmt, args } => {
-                {
-                    let body = cx.design().body(act.code);
-                    let ops = args
-                        .get(&body.args)
-                        .ok_or_else(|| malformed("SysTask argument range"))?;
-                    for o in ops {
-                        self.push_sys_operand(cx, act, o);
-                    }
-                }
-                let scope = code_scope(cx.design(), act.code);
+                let mark = self.load_sys_args(cx, act, args)?;
+                let d = cx.design();
+                let scope = code_scope(d, act.code);
                 let loc = InstLoc {
                     code: act.code,
                     block: b,
                     index: i as u32,
                 };
-                let (buf, vals) = (&self.buf, &self.vals);
-                let out =
-                    with_sys_args(buf, vals, |a| cx.sys_task(id, act.inst, scope, loc, fmt, a));
+                let strs = &d.body(act.code).strs;
+                let (out, written) = {
+                    let Interp {
+                        buf, sargs, souts, ..
+                    } = self;
+                    let (ins, rest) = buf.split_at_mut(mark);
+                    with_sys_outs(rest, mark, souts, |outs| {
+                        with_sys_args(ins, strs, sargs, |a| {
+                            cx.sys_task(id, act.inst, scope, loc, fmt, a, outs)
+                        })
+                    })
+                };
+                if !matches!(out, SysOutcome::Error(_)) {
+                    self.write_back_outs(cx, act, written)?;
+                }
                 match out {
                     SysOutcome::Continue => {}
                     SysOutcome::Finish { verbosity } => {
@@ -333,25 +506,35 @@ impl Interp {
                 }
             }
             Inst::SysFunc { id, dst, args } => {
-                {
-                    let body = cx.design().body(act.code);
-                    let ops = args
-                        .get(&body.args)
-                        .ok_or_else(|| malformed("SysFunc argument range"))?;
-                    for o in ops {
-                        self.push_sys_operand(cx, act, o);
-                    }
-                }
+                let mark = self.load_sys_args(cx, act, args)?;
                 let ty = place_ty(cx, act, &dst);
                 let res = place::alloc_val(&mut self.buf, ty);
-                {
-                    let (ins, out) = self.buf.split_at_mut(res.at);
-                    let vals = &self.vals;
+                let strs = &cx.design().body(act.code).strs;
+                let (r, written) = {
+                    let Interp {
+                        buf, sargs, souts, ..
+                    } = self;
+                    let (ins, rest) = buf.split_at_mut(mark);
+                    let (outs_region, dst_region) = rest.split_at_mut(res.at - mark);
                     let inst_id = act.inst;
-                    with_sys_args(ins, vals, |a| {
-                        cx.sys_func(id, inst_id, a, ValueMut { ty, words: out })
-                    })?;
-                }
+                    with_sys_outs(outs_region, mark, souts, |outs| {
+                        with_sys_args(ins, strs, sargs, |a| {
+                            cx.sys_func(
+                                id,
+                                inst_id,
+                                a,
+                                outs,
+                                ValueMut {
+                                    ty,
+                                    words: dst_region,
+                                },
+                            )
+                        })
+                    })
+                };
+                r?;
+                // 書き戻し (`$random` の seed 等) を先に、結果を後に書く。
+                self.write_back_outs(cx, act, written)?;
                 place::write_place(cx, act, &dst, res, &mut self.buf)?;
             }
             Inst::Strobe { func } => cx.strobe(func, act.inst),
@@ -376,6 +559,7 @@ impl Interp {
             } => {
                 // §12.4: 0 は偽、X/Z は (unknown が無ければ) 偽。R-8 の unknown 枝。
                 let v = place::load_operand(cx, act, cond, &mut self.buf);
+                self.ensure_zeros(words_for(v.width()));
                 match ops::truth_of(&self.buf, &self.zeros, v) {
                     Logic::L1 => Flow::Goto(*then_),
                     Logic::L0 => Flow::Goto(*else_),
@@ -440,14 +624,18 @@ impl Interp {
     }
 }
 
-/// 書き込み先の型 (選択があれば選択の型)。
-fn place_ty(cx: &RtCtx<'_>, act: &Act, p: &Place) -> VType {
-    let op = match *p {
+/// 書き込み先を読み出しのオペランドにしたもの。
+fn place_operand(p: &Place) -> Operand {
+    match *p {
         Place::Sig(sp) => Operand::Sig(sp),
         Place::Temp(t) => Operand::Temp(t),
         Place::Auto(ap) => Operand::Auto(ap),
-    };
-    place::operand_ty(cx, act, &op)
+    }
+}
+
+/// 書き込み先の型 (選択があれば選択の型)。
+fn place_ty(cx: &RtCtx<'_>, act: &Act, p: &Place) -> VType {
+    place::operand_ty(cx, act, &place_operand(p))
 }
 
 impl Backend for Interp {

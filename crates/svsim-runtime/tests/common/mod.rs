@@ -111,6 +111,8 @@ fn body(term: Terminator, autos: &[VType], temps: &[VType], classes: &mut FrameC
         autos,
         frame: fb.finish(classes),
         args: vec![],
+        sys_args: vec![],
+        strs: vec![],
     }
 }
 
@@ -163,34 +165,42 @@ pub fn build(spec: &Spec) -> MirDesign {
         });
     }
     let mut funcs = IndexVec::new();
+    let mut formats: IndexVec<FmtId, FormatSpec> = IndexVec::new();
     for f in &spec.funcs {
-        let (kind, b) = match f {
-            FSpec::SysArgs { sys, args } => {
-                let temps: Vec<VType> = args.iter().map(|a| a.0).collect();
-                let b = body(Terminator::Return, &[], &temps, &mut classes);
-                let slots = args
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &(ty, compare))| SysArgSlot {
-                        temp: TempId::new(i),
-                        ty,
-                        compare,
-                    })
-                    .collect();
-                (
-                    FuncKind::SysArgs {
-                        sys: *sys,
-                        fmt: None,
-                        args: slots,
-                    },
-                    b,
-                )
-            }
-            FSpec::Function => (
-                FuncKind::Function,
-                body(Terminator::Return, &[L8], &[], &mut classes),
-            ),
-        };
+        let (kind, b) =
+            match f {
+                FSpec::SysArgs { sys, args } => {
+                    let temps: Vec<VType> = args.iter().map(|a| a.0).collect();
+                    let mut b = body(Terminator::Return, &[], &temps, &mut classes);
+                    // 書式 "%0d %0d …" (文字列リテラルの引数) + 値の引数 (M1-T23: 合成関数は必ず書式を持つ)。
+                    let text = vec!["%0d"; args.len()].join(" ");
+                    b.strs = text.clone().into_bytes();
+                    let mut slots = vec![SysArgSlot::Str(StrRange::new(0, text.len() as u32))];
+                    slots.extend(args.iter().enumerate().map(|(i, &(ty, compare))| {
+                        SysArgSlot::Val {
+                            temp: TempId::new(i),
+                            ty,
+                            compare,
+                        }
+                    }));
+                    let mut fa = vec![svsim_mir::FmtArg::Literal(text.as_bytes())];
+                    fa.extend(args.iter().map(|_| svsim_mir::FmtArg::Value));
+                    let fmt = formats
+                        .push(FormatSpec::from_args(&fa, svsim_logic::fmt::FmtRadix::Dec).unwrap());
+                    (
+                        FuncKind::SysArgs {
+                            sys: *sys,
+                            fmt: Some(fmt),
+                            args: slots,
+                        },
+                        b,
+                    )
+                }
+                FSpec::Function => (
+                    FuncKind::Function,
+                    body(Terminator::Return, &[L8], &[], &mut classes),
+                ),
+            };
         funcs.push(Func {
             kind,
             spec: MirSpecId::new(0),
@@ -276,7 +286,7 @@ pub fn build(spec: &Spec) -> MirDesign {
         funcs,
         sens,
         consts: ConstPool::new(),
-        formats: IndexVec::new(),
+        formats,
         scopes,
         drivers: IndexVec::new(),
         init,
@@ -488,6 +498,7 @@ impl Backend for Mock {
                     },
                     None,
                     &[],
+                    &mut [],
                 ) {
                     SysOutcome::Continue => {}
                     SysOutcome::Finish { verbosity } => return Suspend::Finish { verbosity },

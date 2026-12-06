@@ -22,7 +22,7 @@
 use svsim_common::{Interner, Symbol};
 use svsim_logic::fmt::{FieldWidth, FmtRadix};
 use svsim_mir::fmt::{ConvSpec, FmtConv, FmtItem, FormatSpec};
-use svsim_mir::{InstId, MirDesign, MirScopeId, TimeExp, VType};
+use svsim_mir::{InstId, MirDesign, MirScopeId, TimeExp};
 
 use crate::codes;
 use crate::ctx::{RuntimeError, SysArgValue};
@@ -41,8 +41,7 @@ pub struct FmtEnv<'a> {
     pub scope: MirScopeId,
     /// `$timeformat` の設定 (§20.4.2)。
     pub timeformat: &'a TimeFormat,
-    /// 名前の表 (`%m`)。`None` なら名前を `sym#<番号>` で出す (runtime はまだ名前の表を持たない。
-    /// M1-T16 の未解決事項)。
+    /// 名前の表 (`%m`)。`None` なら名前を `sym#<番号>` で出す ([`crate::RtCtx::names`]。M1-T23)。
     pub names: Option<&'a Interner>,
 }
 
@@ -317,6 +316,8 @@ fn push_default(env: &FmtEnv<'_>, out: &mut Vec<u8>, radix: FmtRadix, arg: &SysA
             out.extend_from_slice(scope_path(env.design, env.inst, *s, env.names).as_bytes())
         }
         SysArgValue::Empty => out.push(b' '),
+        // 書き戻し・メモリの引数は書式の対象にならない (検証器の規則)。
+        SysArgValue::Out(_) | SysArgValue::Mem(_) => {}
     }
 }
 
@@ -345,39 +346,6 @@ pub fn format_spec(
         }
     }
     Ok(())
-}
-
-/// 書式 ([`FormatSpec`]) の無い呼び出しの簡易表示: 引数を空白 1 個で区切り、整数は既定の基数の最小の表示
-/// (`%0d` 等)、実数は `%g`、文字列はそのまま、空の引数は何も出さない。
-///
-/// mirgen は表示系のタスクに必ず [`FormatSpec`] を付ける (検証器が `Inst::SysTask` で検査する) ので、
-/// これは手で組んだ MIR (runtime の単体テスト) 用。
-pub fn format_plain(
-    env: &FmtEnv<'_>,
-    radix: FmtRadix,
-    args: &[SysArgValue<'_>],
-    out: &mut Vec<u8>,
-) {
-    let min0 = ConvSpec {
-        conv: FmtConv::Dec,
-        width: Some(0),
-        ..default_g()
-    };
-    for (i, a) in args.iter().enumerate() {
-        if i > 0 {
-            out.push(b' ');
-        }
-        match a {
-            SysArgValue::Value(v) if v.ty.is_int() => {
-                with_int(a, |x| push_int(out, &x, radix, Some(&min0)));
-            }
-            SysArgValue::Value(v) if v.ty == VType::Real => {
-                format_real(out, v.real().unwrap_or(0.0), &default_g());
-            }
-            SysArgValue::Value(_) | SysArgValue::Empty => {}
-            _ => push_default(env, out, radix, a),
-        }
-    }
 }
 
 #[cfg(test)]

@@ -7,16 +7,19 @@
 //! - 語の桁が要素の幅より多ければ上位を捨てる。少なければ拡張する: 最上位の桁の最上位ビットが x/z なら
 //!   x/z で、そうでなければ 0 で (§5.7.1 のリテラルの拡張と同じ。`x` → `xx`)。
 //! - 開始アドレスの既定は配列の小さい方の添字 (§21.4)。開始 > 終了なら添字を減らしながら読む。
-//! - 範囲外のアドレス・範囲を超えたデータは警告を 1 回出して無視する。
+//! - 範囲外のアドレス・範囲を超えたデータは警告を 1 回出して無視する。開始・終了の値は `i128` で扱い、
+//!   配列と重ならない範囲は警告して何も読まない。
+//! - タスクに開始アドレスがあり、ファイルの `@addr` がタスクの範囲 ([開始:終了]) の外なら、エラーを出して
+//!   ロードを打ち切る (それまでに書いた要素は残す)。§21.4 の規定どおりにした (VCS での確認は V-35)。
 //! - 開始・終了の両方を指定し、`@` を使わずにデータが範囲より少なければ警告する (要素は変えない)。
 //! - ファイルが無い (開けない) 場合は警告し、メモリを変えない (STATUS Q-8 決定)。
 //! - ファイルの書式の誤り (不正な文字) は警告し、メモリを変えない (全体を解析してから書く)。
 
-use svsim_common::diag::Severity;
+use svsim_common::diag::{DiagCode, Severity};
 use svsim_logic::{top_mask, words_for};
-use svsim_mir::{SignalId, SysTaskId, VType};
+use svsim_mir::{SysTaskId, VType};
 
-use crate::ctx::{ResolvedPlace, RtCtx, SysArgValue, SysOutcome, ValueRef};
+use crate::ctx::{ResolvedPlace, RtCtx, RuntimeError, SysArgValue, SysOutcome, ValueRef};
 use crate::output::RtDiag;
 use crate::systask::codes;
 use crate::systask::value::{arg_i128, arg_string};
@@ -179,29 +182,32 @@ pub fn word_value(digits: &[u8], hex: bool, width: u32) -> Vec<u64> {
     w
 }
 
-fn warn(cx: &mut RtCtx<'_>, code: svsim_common::diag::DiagCode, message: String) {
+fn diag(cx: &mut RtCtx<'_>, code: DiagCode, severity: Severity, message: String) {
     let time = cx.now();
     cx.out().diag(&RtDiag {
         code,
-        severity: Severity::Warning,
+        severity,
         time,
         message,
     });
 }
 
-/// `$readmemh`/`$readmemb` を実行する (§21.4)。`args` はタスクの引数の順 (`args[1]` のメモリは使わず、
-/// 書き込み先は `mem`)。メモリの要素は [`RtCtx::store`] で書く (変化事象を起こす)。
-///
-/// **提案中の API** (M1-T16。`RtCtx::sys_task` は書き込み先を受け取れないため。マネージャの判断待ち)。
-pub fn readmem(
-    cx: &mut RtCtx<'_>,
-    id: SysTaskId,
-    args: &[SysArgValue<'_>],
-    mem: SignalId,
-) -> SysOutcome {
+fn warn(cx: &mut RtCtx<'_>, code: DiagCode, message: String) {
+    diag(cx, code, Severity::Warning, message);
+}
+
+/// `$readmemh`/`$readmemb` を実行する (§21.4)。`args` はタスクの引数の順で、`args[1]` はメモリ
+/// ([`SysArgValue::Mem`]。M1-T23)。メモリの要素は [`RtCtx::store`] で書く (変化事象を起こす)。
+pub fn readmem(cx: &mut RtCtx<'_>, id: SysTaskId, args: &[SysArgValue<'_>]) -> SysOutcome {
     let hex = id == SysTaskId::ReadMemH;
     let name = id.name();
-    let design = cx.design;
+    let design = cx.design();
+    let Some(SysArgValue::Mem(mem)) = args.get(1).copied() else {
+        return SysOutcome::Error(RuntimeError::Other {
+            code: crate::codes::RT0009,
+            message: format!("{name}: argument 2 must be a memory"),
+        });
+    };
     let info = &design.signals[mem];
     let Some(file) = args.first().and_then(arg_string) else {
         warn(
@@ -233,17 +239,17 @@ pub fn readmem(
         return SysOutcome::Continue;
     };
     let (l, r) = arr.dims[0];
-    let (lo, hi) = (l.min(r), l.max(r));
-    // 開始・終了 (§21.4)。X/Z は指定なしとみなす。
-    let start = args.get(2).and_then(arg_i128).map(|v| v as i64);
-    let finish = args.get(3).and_then(arg_i128).map(|v| v as i64);
+    let (lo, hi) = (i128::from(l.min(r)), i128::from(l.max(r)));
+    // 開始・終了 (§21.4)。X/Z は指定なしとみなす。アドレスは i128 で計算する (溢れない)。
+    let start = args.get(2).and_then(arg_i128);
+    let finish = args.get(3).and_then(arg_i128);
     let first = start.unwrap_or(lo);
     let last = finish.unwrap_or(if start.is_some_and(|s| s > hi) {
         lo
     } else {
         hi
     });
-    let step: i64 = if finish.is_some_and(|f| f < first) {
+    let step: i128 = if finish.is_some_and(|f| f < first) {
         -1
     } else {
         1
@@ -255,6 +261,10 @@ pub fn readmem(
             codes::RT0103,
             format!("{name}: address range [{first}:{last}] is outside the memory [{l}:{r}]"),
         );
+        // 範囲が配列と重ならなければ何も読まない。
+        if rhi < lo || rlo > hi {
+            return SysOutcome::Continue;
+        }
     }
     let text = match std::fs::read(&fname) {
         Ok(t) => t,
@@ -290,24 +300,43 @@ pub fn readmem(
         match it {
             MemItem::Addr(a) => {
                 used_addr = true;
-                cur = i64::try_from(*a).unwrap_or(i64::MAX);
+                cur = i128::from(*a);
+                // §21.4: タスクとファイルの両方にアドレスがあるなら、ファイルのアドレスはタスクの範囲の中で
+                // なければならない。外ならエラーを出してロードを打ち切る (それまでに書いた分は残す)。
+                if start.is_some() && (cur < rlo || cur > rhi) {
+                    diag(
+                        cx,
+                        codes::RT0103,
+                        Severity::Error,
+                        format!(
+                            "{name}: \"{fname}\": address @{a:x} is outside the range \
+                             [{first}:{last}] given to the task; load terminated"
+                        ),
+                    );
+                    return SysOutcome::Continue;
+                }
             }
             MemItem::Data(d) => {
                 let in_range = cur >= rlo && cur <= rhi && cur >= lo && cur <= hi;
-                if in_range {
-                    if let Some(off) = arr.elem_offset(info.storage.off, &[cur]) {
-                        let words = word_value(d, hex, width);
-                        let place = ResolvedPlace {
-                            sig: mem,
-                            off,
-                            bit_lo: 0,
-                            width,
-                        };
-                        if let Err(e) = cx.store(place, ValueRef::new(elem_ty, &words)) {
-                            return SysOutcome::Error(e);
-                        }
-                        loaded += 1;
+                let off = if in_range {
+                    i64::try_from(cur)
+                        .ok()
+                        .and_then(|c| arr.elem_offset(info.storage.off, &[c]))
+                } else {
+                    None
+                };
+                if let Some(off) = off {
+                    let words = word_value(d, hex, width);
+                    let place = ResolvedPlace {
+                        sig: mem,
+                        off,
+                        bit_lo: 0,
+                        width,
+                    };
+                    if let Err(e) = cx.store(place, ValueRef::new(elem_ty, &words)) {
+                        return SysOutcome::Error(e);
                     }
+                    loaded += 1;
                 } else if !warned_range {
                     warned_range = true;
                     warn(
@@ -319,13 +348,13 @@ pub fn readmem(
                         ),
                     );
                 }
-                cur = cur.saturating_add(step);
+                cur += step;
             }
         }
     }
     if start.is_some() && finish.is_some() && !used_addr {
-        let want = (rhi - rlo + 1) as u64;
-        if loaded < want {
+        let want = rhi - rlo + 1;
+        if i128::from(loaded) < want {
             warn(
                 cx,
                 codes::RT0104,

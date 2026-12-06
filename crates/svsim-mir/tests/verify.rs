@@ -190,7 +190,7 @@ fn sens_and_arg_range_out_of_range() {
     proc_block(&mut fx.d, 0, 4).insts[0] = Inst::SysTask {
         id: SysTaskId::Display,
         fmt: Some(FmtId::new(0)),
-        args: ArgRange::new(1, 5),
+        args: SysArgRange::new(0, 5),
     };
     expect(&fx.d, VerifyErrorKind::OutOfRange);
 }
@@ -447,7 +447,7 @@ fn strobe_task_lowered_as_systask() {
     proc_block(&mut fx.d, 0, 4).insts[0] = Inst::SysTask {
         id: SysTaskId::Strobe,
         fmt: Some(FmtId::new(0)),
-        args: ArgRange::new(1, 1),
+        args: SysArgRange::new(0, 1),
     };
     expect(&fx.d, VerifyErrorKind::StrobeTarget);
 }
@@ -471,29 +471,49 @@ fn strobe_of_non_sysargs_func() {
 fn systask_arg_count_and_format() {
     // 書式の引数の数 (1) と呼び出しの引数の数 (2) が違う。
     let mut fx = base();
-    fx.d.procs[ProcId::new(0)].body.args.push(sig(1));
+    fx.d.procs[ProcId::new(0)]
+        .body
+        .sys_args
+        .push(SysArg::Val(sig(1)));
     proc_block(&mut fx.d, 0, 4).insts[0] = Inst::SysTask {
         id: SysTaskId::Display,
         fmt: Some(FmtId::new(0)),
-        args: ArgRange::new(1, 2),
+        args: SysArgRange::new(0, 2),
     };
     expect(&fx.d, VerifyErrorKind::SysCallArgs);
     // $finish に引数 2 個。
     let mut fx = base();
-    fx.d.procs[ProcId::new(0)].body.args.push(sig(1));
+    fx.d.procs[ProcId::new(0)]
+        .body
+        .sys_args
+        .push(SysArg::Val(sig(1)));
     proc_block(&mut fx.d, 0, 4).insts[0] = Inst::SysTask {
         id: SysTaskId::Finish,
         fmt: None,
-        args: ArgRange::new(1, 2),
+        args: SysArgRange::new(0, 2),
     };
     expect(&fx.d, VerifyErrorKind::SysCallArgs);
-    // $display に書式が無い。
+    // $display に書式が無い (M1-T23: 表示系は必ず FormatSpec)。
     let mut fx = base();
     proc_block(&mut fx.d, 0, 4).insts[0] = Inst::SysTask {
         id: SysTaskId::Display,
         fmt: None,
-        args: ArgRange::new(1, 1),
+        args: SysArgRange::new(0, 1),
     };
+    expect(&fx.d, VerifyErrorKind::SysCallArgs);
+    // 書式の無い $display も同じ (引数 0 個でも書式は要る)。
+    let mut fx = base();
+    proc_block(&mut fx.d, 0, 4).insts[0] = Inst::SysTask {
+        id: SysTaskId::Write,
+        fmt: None,
+        args: SysArgRange::EMPTY,
+    };
+    expect(&fx.d, VerifyErrorKind::SysCallArgs);
+    // $strobe の合成関数に書式が無い。
+    let mut fx = base();
+    if let FuncKind::SysArgs { fmt, .. } = &mut fx.d.funcs[FuncId::new(2)].kind {
+        *fmt = None;
+    }
     expect(&fx.d, VerifyErrorKind::SysCallArgs);
 }
 
@@ -504,7 +524,7 @@ fn sysfunc_result_type() {
     proc_block(&mut fx.d, 0, 4).insts.push(Inst::SysFunc {
         id: SysFuncId::Time,
         dst: Place::Temp(t(0)),
-        args: ArgRange::EMPTY,
+        args: SysArgRange::EMPTY,
     });
     expect(&fx.d, VerifyErrorKind::TypeMismatch);
 }
@@ -525,4 +545,214 @@ fn errors_are_deterministic_and_located() {
             .starts_with("proc0 bb4[2]: MisplacedReturn")
     );
     let _ = ProcId::new(0).index();
+}
+
+// ---- システムタスク・関数の引数の種類 (M1-T23) ----
+
+/// proc0 の bb4 の `$display` を `sys` (書式 `fmt`、引数 `args`) に置き換える。
+fn with_sys_task(sys: SysTaskId, fmt: Option<u32>, args: Vec<SysArg>, strs: &[u8]) -> Fx {
+    let mut fx = base();
+    let body = &mut fx.d.procs[ProcId::new(0)].body;
+    let n = args.len() as u32;
+    body.sys_args = args;
+    body.strs = strs.to_vec();
+    proc_block(&mut fx.d, 0, 4).insts[0] = Inst::SysTask {
+        id: sys,
+        fmt: fmt.map(FmtId::from_u32),
+        args: SysArgRange::new(0, n),
+    };
+    fx
+}
+
+fn out_sig(i: u32) -> SysArg {
+    SysArg::Out(Place::Sig(SigPlace::whole(s(i))))
+}
+
+#[test]
+fn swrite_output_argument() {
+    // §21.3.3: $swrite(b, a) — 出力先は SysArg::Out。
+    let fx = with_sys_task(
+        SysTaskId::SWrite,
+        Some(0),
+        vec![out_sig(1), SysArg::Val(sig(0))],
+        b"",
+    );
+    assert_eq!(kinds(&fx.d), vec![]);
+    // 出力先が値になっている。
+    let fx = with_sys_task(
+        SysTaskId::SWrite,
+        Some(0),
+        vec![SysArg::Val(sig(1)), SysArg::Val(sig(0))],
+        b"",
+    );
+    expect(&fx.d, VerifyErrorKind::SysArgKind);
+    // 書き戻しでない位置に Out。
+    let fx = with_sys_task(SysTaskId::Display, Some(0), vec![out_sig(0)], b"");
+    expect(&fx.d, VerifyErrorKind::SysArgKind);
+    // SysArgs の本体の Out は信号の書き込み (B-2)。
+    let mut fx = base();
+    fx.d.funcs[FuncId::new(2)].body.sys_args = vec![out_sig(1)];
+    func_block(&mut fx.d, 2, 0).insts.push(Inst::SysFunc {
+        id: SysFuncId::Random,
+        dst: Place::Temp(t(0)),
+        args: SysArgRange::new(0, 1),
+    });
+    expect(&fx.d, VerifyErrorKind::SysArgsSideEffect);
+}
+
+#[test]
+fn readmem_memory_argument() {
+    // §21.4: $readmemh("m.hex", m) — m は unpacked 配列の信号。
+    let file = SysArg::Str(StrRange::new(0, 5));
+    let fx = with_sys_task(
+        SysTaskId::ReadMemH,
+        None,
+        vec![file, SysArg::Mem(s(4))],
+        b"m.hex",
+    );
+    assert_eq!(kinds(&fx.d), vec![]);
+    // 配列でない信号。
+    let fx = with_sys_task(
+        SysTaskId::ReadMemH,
+        None,
+        vec![file, SysArg::Mem(s(0))],
+        b"m.hex",
+    );
+    expect(&fx.d, VerifyErrorKind::SysArgKind);
+    // メモリの位置に値 (配列全体)。
+    let fx = with_sys_task(
+        SysTaskId::ReadMemB,
+        None,
+        vec![file, SysArg::Val(sig(4))],
+        b"m.hex",
+    );
+    expect(&fx.d, VerifyErrorKind::SysArgKind);
+    // メモリでない位置に Mem。
+    let fx = with_sys_task(
+        SysTaskId::ReadMemH,
+        None,
+        vec![SysArg::Mem(s(4)), SysArg::Mem(s(4))],
+        b"",
+    );
+    expect(&fx.d, VerifyErrorKind::SysArgKind);
+    // 文字列の範囲が Body::strs の外。
+    let fx = with_sys_task(
+        SysTaskId::ReadMemH,
+        None,
+        vec![SysArg::Str(StrRange::new(3, 9)), SysArg::Mem(s(4))],
+        b"m.hex",
+    );
+    expect(&fx.d, VerifyErrorKind::OutOfRange);
+}
+
+#[test]
+fn scope_string_and_empty_positions() {
+    // $printtimescale(top) はスコープ。
+    let fx = with_sys_task(
+        SysTaskId::PrintTimescale,
+        None,
+        vec![SysArg::Scope(MirScopeId::new(0))],
+        b"",
+    );
+    assert_eq!(kinds(&fx.d), vec![]);
+    // 範囲外のスコープ。
+    let fx = with_sys_task(
+        SysTaskId::PrintTimescale,
+        None,
+        vec![SysArg::Scope(MirScopeId::new(9))],
+        b"",
+    );
+    expect(&fx.d, VerifyErrorKind::OutOfRange);
+    // $finish の引数にスコープ・文字列・空は置けない。
+    for a in [
+        SysArg::Scope(MirScopeId::new(0)),
+        SysArg::Str(StrRange::new(0, 1)),
+        SysArg::Empty,
+    ] {
+        let fx = with_sys_task(SysTaskId::Finish, None, vec![a], b"x");
+        expect(&fx.d, VerifyErrorKind::SysArgKind);
+    }
+    // 書式付きの引数には文字列・スコープ・空を置ける ($display("%s", "x", , top))。
+    let mut fx = with_sys_task(
+        SysTaskId::Display,
+        Some(2),
+        vec![
+            SysArg::Str(StrRange::new(0, 2)),
+            SysArg::Str(StrRange::new(2, 1)),
+            SysArg::Empty,
+            SysArg::Scope(MirScopeId::new(0)),
+        ],
+        b"%sx",
+    );
+    fx.d.formats.push(
+        FormatSpec::from_args(
+            &[
+                FmtArg::Literal(b"%s"),
+                FmtArg::Literal(b"x"),
+                FmtArg::Empty,
+                FmtArg::Value,
+            ],
+            svsim_logic::fmt::FmtRadix::Dec,
+        )
+        .unwrap(),
+    );
+    assert_eq!(kinds(&fx.d), vec![]);
+    // 配列全体の値は $dumpvars の信号の位置だけ。
+    let fx = with_sys_task(
+        SysTaskId::DumpVars,
+        None,
+        vec![SysArg::Val(c(2)), SysArg::Val(sig(4))],
+        b"",
+    );
+    assert_eq!(kinds(&fx.d), vec![]);
+}
+
+#[test]
+fn sformat_runtime_format() {
+    // §21.3.3: 書式が変数の $sformat は fmt: None (実行時に解析する)。
+    let fx = with_sys_task(
+        SysTaskId::SFormat,
+        None,
+        vec![out_sig(1), SysArg::Val(sig(0))],
+        b"",
+    );
+    assert_eq!(kinds(&fx.d), vec![]);
+    // 書式が変数なのに FormatSpec を持つ。
+    let fx = with_sys_task(
+        SysTaskId::SFormat,
+        Some(0),
+        vec![out_sig(1), SysArg::Val(sig(0))],
+        b"",
+    );
+    expect(&fx.d, VerifyErrorKind::SysCallArgs);
+    // 書式が文字列リテラルなのに FormatSpec が無い。
+    let fx = with_sys_task(
+        SysTaskId::SFormat,
+        None,
+        vec![out_sig(1), SysArg::Str(StrRange::new(0, 1))],
+        b"x",
+    );
+    expect(&fx.d, VerifyErrorKind::SysCallArgs);
+}
+
+#[test]
+fn sys_arg_range_out_of_body() {
+    let mut fx = base();
+    proc_block(&mut fx.d, 0, 4).insts.push(Inst::SysFunc {
+        id: SysFuncId::Time,
+        dst: Place::Temp(t(0)),
+        args: SysArgRange::new(5, 1),
+    });
+    expect(&fx.d, VerifyErrorKind::OutOfRange);
+    // SysArgs の文字列・スコープの範囲。
+    let mut fx = base();
+    if let FuncKind::SysArgs { args, .. } = &mut fx.d.funcs[FuncId::new(2)].kind {
+        args[0] = SysArgSlot::Str(StrRange::new(0, 3));
+    }
+    expect(&fx.d, VerifyErrorKind::OutOfRange);
+    let mut fx = base();
+    if let FuncKind::SysArgs { args, .. } = &mut fx.d.funcs[FuncId::new(2)].kind {
+        args[0] = SysArgSlot::Scope(MirScopeId::new(7));
+    }
+    expect(&fx.d, VerifyErrorKind::OutOfRange);
 }

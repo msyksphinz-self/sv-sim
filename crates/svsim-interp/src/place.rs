@@ -153,7 +153,7 @@ fn elem_offset(
     range: svsim_mir::ArgRange,
 ) -> Option<u32> {
     let ops = range.get(&body.args)?;
-    // 添字の列は小さい配列に置く (実行時に確保しない)。9 次元以上なら Vec に置く。
+    // 添字の列は小さい配列に置く (実行時に確保しない)。9 次元以上の配列だけは Vec を確保する。
     const N: usize = 8;
     let mut small = [0i64; N];
     let mut big;

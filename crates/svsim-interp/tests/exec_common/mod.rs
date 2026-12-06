@@ -21,6 +21,10 @@ pub struct BodyB {
     pub temps: IndexVec<TempId, TempInfo>,
     pub autos: IndexVec<AutoId, AutoInfo>,
     pub args: Vec<Operand>,
+    /// システムタスク・関数の引数 (M1-T23)。
+    pub sys_args: Vec<SysArg>,
+    /// 文字列リテラル (M1-T23)。
+    pub strs: Vec<u8>,
     fb: FrameBuilder,
 }
 
@@ -41,8 +45,36 @@ impl BodyB {
             temps: IndexVec::new(),
             autos: IndexVec::new(),
             args: vec![],
+            sys_args: vec![],
+            strs: vec![],
             fb: FrameBuilder::new(),
         }
+    }
+
+    /// `Body.sys_args` に足して範囲を返す (M1-T23)。
+    pub fn sys(&mut self, a: &[SysArg]) -> SysArgRange {
+        let start = self.sys_args.len() as u32;
+        self.sys_args.extend_from_slice(a);
+        SysArgRange::new(start, a.len() as u32)
+    }
+
+    /// 文字列リテラルを `Body.strs` に足して引数にする (M1-T23)。
+    pub fn str_arg(&mut self, s: &[u8]) -> SysArg {
+        let start = self.strs.len() as u32;
+        self.strs.extend_from_slice(s);
+        SysArg::Str(StrRange::new(start, s.len() as u32))
+    }
+
+    /// システムタスクを bb `b` に足す (M1-T23)。
+    pub fn sys_task(&mut self, b: BlockId, id: SysTaskId, fmt: Option<FmtId>, a: &[SysArg]) {
+        let args = self.sys(a);
+        self.push(b, Inst::SysTask { id, fmt, args });
+    }
+
+    /// システム関数を bb `b` に足す (M1-T23)。
+    pub fn sys_func(&mut self, b: BlockId, id: SysFuncId, dst: Place, a: &[SysArg]) {
+        let args = self.sys(a);
+        self.push(b, Inst::SysFunc { id, dst, args });
     }
 
     pub fn temp(&mut self, ty: VType) -> TempId {
@@ -140,6 +172,8 @@ impl BodyB {
             autos: self.autos,
             frame: self.fb.finish(classes),
             args: self.args,
+            sys_args: self.sys_args,
+            strs: self.strs,
         }
     }
 }
@@ -151,7 +185,7 @@ type SigDecl = (SignalKind, VType, Option<Vec<(i64, i64)>>);
 pub struct DesignB {
     pub consts: ConstPool,
     sigs: Vec<SigDecl>,
-    procs: Vec<(ProcKind, Body)>,
+    procs: Vec<(ProcKind, Body, MirScopeId)>,
     funcs: Vec<(FuncKind, Body)>,
     sens: Vec<Vec<(u32, EdgeFilter)>>,
     static_sens: Vec<(u32, u32)>,
@@ -160,6 +194,14 @@ pub struct DesignB {
     pub precision: TimeExp,
     pub global: TimeExp,
     pub formats: IndexVec<FmtId, FormatSpec>,
+    /// モジュールの中のスコープ (名前, 親の番号。番号 0 はモジュール)。名前付きブロック (M1-T23)。
+    pub scopes: Vec<(&'static str, u32)>,
+    /// インスタンスの階層名。
+    pub inst_name: &'static str,
+    /// ソースのファイル `t.v` の中身 (位置の表示用)。
+    pub source: Vec<u8>,
+    /// 命令 → ソースの位置 (ファイルは `t.v`。バイト位置の範囲)。
+    pub spans: Vec<(InstLoc, u32, u32)>,
 }
 
 impl Default for DesignB {
@@ -182,7 +224,17 @@ impl DesignB {
             precision: TimeExp::NS,
             global: TimeExp::NS,
             formats: IndexVec::new(),
+            scopes: vec![],
+            inst_name: "top",
+            source: b"module top; endmodule\n".to_vec(),
+            spans: vec![],
         }
+    }
+
+    /// 書式を足す (M1-T23)。
+    pub fn format(&mut self, args: &[FmtArg<'_>], radix: svsim_logic::fmt::FmtRadix) -> FmtId {
+        self.formats
+            .push(FormatSpec::from_args(args, radix).unwrap())
     }
 
     pub fn sig(&mut self, ty: VType) -> LocalSigId {
@@ -232,8 +284,14 @@ impl DesignB {
 
     /// プロセス (と実体) を足す。`ForkChild` 以外は `proc_insts` にも入る。
     pub fn proc(&mut self, kind: ProcKind, b: BodyB) -> ProcId {
+        self.proc_in(kind, b, 0)
+    }
+
+    /// スコープ `scope` (`scopes` の番号 + 1。0 はモジュール) のプロセスを足す。
+    pub fn proc_in(&mut self, kind: ProcKind, b: BodyB, scope: u32) -> ProcId {
         let body = b.finish(&mut self.classes);
-        self.procs.push((kind, body));
+        self.procs
+            .push((kind, body, MirScopeId::new(scope as usize)));
         ProcId::new(self.procs.len() - 1)
     }
 
@@ -249,11 +307,16 @@ impl DesignB {
     }
 
     pub fn build(self) -> MirDesign {
+        self.build_full().0
+    }
+
+    /// 設計と名前の表・ソースの表 (M1-T23)。
+    pub fn build_full(self) -> (MirDesign, Interner, SourceMap) {
         let mut names = Interner::new();
         let mut sm = SourceMap::new();
         let file = sm.add_file(
             FileOrigin::Virtual { name: "t.v".into() },
-            b"module top; endmodule\n".to_vec(),
+            self.source.clone(),
         );
         let span = Span::new(file, 0, 6);
         let mut lb = ArenaLayoutBuilder::new();
@@ -289,11 +352,11 @@ impl DesignB {
         let n_slots = inst_slots.len() as u32;
         let mut procs = IndexVec::new();
         let mut proc_insts = IndexVec::new();
-        for (kind, body) in self.procs {
+        for (kind, body, scope) in self.procs {
             let p = procs.push(Proc {
                 kind,
                 spec: MirSpecId::new(0),
-                scope: MirScopeId::new(0),
+                scope,
                 body,
                 span,
             });
@@ -356,11 +419,23 @@ impl DesignB {
             name: None,
             kind: ScopeKind::Module,
         });
+        for (name, parent) in &self.scopes {
+            scopes.push(ScopeInfo {
+                spec: MirSpecId::new(0),
+                parent: Some(MirScopeId::new(*parent as usize)),
+                name: Some(names.intern(name)),
+                kind: ScopeKind::Block,
+            });
+        }
+        let mut debug = DebugInfo::default();
+        for &(loc, lo, hi) in &self.spans {
+            debug.spans.insert(loc, Span::new(file, lo, hi));
+        }
         let mut insts = IndexVec::new();
         insts.push(InstInfo {
             spec: MirSpecId::new(0),
             parent: None,
-            hier_name: names.intern("top"),
+            hier_name: names.intern(self.inst_name),
             slots: 0..n_slots,
             refs: 0..0,
         });
@@ -391,7 +466,7 @@ impl DesignB {
             drivers: IndexVec::new(),
             init,
             time_precision: self.global,
-            debug: DebugInfo::default(),
+            debug,
         };
         if let Err(errs) = verify(&d) {
             for e in &errs {
@@ -399,7 +474,7 @@ impl DesignB {
             }
             panic!("hand-built MIR does not verify ({} errors)", errs.len());
         }
-        d
+        (d, names, sm)
     }
 }
 
@@ -474,6 +549,17 @@ pub fn run(d: MirDesign) -> Run {
 pub fn run_with(d: MirDesign, opts: SimOptions) -> Run {
     let out = MemorySink::new();
     let mut sim = Simulation::new(Arc::new(d), Interp::new(), opts, Box::new(out.clone()));
+    let result = sim.run();
+    Run { sim, result, out }
+}
+
+/// 名前の表・ソースの表を与えて実行する (`%m`、`$finish` の位置。M1-T23)。
+pub fn run_full(b: DesignB, opts: SimOptions) -> Run {
+    let (d, names, sm) = b.build_full();
+    let out = MemorySink::new();
+    let mut sim = Simulation::new(Arc::new(d), Interp::new(), opts, Box::new(out.clone()));
+    sim.set_interner(Arc::new(names));
+    sim.set_source_map(Arc::new(sm));
     let result = sim.run();
     Run { sim, result, out }
 }

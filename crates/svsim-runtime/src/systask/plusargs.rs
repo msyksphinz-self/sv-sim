@@ -7,6 +7,7 @@
 //! - `$value$plusargs(fmt, v)`: `fmt` の最初の `%` より前の部分で始まる最初の plusarg を探し、残りの文字列を
 //!   変換指定 (`%d %o %h %x %b %e %f %g %s`) で変換して `v` に書く。見つからなければ 0 を返し `v` は変えない。
 //!   変換できない文字で止まる (C の `sscanf` に近い)。数字が 1 つも無ければ 0 (暫定)。
+//! - `%h`/`%x` は `0x` の前置を受け付けない (`+v=0xff` は `0` で止まり 0 になる)。[要VCS確認]
 
 use svsim_logic::{top_mask, words_for};
 use svsim_mir::VType;

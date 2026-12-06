@@ -68,3 +68,34 @@ fn print_selects() {
     let s = print_design(&fx.d, Some(&fx.names));
     assert!(s.contains("store s4[c0][3 +: 2] <- c0"), "{s}");
 }
+
+#[test]
+fn print_sys_args() {
+    // M1-T23: 文字列・スコープ・空・書き戻し・メモリの引数の表示。
+    let mut fx = base();
+    let body = &mut fx.d.procs[ProcId::new(0)].body;
+    body.strs = b"m.hex".to_vec();
+    body.sys_args = vec![
+        SysArg::Str(StrRange::new(0, 5)),
+        SysArg::Mem(s(4)),
+        SysArg::Out(Place::Sig(SigPlace::whole(s(1)))),
+        SysArg::Empty,
+        SysArg::Scope(MirScopeId::new(0)),
+    ];
+    proc_block(&mut fx.d, 0, 4).insts[0] = Inst::SysTask {
+        id: SysTaskId::ReadMemH,
+        fmt: None,
+        args: SysArgRange::new(0, 2),
+    };
+    proc_block(&mut fx.d, 0, 4).insts.push(Inst::SysTask {
+        id: SysTaskId::SWrite,
+        fmt: None,
+        args: SysArgRange::new(2, 3),
+    });
+    let s = print_design(&fx.d, Some(&fx.names));
+    assert!(s.contains("systask $readmemh (\"m.hex\", mem s4)"), "{s}");
+    assert!(
+        s.contains("systask $swrite (out s1, <empty>, scope0)"),
+        "{s}"
+    );
+}

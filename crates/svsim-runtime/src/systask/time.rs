@@ -113,8 +113,16 @@ pub fn format_time_int(
         format_time_real(out, v as f64, from_unit, tf, spec_width, left);
         return;
     };
+    let mut b = fixed_string(v < 0, scaled, prec, unit).into_bytes();
+    b.extend_from_slice(&tf.suffix);
+    pad_into(out, &b, t_width(tf, spec_width), left);
+}
+
+/// 小数 `prec` 桁の固定小数点の表示 (`scaled` は 10^prec 倍した絶対値、`unit` = 10^prec)。
+/// 値が 0 なら符号を付けない。
+fn fixed_string(neg: bool, scaled: u128, prec: u32, unit: u128) -> String {
     let mut s = String::new();
-    if v < 0 && scaled != 0 {
+    if neg && scaled != 0 {
         s.push('-');
     }
     s.push_str(&(scaled / unit).to_string());
@@ -124,12 +132,14 @@ pub fn format_time_int(
         s.extend(std::iter::repeat_n('0', prec as usize - frac.len()));
         s.push_str(&frac);
     }
-    let mut b = s.into_bytes();
-    b.extend_from_slice(&tf.suffix);
-    pad_into(out, &b, t_width(tf, spec_width), left);
+    s
 }
 
 /// 実数の時刻 `v` (単位 `from_unit`) を `%t` で表示する (`$realtime` 等。§21.2.1.2、§20.4.2)。
+///
+/// 小数の桁への丸めは整数の時刻 ([`format_time_int`]) と同じく 0 から遠い方への四捨五入
+/// (Rust の `{:.p$}` の最近接偶数には頼らない)。2^60 以上の値だけは `{:.p$}` で表示する。
+/// 丸めの向きは [要VCS確認 V-20]。
 pub fn format_time_real(
     out: &mut Vec<u8>,
     v: f64,
@@ -140,10 +150,15 @@ pub fn format_time_real(
 ) {
     let x = scale_f64(v, i32::from(from_unit.0) - i32::from(tf.units));
     let p = (tf.precision as usize).min(1100);
-    let mut b = if x.is_finite() {
-        format!("{x:.p$}").into_bytes()
-    } else {
-        format!("{x}").into_bytes()
+    let rounded = pow10(tf.precision).and_then(|unit| {
+        let y = (x * unit as f64).round(); // f64::round は 0 から遠い方へ丸める。
+        (y.is_finite() && y.abs() < (1u64 << 60) as f64)
+            .then(|| fixed_string(y < 0.0, y.abs() as u128, tf.precision, unit))
+    });
+    let mut b = match rounded {
+        Some(s) => s.into_bytes(),
+        None if x.is_finite() => format!("{x:.p$}").into_bytes(),
+        None => format!("{x}").into_bytes(),
     };
     b.extend_from_slice(&tf.suffix);
     pad_into(out, &b, t_width(tf, spec_width), left);
@@ -175,6 +190,42 @@ pub fn printtimescale_line(name: &str, unit: TimeExp, precision: TimeExp) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// m-3: `%t` の丸めは整数・実数とも 0 から遠い方への四捨五入 (V-20)。
+    #[test]
+    fn t_rounding_half_away_from_zero() {
+        let tf = TimeFormat {
+            units: -9,
+            precision: 0,
+            suffix: Vec::new(),
+            min_width: 0,
+        };
+        let show_r = |v: f64| {
+            let mut o = Vec::new();
+            format_time_real(&mut o, v, TimeExp::NS, &tf, None, false);
+            String::from_utf8(o).unwrap()
+        };
+        // 最近接偶数なら 2 / 0 / -2 になるもの。
+        assert_eq!(show_r(2.5), "3");
+        assert_eq!(show_r(0.5), "1");
+        assert_eq!(show_r(-2.5), "-3");
+        assert_eq!(show_r(-0.4), "0");
+        let show_i = |v: i128| {
+            let mut o = Vec::new();
+            format_time_int(&mut o, v, TimeExp(-10), &tf, None, false);
+            String::from_utf8(o).unwrap()
+        };
+        // 25 (100ps 単位) = 2.5ns → 3、-25 → -3。
+        assert_eq!(show_i(25), "3");
+        assert_eq!(show_i(-25), "-3");
+        let tf2 = TimeFormat {
+            precision: 1,
+            ..tf.clone()
+        };
+        let mut o = Vec::new();
+        format_time_real(&mut o, 0.25, TimeExp::NS, &tf2, None, false);
+        assert_eq!(o, b"0.3");
+    }
 
     fn tf(units: i8, precision: u32, suffix: &str, min_width: u32) -> TimeFormat {
         TimeFormat {

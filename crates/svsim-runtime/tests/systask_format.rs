@@ -247,19 +247,20 @@ fn tc69_module_path() {
     assert_eq!(scope_path(&d, i0, sc(1), Some(&names)), "top.u1.blk");
     assert_eq!(scope_path(&d, i0, sc(2), Some(&names)), "top.u1.t");
     assert_eq!(scope_path(&d, i0, sc(3), Some(&names)), "top.u1.blk.inner");
-    // runtime はまだ名前の表を持たないので、実行時の表示は `sym#<番号>` (M1-T16 の未解決事項)。
+    // 名前の表が無ければ `sym#<番号>`。
     let sym = |s: &str| format!("sym#{}", names.get(s).unwrap().as_u32());
     let want = format!("[{}.{}]\n", sym("top.u1"), sym("blk"));
-    let r = run(
-        d,
-        vec![Box::new(move |cx| {
+    let step = || -> Step {
+        Box::new(move |cx| {
             task_in(cx, SysTaskId::Display, 1, Some(f), &[V::S("[%m]")]);
             None
-        })],
-        vec![],
-        &[],
-    );
+        })
+    };
+    let r = run(d.clone(), vec![step()], vec![], &[]);
     assert_eq!(r.stdout(), want);
+    // 名前の表があれば階層名 (M1-T23)。
+    let r = run_named(d, vec![step()], vec![], &[], names);
+    assert_eq!(r.stdout(), "[top.u1.blk]\n");
 }
 
 /// `%t` と `$timeformat` (§20.4.2、§21.2.1.2)。
@@ -330,6 +331,7 @@ fn strobe_uses_format_and_postponed_value() {
             (VType::int(8, false, true), true),
         ],
     ));
+    let fd = tb.format(spec_of(&[V::S("d")], FmtRadix::Dec));
     let (d, _) = tb.build();
     let r = run(
         d,
@@ -340,7 +342,7 @@ fn strobe_uses_format_and_postponed_value() {
                 None
             }),
             step_store(0, u8v(5)),
-            step_task(SysTaskId::Display, None, vec![V::S("d")]),
+            step_task(SysTaskId::Display, Some(fd), vec![V::S("d")]),
         ],
         vec![vec![fstep_copy(1, 0)]],
         &[],
@@ -431,27 +433,67 @@ fn strobe_radix_and_finish_in_func() {
     assert_eq!(r.result.time, 0);
 }
 
-/// 書式 (`FormatSpec`) の無い呼び出しの簡易表示 (手で組んだ MIR 用。mirgen は作らない)。
+/// 書式 (`FormatSpec`) の無い表示系の呼び出しは RT0009 (検証器が拒否する MIR。M1-T23 で簡易表示を削除)。
 #[test]
-fn plain_display_without_format_spec() {
+fn display_without_format_spec_is_error() {
     let (d, _) = Tb::default().build();
     let r = run(
         d,
-        vec![step_task(
-            SysTaskId::Display,
-            None,
-            vec![
-                u8v(3),
-                V::I(8, false, 0xff, 0xff),
-                V::R(2.5),
-                V::S("str"),
-                V::E,
-            ],
-        )],
+        vec![step_task(SysTaskId::Display, None, vec![u8v(3)])],
         vec![],
         &[],
     );
-    assert_eq!(r.stdout(), "3 x 2.5 str \n");
+    assert_eq!(r.result.exit_code, 3);
+    assert!(matches!(
+        r.result.reason,
+        svsim_runtime::ExitReason::Error(ref e) if e.code().0 == "RT0009"
+    ));
+    assert_eq!(r.stdout(), "");
+}
+
+/// `$strobe` の合成関数の文字列・空・スコープの引数 (`SysArgSlot::Str`/`Empty`/`Scope`。M1-T23):
+/// `$strobe("v=%0d %s|", v, "lit", , top)`。
+#[test]
+fn strobe_with_string_empty_and_scope_slots() {
+    use svsim_mir::{FuncKind, StrRange, SysArgSlot};
+    let mut tb = Tb::default().sig(VType::int(8, false, true));
+    let f = tb.format(spec_of(
+        &[V::S("v=%0d %s|"), u8v(0), V::S("lit"), V::E, u8v(0)],
+        FmtRadix::Dec,
+    ));
+    tb.funcs.push((
+        SysTaskId::Strobe,
+        Some(f),
+        vec![(VType::int(8, false, true), true)],
+    ));
+    let (mut d, names) = tb.build();
+    let func = &mut d.funcs[svsim_mir::FuncId::new(0)];
+    func.body.strs = b"v=%0d %s|lit".to_vec();
+    let FuncKind::SysArgs { args, .. } = &mut func.kind else {
+        panic!()
+    };
+    let v = args[0];
+    *args = vec![
+        SysArgSlot::Str(StrRange::new(0, 9)),
+        v,
+        SysArgSlot::Str(StrRange::new(9, 3)),
+        SysArgSlot::Empty,
+        SysArgSlot::Scope(MirScopeId::new(0)),
+    ];
+    let r = run_named(
+        d,
+        vec![
+            step_store(0, u8v(7)),
+            Box::new(|cx| {
+                cx.strobe(svsim_mir::FuncId::new(0), InstId::new(0));
+                None
+            }),
+        ],
+        vec![vec![fstep_copy(0, 0)]],
+        &[],
+        names,
+    );
+    assert_eq!(r.stdout(), "v=7 lit| top\n");
 }
 
 /// M1 で実行しない変換指定 (`%v` 等) は実行時エラー (sema が先に `UN` にする)。

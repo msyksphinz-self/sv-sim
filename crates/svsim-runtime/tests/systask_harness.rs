@@ -132,7 +132,7 @@ impl Tb {
             let slots = args
                 .iter()
                 .enumerate()
-                .map(|(i, &(ty, compare))| SysArgSlot {
+                .map(|(i, &(ty, compare))| SysArgSlot::Val {
                     temp: TempId::new(i),
                     ty,
                     compare,
@@ -244,6 +244,8 @@ fn body(term: Terminator, temps: &[VType], classes: &mut FrameClasses) -> Body {
         autos: IndexVec::new(),
         frame: fb.finish(classes),
         args: vec![],
+        sys_args: vec![],
+        strs: vec![],
     }
 }
 
@@ -321,7 +323,30 @@ impl Run {
     }
 }
 
+/// [`run`] と同じだが、名前の表を与える (`%m`、`$printtimescale` が名前で表示する。M1-T23)。
+pub fn run_named(
+    design: MirDesign,
+    proc: Vec<Step>,
+    funcs: Vec<Vec<FStep>>,
+    plusargs: &[&str],
+    names: Interner,
+) -> Run {
+    run_full(design, proc, funcs, plusargs, Some(names), None)
+}
+
 pub fn run(design: MirDesign, proc: Vec<Step>, funcs: Vec<Vec<FStep>>, plusargs: &[&str]) -> Run {
+    run_full(design, proc, funcs, plusargs, None, None)
+}
+
+/// 名前の表とソースの表を与えて実行する (M1-T23)。
+pub fn run_full(
+    design: MirDesign,
+    proc: Vec<Step>,
+    funcs: Vec<Vec<FStep>>,
+    plusargs: &[&str],
+    names: Option<Interner>,
+    sources: Option<SourceMap>,
+) -> Run {
     let out = MemorySink::new();
     let opts = SimOptions {
         plusargs: plusargs.iter().map(|s| s.to_string()).collect(),
@@ -333,6 +358,12 @@ pub fn run(design: MirDesign, proc: Vec<Step>, funcs: Vec<Vec<FStep>>, plusargs:
         opts,
         Box::new(out.clone()),
     );
+    if let Some(n) = names {
+        sim.set_interner(Arc::new(n));
+    }
+    if let Some(sm) = sources {
+        sim.set_source_map(Arc::new(sm));
+    }
     let result = sim.run();
     Run { sim, out, result }
 }
@@ -437,7 +468,66 @@ pub fn task_in(
             loc(),
             fmt.map(|f| FmtId::new(f as usize)),
             a,
+            &mut [],
         )
+    })
+}
+
+/// 書き戻しの引数 (第 `out_pos` 引数。型 `out_ty`、今の値 `cur`) を持つ `sys_task` を呼ぶ (M1-T23)。
+/// 戻り値は (結果, 書かれたか, 書き戻しの値)。
+pub fn task_out(
+    cx: &mut RtCtx<'_>,
+    id: SysTaskId,
+    fmt: Option<u32>,
+    vals: &[V],
+    out_pos: usize,
+    out_ty: VType,
+    cur: &[u64],
+) -> (SysOutcome, bool, Vec<u64>) {
+    let mut w = cur.to_vec();
+    let (r, written) = with_args_out(vals, out_pos, |a| {
+        let mut outs = [SysOut::new(ValueMut::new(out_ty, &mut w))];
+        let r = cx.sys_task(
+            id,
+            InstId::new(0),
+            MirScopeId::new(0),
+            loc(),
+            fmt.map(|f| FmtId::new(f as usize)),
+            a,
+            &mut outs,
+        );
+        (r, outs[0].written)
+    });
+    (r, written, w)
+}
+
+/// `sys_func` を書き戻しの引数付きで呼ぶ (M1-T23)。戻り値は (結果, 書かれたか, 書き戻しの値)。
+pub fn func_out(
+    cx: &mut RtCtx<'_>,
+    id: SysFuncId,
+    ty: VType,
+    vals: &[V],
+    out_pos: usize,
+    out_ty: VType,
+    cur: &[u64],
+) -> (Vec<u64>, bool, Vec<u64>) {
+    let mut w = cur.to_vec();
+    let mut d = vec![0u64; ty.storage_words() as usize];
+    let written = with_args_out(vals, out_pos, |a| {
+        let mut outs = [SysOut::new(ValueMut::new(out_ty, &mut w))];
+        cx.sys_func(id, InstId::new(0), a, &mut outs, ValueMut::new(ty, &mut d))
+            .unwrap();
+        outs[0].written
+    });
+    (d, written, w)
+}
+
+/// [`with_args`] と同じだが、位置 `out_pos` の引数 (`vals` の中の仮の値) を `SysArgValue::Out(0)` に置き換える。
+pub fn with_args_out<R>(vals: &[V], out_pos: usize, f: impl FnOnce(&[SysArgValue<'_>]) -> R) -> R {
+    with_args(vals, |a| {
+        let mut v = a.to_vec();
+        v[out_pos] = SysArgValue::Out(0);
+        f(&v)
     })
 }
 
@@ -504,6 +594,7 @@ pub fn fstep_time(temp: usize) -> FStep {
             SysFuncId::Time,
             InstId::new(0),
             &[],
+            &mut [],
             ValueMut::new(VType::TIME, &mut w),
         )
         .unwrap();

@@ -606,15 +606,30 @@ pub enum FuncKind {
     /// $strobe/$monitor の呼び出し箇所ごとに合成する、引数を評価するだけの関数 (B-2)。
     /// 本体は引数を評価して temps に置き Return する。runtime が Postponed に run_func で呼ぶ。
     /// args の compare は $monitor の比較に含めるか ($time/$stime/$realtime の引数は false。mirgen が決める。N-20)。
+    /// fmt は必ず Some (検証器が確かめる。M1-T23)。
     SysArgs { sys: SysTaskId, fmt: Option<FmtId>, args: Vec<SysArgSlot> },
 }
-pub struct SysArgSlot { pub temp: TempId, pub ty: VType, pub compare: bool }
+/// M1-T23: 値の引数は一時値に評価し、文字列リテラル・スコープ・空の引数は合成関数の情報として持つ。
+pub enum SysArgSlot { Val { temp: TempId, ty: VType, compare: bool }, Str(StrRange), Scope(MirScopeId), Empty }
 pub struct Body {
     pub blocks: IndexVec<BlockId, Block>, pub entry: BlockId,
     pub temps: IndexVec<TempId, TempInfo>,   // フレームの中のオフセットと型
     pub autos: IndexVec<AutoId, AutoInfo>,   // automatic 変数 (フレームの中のオフセット、型、初期値)
     pub frame: FrameLayout,                  // ヘッダ + autos + temps のワード数 (§5.4)
-    pub args: Vec<Operand>,                  // SysTask・Call の引数の列 (命令は範囲で指す。実行時に確保しない)
+    pub args: Vec<Operand>,                  // Op・Call・添字の引数の列 (命令は範囲で指す。実行時に確保しない)
+    pub sys_args: Vec<SysArg>,               // SysTask・SysFunc の引数の列 (SysArgRange で指す。M1-T23)
+    pub strs: Vec<u8>,                       // 文字列リテラル (エスケープ処理済み。StrRange で指す。M1-T23)
+}
+/// システムタスク・関数の引数 (M1-T23)。位置ごとの種類はシステムタスクの表 (ArgRule::dir_of → ArgDir::{In, Out, Mem})
+/// で決まり、検証器が確かめる (Out は書き戻しの位置にだけ、Mem はメモリの位置にだけ、その位置には必ずそれ。
+/// Mem の信号は unpacked 配列。配列全体の Val は $dumpvars の信号の位置と no-op のタスクだけ)。
+pub enum SysArg {
+    Val(Operand),          // 式の値
+    Str(StrRange),         // 文字列リテラル (Body.strs)
+    Scope(MirScopeId),     // スコープ ($printtimescale(top.u) 等)
+    Empty,                 // 空の引数 ($display(a,,b))
+    Out(Place),            // 書き戻し: $swrite/$sformat の出力先、$random(seed) の seed (inout)、$value$plusargs の変数
+    Mem(LocalSigId),       // メモリ全体: $readmemh/b の第 2 引数 (runtime が要素を store で書く)
 }
 pub struct Block { pub insts: Vec<Inst>, pub term: Terminator }
 pub enum Operand { Const(ConstRef), Sig(SigPlace), Temp(TempId), Auto(AutoPlace) }
@@ -630,10 +645,11 @@ pub enum Inst {
     ScheduleNba { dst: SigPlace, src: Operand, delay: Option<Operand> },
     /// 名前付きイベントの起動 (§15.5.1)。
     Trigger { ev: LocalSigId },
-    /// $display 等、その場で完結するシステムタスク (§6.4)。
-    SysTask { id: SysTaskId, fmt: Option<FmtId>, args: ArgRange },
+    /// $display 等、その場で完結するシステムタスク (§6.4)。書式付きの引数を取るタスクでは fmt は必ず Some
+    /// (例外: 書式が文字列リテラルでない $sformat は None で、runtime が実行時に解析する。M1-T23)。
+    SysTask { id: SysTaskId, fmt: Option<FmtId>, args: SysArgRange },
     /// システム関数 ($time, $random 等)。
-    SysFunc { id: SysFuncId, dst: Place, args: ArgRange },
+    SysFunc { id: SysFuncId, dst: Place, args: SysArgRange },
     /// $strobe: 合成関数を今のスロットの Postponed に予約する。$monitor: 有効な $monitor を置き換える (B-2)。
     Strobe { func: FuncId }, Monitor { func: FuncId },
 }
@@ -865,10 +881,13 @@ impl RtCtx<'_> {
     /// fork の子を起動する: env = 親のフレーム (retain)、フレームとスレッドを確保し Active の末尾に入れ、
     /// parent.join_pending += 1。子の順は呼んだ順 (= ソースの順)。
     pub fn spawn(&mut self, parent: ThreadId, child: ProcId, inst: InstId, env: FrameRef) -> Result<ThreadId, RuntimeError>;
-    // ---- システムタスク ----
-    pub fn sys_task(&mut self, id: SysTaskId, inst: InstId, scope: MirScopeId, fmt: Option<FmtId>,
-                    args: &[SysArgValue<'_>]) -> SysOutcome;
-    pub fn sys_func(&mut self, id: SysFuncId, inst: InstId, args: &[SysArgValue<'_>], dst: ValueMut<'_>) -> Result<(), RuntimeError>;
+    // ---- システムタスク (M1-T23 で outs を追加) ----
+    pub fn sys_task(&mut self, id: SysTaskId, inst: InstId, scope: MirScopeId, loc: InstLoc, fmt: Option<FmtId>,
+                    args: &[SysArgValue<'_>], outs: &mut [SysOut<'_>]) -> SysOutcome;
+    pub fn sys_func(&mut self, id: SysFuncId, inst: InstId, args: &[SysArgValue<'_>], outs: &mut [SysOut<'_>],
+                    dst: ValueMut<'_>) -> Result<(), RuntimeError>;
+    pub fn names(&self) -> Option<&'a Interner>;        // %m、$printtimescale の名前 (Simulation::set_interner)
+    pub fn sources(&self) -> Option<&'a SourceMap>;     // $finish/$stop の位置 (Simulation::set_source_map)
     pub fn strobe(&mut self, f: FuncId, inst: InstId);    // 今のスロットの Postponed に予約
     pub fn monitor(&mut self, f: FuncId, inst: InstId);   // 有効な $monitor を置き換える (§6.4)
     // ---- 資源 ----
@@ -885,7 +904,7 @@ impl<B: Backend> Simulation<B> {
 pub struct SimOptions { pub sched_order: SchedOrder /* Fifo | Reverse、§6.5 */, pub fuel: u64, pub max_delta: u64,
                         pub max_call_depth: u32, pub max_frame_words: u64, pub max_time: Option<SimTime> }
 ```
-- **値の型** (N-19。中身は T13 が決めて §6.2 の API とともに固定する): `ValueRef<'a> { ty: VType, words: &'a [u64] }`、`ValueMut<'a> { ty: VType, words: &'a mut [u64] }` は M0 のプレーン分離の配置のまま (4 値は aval/bval の 2 プレーン、2 値は 1 プレーン、実数は 1 ワード)。アリーナ上かフレーム上かは区別しない (呼ぶ側がスライスを渡す)。`SysArgValue<'a>` は `Value(ValueRef)` / `Str(&[u8])` (文字列リテラル) / `Scope(MirScopeId)` (`%m` 用) / `Empty` (`$display(a,,b)` の空の引数)。`SysOutcome` は `Continue` / `Finish { verbosity }` / `Stop` / `Error(RuntimeError)`。
+- **値の型** (N-19。中身は T13 が決めて §6.2 の API とともに固定する): `ValueRef<'a> { ty: VType, words: &'a [u64] }`、`ValueMut<'a> { ty: VType, words: &'a mut [u64] }` は M0 のプレーン分離の配置のまま (4 値は aval/bval の 2 プレーン、2 値は 1 プレーン、実数は 1 ワード)。アリーナ上かフレーム上かは区別しない (呼ぶ側がスライスを渡す)。`SysArgValue<'a>` は `Value(ValueRef)` / `Str(&[u8])` (文字列リテラル) / `Scope(MirScopeId)` (`%m` 用) / `Empty` (`$display(a,,b)` の空の引数) / `Out(usize)` (書き戻しの引数。`outs` の番号) / `Mem(SignalId)` (メモリ全体)。**書き戻しの引数** (M1-T23): backend は書き込み先の今の値を作業領域に読み、`SysOut { value: ValueMut, written: bool }` にして `outs` で渡す。runtime は書いたら `written = true` にし、backend は呼び出しの後で `written` のものだけを書き込み先に書き戻す (信号なら `store` と同じ意味。結果の `dst` より先)。メモリの引数は runtime が `store` で要素を書く。**名前とソースの表** (M1-T23): `Simulation::set_interner(Arc<Interner>)`/`set_source_map(Arc<SourceMap>)` で与える (表示にだけ使い、スナップショット・内容ハッシュに入らない)。与えなければ `sym#<番号>`、`file#<番号>@<バイト位置>`。`SysOutcome` は `Continue` / `Finish { verbosity }` / `Stop` / `Error(RuntimeError)`。
 - **Postponed での利用者関数の副作用** (N-7): 合成関数 (`SysArgs`) の本体の禁止事項は検証器 (§5.7) が見るが、そこから呼んだ利用者関数の中の NBA・`->ev` は実行時に到達しうる。上記のとおり `schedule_nba`/`trigger` は Postponed で `RT` エラーを返し、`$finish`/`$stop` は `FuncOutcome` で runtime に伝わる (runtime はそのスロットの残りの Postponed の処理をせずに終える。V-22 と同じ扱い)。
 - **システムタスクの委譲先** (N-9): `RtCtx::sys_task`/`sys_func`/`strobe`/`monitor` と Postponed の手順は、`svsim-runtime::systask` (T16 の担当) の関数に委譲する。委譲先のシグネチャ (`systask::run_postponed` 等) は `RtCtx`・`MirDesign` の型が決まった後でないと書けないので、T1 ではなく **T13 が `systask/mod.rs` にスタブとして確定**させ、T16 が中身を書く。
 - **VCD のフック** (N-10): `store` と NBA の反映で変化した信号を記録する dirty リスト (VCD が有効なときだけ記録し、無効なら費用 0) と、Postponed の最後に VCD を呼ぶフックは T13 が作る。T17 はそれを使うだけ。`$dumpvars` 等 (T16) は `vcd.rs` (T1 のスタブ、T17 の中身) の関数を呼ぶ。

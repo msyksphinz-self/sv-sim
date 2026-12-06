@@ -50,6 +50,29 @@ pub enum ArgKind {
     Formatted,
 }
 
+/// 引数の受け渡しの向き (MIR の [`crate::ir::SysArg`] の種類を決める。M1-T23)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ArgDir {
+    /// 入力 (値・文字列リテラル・スコープ・空の引数)。
+    In,
+    /// 書き戻し (`SysArg::Out`)。runtime が作業領域に書き、backend が書き戻す。inout (`$random` の seed) も
+    /// これ (backend は今の値を作業領域に読んでから渡す)。
+    Out,
+    /// メモリ全体 (`SysArg::Mem`)。runtime が要素を書く。
+    Mem,
+}
+
+impl ArgKind {
+    /// 受け渡しの向き: [`ArgKind::Lvalue`] は書き戻し、[`ArgKind::Memory`] はメモリ、それ以外は入力。
+    pub const fn dir(self) -> ArgDir {
+        match self {
+            ArgKind::Lvalue => ArgDir::Out,
+            ArgKind::Memory => ArgDir::Mem,
+            _ => ArgDir::In,
+        }
+    }
+}
+
 /// 引数の規則。`kinds[i]` が i 番目の引数の種類、`kinds` を超えた分は `rest` (無ければ不可)。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ArgRule {
@@ -102,6 +125,11 @@ impl ArgRule {
             return None;
         }
         self.kinds.get(i).copied().or(self.rest)
+    }
+
+    /// i 番目の引数の受け渡しの向き (受け付けない位置なら `None`)。
+    pub fn dir_of(&self, i: usize) -> Option<ArgDir> {
+        self.kind_of(i).map(ArgKind::dir)
     }
 
     /// 書式付きの引数の列を含むか。
@@ -443,5 +471,25 @@ mod tests {
         assert_eq!(SysFuncId::from_name("$random"), Some(SysFuncId::Random));
         assert_eq!(SysTaskId::from_name("$random"), None);
         assert_eq!(SysFuncId::from_name("$nosuch"), None);
+    }
+
+    /// 書き戻し・メモリの引数の位置 (§21.3.3、§20.15.1、§21.6、§21.4。M1-T23)。
+    #[test]
+    fn arg_directions() {
+        let sw = SysTaskId::SWrite.info().args;
+        assert_eq!(sw.dir_of(0), Some(ArgDir::Out));
+        assert_eq!(sw.dir_of(1), Some(ArgDir::In));
+        assert_eq!(SysTaskId::SFormat.info().args.dir_of(0), Some(ArgDir::Out));
+        let rm = SysTaskId::ReadMemH.info().args;
+        assert_eq!(rm.dir_of(0), Some(ArgDir::In));
+        assert_eq!(rm.dir_of(1), Some(ArgDir::Mem));
+        assert_eq!(rm.dir_of(4), None);
+        assert_eq!(SysFuncId::Random.info().args.dir_of(0), Some(ArgDir::Out));
+        let vp = SysFuncId::ValuePlusargs.info().args;
+        assert_eq!(
+            (vp.dir_of(0), vp.dir_of(1)),
+            (Some(ArgDir::In), Some(ArgDir::Out))
+        );
+        assert_eq!(SysTaskId::Display.info().args.dir_of(7), Some(ArgDir::In));
     }
 }

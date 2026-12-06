@@ -20,7 +20,8 @@ use svsim_common::{Interner, Symbol};
 use crate::fmt::{FmtItem, FormatSpec};
 use crate::ir::{
     AutoPlace, BitSel, Body, CallTarget, Func, FuncKind, InitAction, Inst, MirDesign, Operand,
-    Place, Proc, ProcKind, Sel, SigPlace, SmallArgs, Terminator,
+    Place, Proc, ProcKind, Sel, SigPlace, SmallArgs, StrRange, SysArg, SysArgRange, SysArgSlot,
+    Terminator,
 };
 
 /// 表示の文脈。
@@ -242,12 +243,13 @@ fn print_func(p: &mut P<'_>, i: u32, f: &Func) {
         FuncKind::SysArgs { sys, fmt, args } => {
             let a: Vec<String> = args
                 .iter()
-                .map(|s| {
-                    format!(
-                        "t{}{}",
-                        s.temp.as_u32(),
-                        if s.compare { "" } else { " nocmp" }
-                    )
+                .map(|s| match *s {
+                    SysArgSlot::Val { temp, compare, .. } => {
+                        format!("t{}{}", temp.as_u32(), if compare { "" } else { " nocmp" })
+                    }
+                    SysArgSlot::Str(r) => str_text(&f.body, r),
+                    SysArgSlot::Scope(sc) => format!("scope{}", sc.as_u32()),
+                    SysArgSlot::Empty => "<empty>".into(),
                 })
                 .collect();
             format!(
@@ -376,6 +378,36 @@ fn range_text(b: &Body, r: crate::ir::ArgRange) -> String {
     }
 }
 
+/// 文字列リテラル (`"..."`。表示できない文字は `\xhh`)。
+fn str_text(b: &Body, r: StrRange) -> String {
+    match r.get(&b.strs) {
+        Some(bytes) => format!("\"{}\"", bytes.escape_ascii()),
+        None => "<bad string>".into(),
+    }
+}
+
+fn sys_arg_text(b: &Body, a: &SysArg) -> String {
+    match a {
+        SysArg::Val(o) => operand_text(b, o),
+        SysArg::Str(r) => str_text(b, *r),
+        SysArg::Scope(sc) => format!("scope{}", sc.as_u32()),
+        SysArg::Empty => "<empty>".into(),
+        SysArg::Out(p) => format!("out {}", place_text(b, p)),
+        SysArg::Mem(s) => format!("mem s{}", s.as_u32()),
+    }
+}
+
+fn sys_range_text(b: &Body, r: SysArgRange) -> String {
+    match r.get(&b.sys_args) {
+        Some(args) => args
+            .iter()
+            .map(|a| sys_arg_text(b, a))
+            .collect::<Vec<_>>()
+            .join(", "),
+        None => "<bad range>".into(),
+    }
+}
+
 fn small_text(b: &Body, a: &SmallArgs) -> String {
     match a.get(&b.args) {
         Some(ops) => ops_text(b, ops),
@@ -414,13 +446,13 @@ pub fn inst_text(b: &Body, inst: &Inst) -> String {
             id.name(),
             fmt.map(|f| format!(" fmt{}", f.as_u32()))
                 .unwrap_or_default(),
-            range_text(b, *args)
+            sys_range_text(b, *args)
         ),
         Inst::SysFunc { id, dst, args } => format!(
             "{} = sysfunc {} ({})",
             place_text(b, dst),
             id.name(),
-            range_text(b, *args)
+            sys_range_text(b, *args)
         ),
         Inst::Strobe { func } => format!("strobe func{}", func.as_u32()),
         Inst::Monitor { func } => format!("monitor func{}", func.as_u32()),

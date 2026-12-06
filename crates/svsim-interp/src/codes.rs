@@ -1,7 +1,7 @@
 //! svsim-interp の診断コードの表 (plan.md §2.7。接頭辞 RT、UN)。
 //!
-//! RT の番号は `RT1xxx` (runtime の `RT0xxx` と範囲を分ける。M1-T13 の決定)。UN の番号は `UN6xx`
-//! (マネージャ決定: interp は UN6xx)。実行時のエラーはすべて終了コード 3 (plan.md §7.2)。
+//! RT の番号は `RT1xxx` (runtime の `RT0xxx` と範囲を分ける。M1-T13 の決定)。UN の番号は `UN6xxx`
+//! (マネージャ決定: interp は UN6xxx)。実行時のエラーはすべて終了コード 3 (plan.md §7.2)。
 
 use svsim_common::diag::DiagCode;
 

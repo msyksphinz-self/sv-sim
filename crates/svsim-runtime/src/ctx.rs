@@ -14,14 +14,26 @@
 //! | 命令の意味、`ResolvedPlace` | — | ○ |
 //!
 //! # 借用の規則
-//! [`RtCtx::sys_task`]・[`RtCtx::sys_func`] の引数 (`args`、`dst`) と [`RtCtx::store`] の `src` は、
+//! [`RtCtx::sys_task`]・[`RtCtx::sys_func`] の引数 (`args`、`outs`、`dst`) と [`RtCtx::store`] の `src` は、
 //! `RtCtx` の外 (backend の作業領域) のスライスであること。アリーナ・フレームの上の値は backend が
 //! 作業領域にコピーしてから渡す (`RtCtx` を `&mut` で借りている間はアリーナを同時に借りられない)。
+//! 文字列リテラル ([`SysArgValue::Str`]) は MIR (`Body::strs`) を直接指してよい ([`RtCtx::design`] は
+//! `RtCtx` の借用より長く生きる参照を返す)。
+//!
+//! # 書き戻しの引数とメモリの引数 (M1-T23)
+//! - 書き戻しの引数 (MIR の `SysArg::Out`。`$swrite`/`$sformat` の出力先、`$random(seed)` の seed、
+//!   `$value$plusargs` の変数): backend は書き込み先の**今の値**を作業領域に読み、[`SysOut`] にして
+//!   `outs` で渡す (引数の列のその位置は [`SysArgValue::Out`] で `outs` の番号を指す)。runtime は値を
+//!   書いたら [`SysOut::written`] を真にする。backend は呼び出しの後、真のものだけを書き込み先に書き戻す
+//!   (信号なら [`RtCtx::store`] と同じ意味)。
+//! - メモリの引数 (MIR の `SysArg::Mem`。`$readmemh` のメモリ): backend は信号の実体
+//!   ([`SysArgValue::Mem`]) を渡し、runtime が要素を [`RtCtx::store`] で書く。
 
 use std::fmt;
 
 use svsim_common::diag::{DiagCode, Severity};
-use svsim_common::{WordArena, WordOffset};
+use svsim_common::source::SourceMap;
+use svsim_common::{Interner, WordArena, WordOffset};
 use svsim_logic::ops::edge::{Edge, edge_l64};
 use svsim_logic::{BitRef, L64, LogicRef, words_for};
 use svsim_mir::{
@@ -208,6 +220,32 @@ pub enum SysArgValue<'a> {
     Scope(MirScopeId),
     /// 空の引数 (`$display(a,,b)`)。
     Empty,
+    /// 書き戻しの引数 (`outs` の番号。値は `outs[k].value` にある。M1-T23)。
+    Out(usize),
+    /// メモリ (unpacked 配列の信号) 全体 (`$readmemh` の第 2 引数。M1-T23)。
+    Mem(SignalId),
+}
+
+/// 書き戻しの引数 1 個の作業領域 (M1-T23)。
+///
+/// backend が書き込み先の今の値を入れて渡し、runtime が書いたら `written` を真にする。backend は
+/// `written` が真のときだけ書き込み先に書き戻す (`$value$plusargs` で一致しなかったときは変えない。§21.6)。
+#[derive(PartialEq, Eq, Debug)]
+pub struct SysOut<'a> {
+    /// 値 (型は書き込み先の型。選択があれば選択の型)。
+    pub value: ValueMut<'a>,
+    /// runtime が書いたか。
+    pub written: bool,
+}
+
+impl<'a> SysOut<'a> {
+    /// 作る (`written` は偽)。
+    pub fn new(value: ValueMut<'a>) -> Self {
+        SysOut {
+            value,
+            written: false,
+        }
+    }
 }
 
 /// [`RtCtx::sys_task`] の結果 (N-19)。
@@ -393,9 +431,12 @@ pub struct RtCtx<'a> {
     pub(crate) vcd: &'a mut VcdState,
     pub(crate) limits: CtxLimits,
     pub(crate) mode: CtxMode,
-    /// plusargs (`SimOptions::plusargs`。`$test$plusargs`/`$value$plusargs` 用。M1-T16 が使う)。
-    #[allow(dead_code)]
+    /// plusargs (`SimOptions::plusargs`。`$test$plusargs`/`$value$plusargs` 用)。
     pub(crate) plusargs: &'a [String],
+    /// 名前の表 (`%m`、`$printtimescale`。無ければ `sym#<番号>`。M1-T23)。
+    pub(crate) names: Option<&'a Interner>,
+    /// ソースの表 (`$finish`/`$stop` の位置。無ければ `file#<番号>@<バイト位置>`。M1-T23)。
+    pub(crate) sources: Option<&'a SourceMap>,
 }
 
 impl<'a> RtCtx<'a> {
@@ -410,6 +451,8 @@ impl<'a> RtCtx<'a> {
         limits: CtxLimits,
         mode: CtxMode,
         plusargs: &'a [String],
+        names: Option<&'a Interner>,
+        sources: Option<&'a SourceMap>,
     ) -> Self {
         RtCtx {
             design,
@@ -421,17 +464,30 @@ impl<'a> RtCtx<'a> {
             limits,
             mode,
             plusargs,
+            names,
+            sources,
         }
+    }
+
+    /// 設計。`RtCtx` の借用より長く生きる参照を返す (MIR の上のデータを指したまま `RtCtx` を可変で
+    /// 使える)。
+    pub fn design(&self) -> &'a MirDesign {
+        self.design
+    }
+
+    /// 名前の表 ([`crate::Simulation::set_interner`] で与えたもの)。
+    pub fn names(&self) -> Option<&'a Interner> {
+        self.names
+    }
+
+    /// ソースの表 ([`crate::Simulation::set_source_map`] で与えたもの)。
+    pub fn sources(&self) -> Option<&'a SourceMap> {
+        self.sources
     }
 }
 
 impl RtCtx<'_> {
     // ---- 参照 ----
-
-    /// 設計。
-    pub fn design(&self) -> &MirDesign {
-        self.design
-    }
 
     /// 今の時刻 (全体の精度の刻み)。
     pub fn now(&self) -> SimTime {
@@ -519,7 +575,7 @@ impl RtCtx<'_> {
             return Err(RuntimeError::PostponedNba { sig: dst.sig });
         }
         let now = self.sched.now;
-        let Some(t) = now.checked_add(delay) else {
+        let Some(t) = crate::sched::wake_time(now, delay) else {
             self.warn_time_overflow(delay);
             return Ok(());
         };
@@ -645,8 +701,11 @@ impl RtCtx<'_> {
 
     /// その場で完結するシステムタスク (`$display` 等。§20, §21)。
     ///
-    /// `loc` は呼び出し箇所の命令の位置 (`MirDesign.debug` で `Span` に引ける。`$finish called at
-    /// <time> (<file>:<line>)` の表示に使う。マネージャ決定、M1-T13 の申し送り)。
+    /// - `loc` は呼び出し箇所の命令の位置 (`MirDesign.debug` で `Span` に引ける。`$finish called at
+    ///   <time> (<file>:<line>)` の表示に使う)。
+    /// - `args` は呼び出しの引数の順。書き戻しの引数の位置は [`SysArgValue::Out`] で `outs` を指す
+    ///   (モジュールの doc「書き戻しの引数とメモリの引数」)。書き戻しの無いタスクは `outs` に `&mut []`。
+    #[allow(clippy::too_many_arguments)]
     pub fn sys_task(
         &mut self,
         id: SysTaskId,
@@ -655,19 +714,22 @@ impl RtCtx<'_> {
         loc: InstLoc,
         fmt: Option<FmtId>,
         args: &[SysArgValue<'_>],
+        outs: &mut [SysOut<'_>],
     ) -> SysOutcome {
-        systask::sys_task(self, id, inst, scope, loc, fmt, args)
+        systask::sys_task(self, id, inst, scope, loc, fmt, args, outs)
     }
 
-    /// システム関数 (`$time`、`$random` 等)。結果を `dst` に書く。
+    /// システム関数 (`$time`、`$random` 等)。結果を `dst` に書く。`args`・`outs` は [`sys_task`](Self::sys_task)
+    /// と同じ (`$random(seed)` の seed、`$value$plusargs` の変数が書き戻しの引数)。
     pub fn sys_func(
         &mut self,
         id: SysFuncId,
         inst: InstId,
         args: &[SysArgValue<'_>],
+        outs: &mut [SysOut<'_>],
         dst: ValueMut<'_>,
     ) -> Result<(), RuntimeError> {
-        systask::sys_func(self, id, inst, args, dst)
+        systask::sys_func(self, id, inst, args, outs, dst)
     }
 
     /// `$strobe`: 合成関数 `f` を今のスロットの Postponed に予約する (§21.2.2)。

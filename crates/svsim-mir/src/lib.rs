@@ -31,8 +31,8 @@ pub use ir::{
     DriverInfo, DriverKind, EdgeFilter, Func, FuncKind, InitAction, InitFill, Inst, InstInfo,
     InstLoc, Lifetime, MirDesign, MirOp, Operand, ParamDir, ParamInfo, ParamPlace, Place, Proc,
     ProcInst, ProcKind, ReduceOp, ScopeInfo, ScopeKind, Sel, SensItem, SensList, SigPlace,
-    SignalInfo, SignalKind, SlotEntry, SmallArgs, SpecInfo, StaticSensTable, Storage, SysArgSlot,
-    TempInfo, Terminator, TimeExp, Timescale,
+    SignalInfo, SignalKind, SlotEntry, SmallArgs, SpecInfo, StaticSensTable, Storage, StrRange,
+    SysArg, SysArgRange, SysArgSlot, TempInfo, Terminator, TimeExp, Timescale,
 };
 pub use layout::{
     ArrayLayout, ConstEntry, ConstPool, ElemPacking, FRAME_HEADER_WORDS, FrameBuilder,
@@ -40,8 +40,8 @@ pub use layout::{
 };
 pub use print::print_design;
 pub use systask::{
-    ArgKind, ArgRule, SYS_FUNCS, SYS_TASKS, Support, SysFuncId, SysFuncInfo, SysRet, SysTaskId,
-    SysTaskInfo, TaskExec,
+    ArgDir, ArgKind, ArgRule, SYS_FUNCS, SYS_TASKS, Support, SysFuncId, SysFuncInfo, SysRet,
+    SysTaskId, SysTaskInfo, TaskExec,
 };
 pub use verify::{VerifyError, VerifyErrorKind, verify};
 pub use vtype::VType;

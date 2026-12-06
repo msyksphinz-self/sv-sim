@@ -10,7 +10,9 @@
 //! - 一時値 ([`TempId`]) と automatic 変数 ([`AutoId`]) は活性化ごとのフレームに置く (§5.4、B-1)。
 //! - 中断点は終端命令だけ (§5.2)。関数呼び出しも終端命令 [`Terminator::Call`] (R-7)。
 //! - 命令の中の `Vec` は MIR を作るときに確保したものを読むだけで、実行時に確保しない。
-//!   可変長の引数は [`Body::args`] の範囲 ([`ArgRange`]) で指す。
+//!   可変長の引数は [`Body::args`] の範囲 ([`ArgRange`]) で指す。システムタスク・関数の引数は
+//!   [`Body::sys_args`] の範囲 ([`SysArgRange`]) で、文字列リテラルは [`Body::strs`] の範囲 ([`StrRange`]) で指す
+//!   (M1-T23)。
 //! - **[`Place::Sig`] への書き込み** (`Op`/`SysFunc` の `dst`、`Call` の `ret`/`outs`) は
 //!   [`Inst::Store`] と同じ意味 (変化の検出と待ち合わせの起動を伴う)。
 //! - 型の符号は演算の側 ([`MirOp`] の `signed` 等) が持つ。オペランドの型どうしは符号を無視して比べる
@@ -550,22 +552,44 @@ pub enum FuncKind {
     SysArgs {
         /// 元のシステムタスク (`$strobe` 系か `$monitor` 系)。
         sys: SysTaskId,
-        /// 書式。
+        /// 書式。必ず `Some` (検証器が確かめる。M1-T23)。
         fmt: Option<FmtId>,
         /// 引数の値の置き場所 (呼び出しの引数の順)。
         args: Vec<SysArgSlot>,
     },
 }
 
-/// 合成関数の引数 1 個の値の置き場所 (B-2、N-20)。
+/// 合成関数の引数 1 個 (B-2、N-20)。呼び出しの引数の順に並べる。
+///
+/// 式の値は本体が評価して一時値に置く ([`SysArgSlot::Val`])。文字列リテラル・スコープ・空の引数は
+/// 評価しないので、合成関数の情報として直接持つ (M1-T23)。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct SysArgSlot {
-    /// 値を置く一時値。
-    pub temp: TempId,
-    /// 型。
-    pub ty: VType,
-    /// `$monitor` の比較に含めるか (`$time`/`$stime`/`$realtime` の引数は `false`。mirgen が決める)。
-    pub compare: bool,
+pub enum SysArgSlot {
+    /// 式の値。
+    Val {
+        /// 値を置く一時値。
+        temp: TempId,
+        /// 型。
+        ty: VType,
+        /// `$monitor` の比較に含めるか (`$time`/`$stime`/`$realtime` の引数は `false`。mirgen が決める)。
+        compare: bool,
+    },
+    /// 文字列リテラル (合成関数の本体の [`Body::strs`] の範囲。エスケープ処理済み)。
+    Str(StrRange),
+    /// スコープ (`$strobe(m)` の `m` がモジュールのインスタンスの名前のとき等。§21.2.1.6)。
+    Scope(MirScopeId),
+    /// 空の引数 (`$strobe(a,,b)`。§21.2.1)。
+    Empty,
+}
+
+impl SysArgSlot {
+    /// 値の引数なら (一時値, 型, 比較に含めるか)。
+    pub fn as_val(&self) -> Option<(TempId, VType, bool)> {
+        match *self {
+            SysArgSlot::Val { temp, ty, compare } => Some((temp, ty, compare)),
+            _ => None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -585,8 +609,12 @@ pub struct Body {
     pub autos: IndexVec<AutoId, AutoInfo>,
     /// フレームの大きさと区分 (§5.4)。
     pub frame: FrameLayout,
-    /// `SysTask`・`SysFunc`・`Call`・選択の添字の引数の列 (命令は [`ArgRange`] で指す)。
+    /// `Op`・`Call`・選択の添字の引数の列 (命令は [`ArgRange`] で指す)。
     pub args: Vec<Operand>,
+    /// `SysTask`・`SysFunc` の引数の列 (命令は [`SysArgRange`] で指す。M1-T23)。
+    pub sys_args: Vec<SysArg>,
+    /// 文字列リテラルのバイト列 (エスケープ処理済み。[`SysArg::Str`]・[`SysArgSlot::Str`] が [`StrRange`] で指す)。
+    pub strs: Vec<u8>,
 }
 
 /// 一時値の情報。
@@ -652,6 +680,88 @@ impl ArgRange {
         let s = self.start as usize;
         &args[s..s + self.len as usize]
     }
+}
+
+/// `Body::sys_args` の範囲 `[start, start + len)` (M1-T23)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct SysArgRange {
+    /// 先頭。
+    pub start: u32,
+    /// 個数。
+    pub len: u32,
+}
+
+impl SysArgRange {
+    /// 空の範囲。
+    pub const EMPTY: SysArgRange = SysArgRange { start: 0, len: 0 };
+
+    /// 範囲を作る。
+    pub const fn new(start: u32, len: u32) -> Self {
+        SysArgRange { start, len }
+    }
+
+    /// `args` の中の範囲。範囲外なら `None`。
+    pub fn get<'a>(&self, args: &'a [SysArg]) -> Option<&'a [SysArg]> {
+        let s = self.start as usize;
+        args.get(s..s.checked_add(self.len as usize)?)
+    }
+
+    /// `args` の中の範囲。
+    ///
+    /// # Panics
+    /// 範囲外のとき (検証器を通った MIR では起きない)。
+    pub fn slice<'a>(&self, args: &'a [SysArg]) -> &'a [SysArg] {
+        let s = self.start as usize;
+        &args[s..s + self.len as usize]
+    }
+}
+
+/// `Body::strs` の範囲 `[start, start + len)` (文字列リテラル 1 個。M1-T23)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct StrRange {
+    /// 先頭。
+    pub start: u32,
+    /// バイト数。
+    pub len: u32,
+}
+
+impl StrRange {
+    /// 範囲を作る。
+    pub const fn new(start: u32, len: u32) -> Self {
+        StrRange { start, len }
+    }
+
+    /// `strs` の中のバイト列。範囲外なら `None`。
+    pub fn get<'a>(&self, strs: &'a [u8]) -> Option<&'a [u8]> {
+        let s = self.start as usize;
+        strs.get(s..s.checked_add(self.len as usize)?)
+    }
+}
+
+/// システムタスク・関数の引数 1 個 (`Inst::SysTask`/`Inst::SysFunc`。M1-T23)。
+///
+/// 引数の位置ごとの種類はシステムタスクの表 ([`crate::systask::ArgRule::dir_of`]) で決まり、検証器が
+/// 確かめる: [`SysArg::Out`] は書き戻しの引数 ([`crate::systask::ArgDir::Out`]) の位置にだけ、
+/// [`SysArg::Mem`] はメモリの引数 ([`crate::systask::ArgDir::Mem`]) の位置にだけ置き、その位置には
+/// 必ずそれを置く。
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SysArg {
+    /// 式の値 (入力の引数)。unpacked 配列全体の参照は、スコープまたは信号の階層名の引数
+    /// (`$dumpvars`) と no-op のタスクの引数だけに許す。
+    Val(Operand),
+    /// 文字列リテラル ([`Body::strs`] の範囲。エスケープ処理済み)。書式として解析したものも、値として
+    /// 使うもの (`$display("%s", "abc")`、`$readmemh` のファイル名) も同じ。
+    Str(StrRange),
+    /// スコープ (`%m` 以外でスコープを指す引数: `$printtimescale(top.u)`、`$dumpvars(1, top)` 等)。
+    Scope(MirScopeId),
+    /// 空の引数 (`$display(a,,b)`。§21.2.1)。
+    Empty,
+    /// 書き戻しの引数 (`$swrite`/`$sformat` の出力先 (§21.3.3)、`$random(seed)` の seed (§20.15.1。inout)、
+    /// `$value$plusargs` の変数 (§21.6))。backend は今の値を作業領域に読み、runtime が書いたら書き戻す。
+    /// 動的な添字は呼び出しの時点で評価する。
+    Out(Place),
+    /// メモリ (unpacked 配列の信号) 全体 (`$readmemh`/`$readmemb` の第 2 引数。§21.4)。runtime が要素を書く。
+    Mem(LocalSigId),
 }
 
 /// 演算 ([`Inst::Op`]) の引数。3 個までは命令の中に、それより多ければ `Body::args` の範囲で持つ。
@@ -977,10 +1087,12 @@ pub enum Inst {
     SysTask {
         /// タスク。
         id: SysTaskId,
-        /// 書式。
+        /// 書式。書式付きの引数を取るタスク (表示系、`$swrite`、`$sformat`) では必ず `Some`
+        /// (検証器が確かめる)。例外は書式が文字列リテラルでない `$sformat` (§21.3.3。実行時に解析する) だけで、
+        /// そのときは `None`。
         fmt: Option<FmtId>,
-        /// 引数。
-        args: ArgRange,
+        /// 引数 ([`Body::sys_args`] の範囲)。
+        args: SysArgRange,
     },
     /// システム関数 (`$time`、`$random` 等)。
     SysFunc {
@@ -988,8 +1100,8 @@ pub enum Inst {
         id: SysFuncId,
         /// 結果の書き込み先。
         dst: Place,
-        /// 引数。
-        args: ArgRange,
+        /// 引数 ([`Body::sys_args`] の範囲)。
+        args: SysArgRange,
     },
     /// `$strobe`: 合成関数を今のスロットの Postponed に予約する (B-2)。
     Strobe {
@@ -1194,5 +1306,24 @@ mod tests {
         let s = SmallArgs::Two([ops[0], ops[1]]);
         assert_eq!(s.as_slice(&[]).len(), 2);
         assert_eq!(SmallArgs::Range(ArgRange::new(0, 2)).as_slice(&ops), &ops);
+    }
+
+    #[test]
+    fn sys_arg_and_str_ranges() {
+        let a = [SysArg::Empty, SysArg::Scope(MirScopeId::new(0))];
+        assert_eq!(SysArgRange::new(1, 1).get(&a), Some(&a[1..]));
+        assert!(SysArgRange::new(1, 2).get(&a).is_none());
+        assert_eq!(SysArgRange::new(0, 2).slice(&a).len(), 2);
+        assert!(SysArgRange::new(u32::MAX, 2).get(&a).is_none());
+        let strs = b"hello.mem";
+        assert_eq!(StrRange::new(6, 3).get(strs), Some(&b"mem"[..]));
+        assert!(StrRange::new(6, 4).get(strs).is_none());
+        let v = SysArgSlot::Val {
+            temp: TempId::new(2),
+            ty: VType::INTEGER,
+            compare: false,
+        };
+        assert_eq!(v.as_val(), Some((TempId::new(2), VType::INTEGER, false)));
+        assert_eq!(SysArgSlot::Empty.as_val(), None);
     }
 }

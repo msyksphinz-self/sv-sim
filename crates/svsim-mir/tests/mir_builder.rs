@@ -5,6 +5,7 @@
 //!   s0: logic[8] a      s1: logic[8] b     s2: event ev     s3: logic[8] f_x (func0 の引数, SubrStatic)
 //!   s4: logic[8] m[0:3] s5: logic clk      s6: logic[8] f (func0 の戻り値, SubrStatic)
 //!   proc0 initial: b = a + 5; #10; @(posedge clk); fork proc2 join; t1 = f(t0); $display(a); $strobe(a); halt
+//!         (args = [t0, s0]、sys_args = [s0])
 //!   proc1 assign b = a
 //!   proc2 fork child of proc0: a = a0^1 (親の automatic)
 //!   func0 static function f(input x)
@@ -80,6 +81,8 @@ pub fn body(blocks: Vec<Block>, temps: &[VType], autos: &[VType], args: Vec<Oper
         autos,
         frame: fb.finish(&mut classes),
         args,
+        sys_args: vec![],
+        strs: vec![],
     }
 }
 
@@ -216,7 +219,7 @@ pub fn base() -> Fx {
                     Inst::SysTask {
                         id: SysTaskId::Display,
                         fmt: Some(FmtId::new(0)),
-                        args: ArgRange::new(1, 1),
+                        args: SysArgRange::new(0, 1),
                     },
                     Inst::Strobe {
                         func: FuncId::new(2),
@@ -229,6 +232,8 @@ pub fn base() -> Fx {
         &[L8],
         vec![tmp(0), sig(0)],
     );
+    let mut p0 = p0;
+    p0.sys_args = vec![SysArg::Val(sig(0))];
     let p1 = body(
         vec![blk(vec![store(1, sig(0))], Terminator::WaitStatic)],
         &[],
@@ -363,7 +368,7 @@ pub fn base() -> Fx {
         kind: FuncKind::SysArgs {
             sys: SysTaskId::Strobe,
             fmt: Some(FmtId::new(1)),
-            args: vec![SysArgSlot {
+            args: vec![SysArgSlot::Val {
                 temp: t(0),
                 ty: L8,
                 compare: true,

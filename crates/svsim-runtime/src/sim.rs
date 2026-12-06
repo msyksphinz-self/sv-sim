@@ -18,8 +18,9 @@
 
 use std::sync::Arc;
 
-use svsim_common::WordArena;
 use svsim_common::diag::Severity;
+use svsim_common::source::SourceMap;
+use svsim_common::{Interner, WordArena};
 use svsim_mir::{CodeRef, InitAction, InitFill, MirDesign, ProcKind, VType};
 
 use crate::ctx::{
@@ -136,6 +137,10 @@ pub struct Simulation<B: Backend> {
     opts: SimOptions,
     vcd: VcdState,
     finished: Option<SimResult>,
+    /// 名前の表 (`%m` 等の表示用。不変で、スナップショットに入らない。M1-T23)。
+    names: Option<Arc<Interner>>,
+    /// ソースの表 (`$finish` の位置の表示用。不変で、スナップショットに入らない。M1-T23)。
+    sources: Option<Arc<SourceMap>>,
 }
 
 impl<B: Backend> Simulation<B> {
@@ -161,7 +166,21 @@ impl<B: Backend> Simulation<B> {
             opts,
             vcd,
             finished: None,
+            names: None,
+            sources: None,
         }
+    }
+
+    /// 名前の表を与える (`%m` の階層名 (§21.2.1.6)、`$printtimescale` のモジュール名)。与えなければ
+    /// 名前を `sym#<番号>` で表示する。表示にだけ使い、状態 (スナップショット・内容ハッシュ) に影響しない。
+    pub fn set_interner(&mut self, names: Arc<Interner>) {
+        self.names = Some(names);
+    }
+
+    /// ソースの表を与える (`$finish`/`$stop` の位置を `<file>:<line>` で表示する。§20.2)。与えなければ
+    /// `file#<番号>@<バイト位置>`。表示にだけ使い、状態に影響しない。
+    pub fn set_source_map(&mut self, sources: Arc<SourceMap>) {
+        self.sources = Some(sources);
     }
 
     /// 最後まで (`$finish`、`$stop`、事象が無くなる、`max_time`、エラーまで) 実行する。
@@ -272,6 +291,8 @@ impl<B: Backend> Simulation<B> {
             out,
             vcd,
             opts,
+            names,
+            sources,
             ..
         } = self;
         (
@@ -285,6 +306,8 @@ impl<B: Backend> Simulation<B> {
                 limits,
                 mode,
                 &opts.plusargs,
+                names.as_deref(),
+                sources.as_deref(),
             ),
             backend,
         )
@@ -521,7 +544,7 @@ impl<B: Backend> Simulation<B> {
                 if ticks == 0 {
                     // R-14: 実行時に 0 になった遅延も Inactive。
                     self.sched.inactive.push(th);
-                } else if let Some(t) = self.sched.now.checked_add(ticks) {
+                } else if let Some(t) = crate::sched::wake_time(self.sched.now, ticks) {
                     self.sched.schedule_thread_at(th, t);
                 } else {
                     let (mut cx, _) = self.parts(CtxMode::Normal);

@@ -30,7 +30,7 @@ pub mod wait;
 
 pub use ctx::{
     Backend, CtxMode, FuncOutcome, ResolvedPlace, RtCtx, RuntimeError, Suspend, SysArgValue,
-    SysOutcome, ValueMut, ValueRef,
+    SysOut, SysOutcome, ValueMut, ValueRef,
 };
 pub use frame::{FrameArena, FrameError, FrameRef};
 pub use output::{MemorySink, OutputSink, RtDiag, StdSink};

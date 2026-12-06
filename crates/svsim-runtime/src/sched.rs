@@ -34,6 +34,14 @@ use crate::wait::{WaitEntry, WaitList};
 /// 全体の精度 (全モジュールの精度の最小) を 1 とした時刻 (plan.md §6.1)。
 pub type SimTime = u64;
 
+/// `now + delay` の再開時刻。溢れるか、結果が [`SimTime::MAX`] なら `None` (事象は起きない、N-14)。
+///
+/// `SimTime::MAX` を「起きない」側に含めるのは、負の遅延 (§9.4.1: 64 ビットの 2 の補数を符号なしと
+/// して読む) の `#(-1)` が時刻 0 からでも溢れと同じ扱いになるようにするため (test-plan TC70)。
+pub(crate) fn wake_time(now: SimTime, delay: u64) -> Option<SimTime> {
+    now.checked_add(delay).filter(|&t| t != SimTime::MAX)
+}
+
 /// IEEE 1800-2023 §4.4 の領域。M1 で使うのは Active, Inactive, Nba, Postponed (plan.md §6.1)。
 /// PLI 用の領域 (Pre-Active 等) は M9 で足す。
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -604,6 +612,16 @@ impl SchedState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// §9.4.1 / TC70 / N-14: 時刻 0 からの `#(-1)` (2^64-1 刻み) も起きない。
+    #[test]
+    fn wake_time_max_never_happens() {
+        assert_eq!(wake_time(0, u64::MAX), None);
+        assert_eq!(wake_time(1, u64::MAX), None);
+        assert_eq!(wake_time(1, u64::MAX - 1), None);
+        assert_eq!(wake_time(0, u64::MAX - 1), Some(u64::MAX - 1));
+        assert_eq!(wake_time(5, 3), Some(8));
+    }
 
     #[test]
     fn sched_order_parse() {
