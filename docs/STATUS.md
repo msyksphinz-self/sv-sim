@@ -56,10 +56,10 @@
 | M1-T6a | 文のパーサ (波5) | implementer | done |
 | M1-T6b | モジュールのパーサ (波5) | implementer | done |
 | M1-T13 | ランタイムの核 (波4) | implementer | done |
-| M1-T15a | インタプリタ (1) 命令と演算 (波5) | implementer | review |
+| M1-T15a | インタプリタ (1) 命令と演算 (波5) | implementer | done |
 | M1-T16 | システムタスク (波5) | implementer | done |
 | M1-T6ab-fix | T6a/T6b のレビュー指摘の修正 | implementer | done |
-| M1-T23 | システムタスクの引数の表現の拡張 (文字列/スコープ/空/出力/メモリ引数、名前と位置の表示、codes 登録、fmt: None 禁止) | implementer | doing |
+| M1-T23 | システムタスクの引数の表現の拡張 (文字列/スコープ/空/出力/メモリ引数、名前と位置の表示、codes 登録、fmt: None 禁止) + T15a/T16 レビュー指摘 | implementer | done |
 | M1-T6c〜T20 | 波6〜12 (plan.md §13.2) | implementer | todo |
 | M1-TR | テスト実行 | test-runner | todo |
 
@@ -174,6 +174,10 @@
 | 2026-12-06 | $readmem の範囲外 @addr | §21.4 どおりエラーでロード打ち切り (それまでの分は残す)。V-35 で VCS 確認 | マネージャ |
 | 2026-12-06 | T6ab-fix | 関数・タスク本体のネット宣言: 最初の文より前は SY0001+Error、文の後は endtask 忘れとみなして SY0002 で止まる (M-2 と m-5 の折り合い) を了承。関数の空の `()` のみ UN (task t(); は 1364-2005 で合法) | マネージャ |
 | 2026-12-06 | T10 以降への申し送り (深さ) | else-if の連鎖は CST の深さに上限が無い (10 万本で 10 万段の IfStmt)。HIR 以降は else 側の連鎖をループでたどること (再帰禁止)。関数の本体が `;` だけ、旧形式で引数 0 個の関数 (1364-2005 A.2.6) の検査も T10 で | マネージャ |
+| 2026-12-06 | M1-T23 API | MIR: `Body.sys_args: Vec<SysArg>` (`Val/Str/Scope/Empty/Out(Place)/Mem(LocalSigId)`)、`Body.strs`、`SysArgRange`/`StrRange`、`SysArgSlot` に Str/Scope/Empty。表に `ArgDir`。runtime: `SysArgValue::Out(usize)/Mem(SignalId)`、`SysOut { value, written }`、`RtCtx::sys_task/sys_func(.., outs)`、`Simulation::set_interner/set_source_map` (表示専用、スナップショット外)。plan §5.2/§6.2 更新済み | マネージャ |
+| 2026-12-06 | 書式が変数の $sformat | `fmt: None` を許し runtime が実行時に解析 (リテラル書式で None、変数書式で Some は検証器エラー) | マネージャ |
+| 2026-12-06 | T14c への申し送り | 文字列リテラルは Body::strs + SysArg::Str/SysArgSlot::Str。書式中のリテラル引数も Str。書き戻し位置は Out、メモリ位置は Mem (automatic 配列は UN)。合成関数は fmt: Some 必須 | マネージャ |
+| 2026-12-06 | 再開時刻 SimTime::MAX | `now + delay` が溢れる、または結果が SimTime::MAX なら起きない (wake_time)。時刻 0 からの `#(-1)` も TC70 どおり起きない (マネージャ修正) | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
