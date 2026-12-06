@@ -61,12 +61,12 @@
 | M1-T6ab-fix | T6a/T6b のレビュー指摘の修正 | implementer | done |
 | M1-T23 | システムタスクの引数の表現の拡張 (文字列/スコープ/空/出力/メモリ引数、名前と位置の表示、codes 登録、fmt: None 禁止) + T15a/T16 レビュー指摘 | implementer | done |
 | M1-T6c | パーサの回復ゴールド・入れ子・統合テスト、syntax_kind doc (波6) | implementer | done |
-| M1-T10 | HIR と名前解決 (波6) | implementer | doing |
+| M1-T10 | HIR と名前解決 (波6) | implementer | review |
 | M1-T15b | インタプリタ (2) 呼び出し・fork・run_func (波6) | implementer | done |
-| M1-T17 | VCD (波6) | implementer | review |
+| M1-T17 | VCD (波6) | implementer | done |
 | M1-T7 | driver/cli/コーパス runner (M1a 部分)、段階判定 (波7) | implementer | doing |
 | M1-T11〜T20 | 波7〜12 (plan.md §13.2) | implementer | todo |
-| M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類) | implementer | todo |
+| M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類) | implementer | doing |
 | M1-TR | テスト実行 | test-runner | todo |
 
 ## 決定事項ログ
@@ -192,6 +192,9 @@
 | 2026-12-07 | 回復規則 1 の解釈 | 閉じ記号の欠落は、行頭・同期点・EOF の手前なら挿入 (SY0002)、それ以外は読み飛ばし (SY0001)。plan §3.5 の「挿入扱い」をこの意味に読む | マネージャ |
 | 2026-12-07 | endtask 忘れと assign | 本体の文の位置の素の `assign a = b;` は手続き的連続代入 (§10.6.1) として読み、止めない (最初の診断が UN「文 2 つ目」になることは許容)。強度・遅延・括弧外の `,` を持つ assign では止まる | マネージャ |
 | 2026-12-07 | T7 への申し送り | TC28-21 (マクロ展開の中の構文エラーの注記) は syntax が preproc に依存できないため T7 の driver 結合テストで確認する | マネージャ |
+| 2026-12-07 | T17 レビュー | 修正後承認 → 修正済み (VCD の入出力エラーをスロット終わり・終了時に RT0107 で報告、dumplimit はヘッダに数えない、同スロットの値行は SignalId 順、出さない信号は旧値と比べない)。名前の無いスコープの変数は外側の名前付きスコープに出す (VCS 確認候補) | マネージャ |
+| 2026-12-07 | T11 への申し送り | T10 が関数の中のタイミング制御 (SM0016)・関数からのタスク呼び出し (SM0017)・代入の左辺の種類 (SM0018)・システムタスク/関数の引数の個数 (SM0019) を実装済み。T11 は同じ診断を重複して出さない | マネージャ |
+| 2026-12-07 | T18 への申し送り | VCD: driver は `sim.vcd_mut().set_opener(Box::new(FileVcdOpener::new(dir)))` を必ず設定 (しないと書かない)。`--vcd <file>` は dump_all、`--vcd-date` は set_date。T10: driver は preproc の指令の状態表 (timescale/default_nettype 等) を sema の DirectiveTable に写す。フロントエンドとエラボは 2 MiB 以上のスタックのスレッドで | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
