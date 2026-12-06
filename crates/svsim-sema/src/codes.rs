@@ -1,8 +1,112 @@
 //! svsim-sema の診断コードの表 (plan.md §2.7。接頭辞 SM、UN)。
+//!
+//! UN の番号はこの crate では `UN02xx` を使う (マネージャ決定: crate ごとに範囲を分ける。sema は UN2xx)。
+//! `SM00xx` は名前解決と HIR への変換 (M1-T10)。型検査・定数評価 (M1-T11) は `SM01xx` 以降を使う想定。
 
 use svsim_common::diag::DiagCode;
+
+/// 宣言されていない名前 (IEEE 1800-2023 §23.9、§6.10 の暗黙のネットの文脈以外)。
+pub const SM0001: DiagCode = DiagCode("SM0001");
+/// 変数・ネット・パラメータを宣言より前で参照した (plan.md §4.1 R-5。Verilog の宣言前の使用の禁止)。
+pub const SM0002: DiagCode = DiagCode("SM0002");
+/// 同じスコープでの再宣言 (§3.13 の名前空間、§23.2.2.1/§23.2.2.2 のポートの再宣言を含む)。
+pub const SM0003: DiagCode = DiagCode("SM0003");
+/// 暗黙に宣言したネットを、後で明示的に宣言した (§6.10。plan.md §4.1)。
+pub const SM0004: DiagCode = DiagCode("SM0004");
+/// `` `default_nettype none`` の下で暗黙のネットが要る (§6.10、§22.8)。
+pub const SM0005: DiagCode = DiagCode("SM0005");
+/// 同じ名前のモジュールの定義が 2 つある (§3.13 の定義の名前空間)。2 つ目は無視する。
+pub const SM0006: DiagCode = DiagCode("SM0006");
+/// 値として使えない名前 (タスク・関数・ブロック・インスタンスの名前を式で使った)。
+pub const SM0007: DiagCode = DiagCode("SM0007");
+/// 定義されていない関数・タスクの呼び出し (§13)。
+pub const SM0008: DiagCode = DiagCode("SM0008");
+/// 関数とタスクの取り違え (タスクを式で呼んだ、システムタスクを式で使った。§13.3, §13.4, §20)。
+pub const SM0009: DiagCode = DiagCode("SM0009");
+/// ポートの宣言の誤り (§23.2.2: 非 ANSI のポートに方向の宣言が無い、並びに無い名前の方向の宣言、
+/// ANSI と本体のポート宣言の混在、`` `default_nettype none`` で型の無いポート)。
+pub const SM0010: DiagCode = DiagCode("SM0010");
+/// モジュールのインスタンスに名前が無い、または遅延・駆動強度がある (§23.3、A.4.1.1。UDP の形)。
+pub const SM0011: DiagCode = DiagCode("SM0011");
+/// 接続の並びの誤り (位置指定と名前付きの混在、同じ名前の 2 回の接続。§23.3.2、§23.10.2)。
+pub const SM0012: DiagCode = DiagCode("SM0012");
+/// `case` に `default` が 2 つ以上ある (§12.5)。
+pub const SM0013: DiagCode = DiagCode("SM0013");
+/// 手続きの遅延に値が 2 つ以上ある (`#(1, 2)`。§9.4.1 の delay_value は 1 つ)。
+pub const SM0014: DiagCode = DiagCode("SM0014");
+/// automatic 変数を、ノンブロッキング代入の左辺、`$strobe`/`$monitor` の引数で参照した
+/// (§6.21、plan.md §4.4 R-17。条番号は記憶)。
+pub const SM0015: DiagCode = DiagCode("SM0015");
+/// 関数の中のタイミング制御 (`#`、`@`、`wait`、`fork`) (§13.4.4)。
+pub const SM0016: DiagCode = DiagCode("SM0016");
+/// 関数の中からタスクを呼んだ (§13.4.4)。
+pub const SM0017: DiagCode = DiagCode("SM0017");
+/// 代入の左辺の種類の誤り (手続きの代入でネット・パラメータ・イベント、連続代入で変数・パラメータ。
+/// §10.3.1, §10.4)。
+pub const SM0018: DiagCode = DiagCode("SM0018");
+/// システムタスク・関数の引数の個数の誤り (§20, §21。表は svsim-mir の `systask`)。
+pub const SM0019: DiagCode = DiagCode("SM0019");
+/// 利用者の関数・タスクの呼び出しの空の引数 (`f(a, , b)`。1364-2005 は式が必須)。
+pub const SM0020: DiagCode = DiagCode("SM0020");
+/// 警告: システム関数を文として呼んだ (値は捨てる)。
+pub const SM0021: DiagCode = DiagCode("SM0021");
+
+/// M2 のネットの型 (`wand`、`wor`、`tri0`、`tri1`、`trireg`、`supply0`、`supply1`、`triand`、
+/// `trior`、`uwire`。§6.7)。
+pub const UN0201: DiagCode = DiagCode("UN0201");
+/// 強度 (ネットの宣言・連続代入の駆動強度、電荷強度。§28.11。M2)。
+pub const UN0202: DiagCode = DiagCode("UN0202");
+/// ネットの遅延、遅延付きの連続代入 (§6.7, §10.3.3。M2)。
+pub const UN0203: DiagCode = DiagCode("UN0203");
+/// インスタンスの配列 (§23.3.3.5。M2)。
+pub const UN0204: DiagCode = DiagCode("UN0204");
+/// `defparam` (§23.10.1。M2)。
+pub const UN0205: DiagCode = DiagCode("UN0205");
+/// generate・`genvar` (§27。M2)。
+pub const UN0206: DiagCode = DiagCode("UN0206");
+/// ゲートのインスタンス (§28。M2)。
+pub const UN0207: DiagCode = DiagCode("UN0207");
+/// 手続き的連続代入 `assign`/`deassign`/`force`/`release` (§10.6。M2)。
+pub const UN0208: DiagCode = DiagCode("UN0208");
+/// `disable` (§9.6.2。M2)。
+pub const UN0209: DiagCode = DiagCode("UN0209");
+/// ノンブロッキング代入の代入内イベント制御、代入内の `repeat (n) @(...)` (§9.4.5。M2、N-11)。
+pub const UN0210: DiagCode = DiagCode("UN0210");
+/// モジュールの `inout` ポート (§23.2.2。双方向は M2)。
+pub const UN0211: DiagCode = DiagCode("UN0211");
+/// automatic 変数の変化待ち (イベント式、`wait` の条件、`@*` の対象。plan.md §4.4 N-2、Q2-1。M3/M7)。
+pub const UN0212: DiagCode = DiagCode("UN0212");
+/// 未対応のシステムタスク・関数 (表で未対応のもの、表に無いもの。plan.md §1.3)。
+pub const UN0213: DiagCode = DiagCode("UN0213");
+/// SystemVerilog の関数・タスクの形 (入力の無い関数、本体が `;` だけの関数、関数の
+/// `output`/`inout` 引数。1364-2005 A.2.6、§10.4.1。M3)。
+pub const UN0214: DiagCode = DiagCode("UN0214");
+/// SystemVerilog の式・名前の形 (未知の演算子、階層名の途中の選択、packed の 2 次元以上 等。M3)。
+pub const UN0215: DiagCode = DiagCode("UN0215");
 
 /// この crate の全診断コード。一意性は svsim-driver の単体テストで全 crate の表を集めて検査する (plan.md §2.7)。
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
-pub const ALL: &[DiagCode] = &[];
+pub const ALL: &[DiagCode] = &[
+    SM0001, SM0002, SM0003, SM0004, SM0005, SM0006, SM0007, SM0008, SM0009, SM0010, SM0011, SM0012,
+    SM0013, SM0014, SM0015, SM0016, SM0017, SM0018, SM0019, SM0020, SM0021, UN0201, UN0202, UN0203,
+    UN0204, UN0205, UN0206, UN0207, UN0208, UN0209, UN0210, UN0211, UN0212, UN0213, UN0214, UN0215,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_unique_and_well_formed() {
+        let mut v: Vec<&str> = ALL.iter().map(|c| c.0).collect();
+        for c in &v {
+            assert!(c.starts_with("SM00") || c.starts_with("UN02"), "{c}");
+            assert_eq!(c.len(), 6);
+        }
+        let n = v.len();
+        v.sort_unstable();
+        v.dedup();
+        assert_eq!(v.len(), n);
+    }
+}

@@ -650,6 +650,7 @@ dependencies = [
  "svsim-common",
  "svsim-logic",
  "svsim-mir",
+ "svsim-preproc",
  "svsim-syntax",
 ]
 

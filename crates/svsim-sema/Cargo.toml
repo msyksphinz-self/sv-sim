@@ -12,5 +12,9 @@ svsim-logic.workspace = true
 svsim-syntax.workspace = true
 svsim-mir.workspace = true
 
+[dev-dependencies]
+# テストで CST を作るため (plan.md §13.3 T10/T11: svsim_preproc と parse_file を直接呼ぶ。driver には依存しない、R-11)
+svsim-preproc.workspace = true
+
 [lints]
 workspace = true

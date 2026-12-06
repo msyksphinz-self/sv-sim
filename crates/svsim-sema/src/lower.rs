@@ -1,1 +1,2197 @@
 //! CST → HIR の変換 (plan.md §4.1、M1-T10)。
+//!
+//! 入口は [`lower_design`] (と、`-y`/`-v` で後からモジュールを足すための [`lower_into`])。
+//! モジュールごとに、パス 1 (宣言を集める、`resolve.rs`) の後でパス 2 (この file) がモジュール項目を
+//! 出現順に HIR にする。名前の解決と前方参照の規則は `resolve.rs` の doc を参照。
+//!
+//! # この段階で出す診断 (codes.rs)
+//! - 名前解決: 未宣言 (`SM0001`)、宣言前の参照 (`SM0002`)、再宣言 (`SM0003`)、暗黙のネットの後の
+//!   明示的な宣言 (`SM0004`)、`` `default_nettype none`` (`SM0005`)、モジュールの重複 (`SM0006`) 等。
+//! - 「構文のみ」(plan.md §1.3) の構文の `UN02xx` (B-7)。
+//! - automatic 変数の参照の制限 (R-17: `SM0015`) と、automatic 変数の変化待ち (N-2: `UN0212`)。
+//! - 構造の検査 (plan.md §4.4 のうち名前が分かれば決まるもの): 関数の中のタイミング制御 (`SM0016`)・
+//!   タスク呼び出し (`SM0017`)、代入の左辺の種類 (`SM0018`)。
+//!
+//! # 深さ
+//! `if`/`else if` の連鎖は CST で非常に深い入れ子になりうる (10 万段) ので、else 側はループで
+//! たどり、HIR では [`StmtKind::If`] の `arms` に平らに並べる。それ以外の文の入れ子はパーサの
+//! `max_nesting`、式の木の深さは `max_expr_depth` で抑えられているので再帰でたどる
+//! (driver は大きなスタックのスレッドで実行する。plan.md §7.1、N-5)。
+
+use std::collections::HashMap;
+
+use svsim_common::diag::{DiagCode, DiagSink, Diagnostic, Label};
+use svsim_common::intern::{Interner, Symbol};
+use svsim_common::source::{SourceMap, Span};
+use svsim_common::{Idx, IndexVec};
+use svsim_mir::{ArgKind, ArgRule, Support, SysFuncId, SysTaskId, TaskExec};
+use svsim_syntax::ast::AstNode;
+use svsim_syntax::ast::expr::{
+    ArgList, DataType, Delay, Expr as AExpr, HierNameExpr, LiteralExpr, NetDecl, ParamDecl, Range,
+    SystemCallExpr, VarDecl,
+};
+use svsim_syntax::ast::module::{
+    Connection, ContinuousAssign, Declarator, FunctionDecl, ModuleDecl, ModuleInstantiation,
+    ModuleItem, PortDecl, SourceText, TaskDecl,
+};
+use svsim_syntax::ast::stmt::{
+    EdgeKind, EventControl, RepeatEventControl, Stmt as AStmt, StmtView, VariableAssign,
+};
+use svsim_syntax::cst::{NodeId, NodeRef, SyntaxTree, TokenRef};
+use svsim_syntax::keywords::Keyword;
+use svsim_syntax::syntax_kind::SyntaxKind;
+use svsim_syntax::token::{Punct, TokenKind};
+
+use crate::codes;
+use crate::hir::*;
+use crate::resolve::{NO_STMT, ansi_effective, net_kind, tf_effective};
+
+// ------------------------------------------------------------------------------------------------
+// 入力と入口
+// ------------------------------------------------------------------------------------------------
+
+/// トークン位置 → 指令の状態の表 (preproc の `DirectiveStateTable` を driver が写したもの。
+/// sema は preproc に依存しない、plan.md §2.1)。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectiveTable {
+    entries: Vec<(u32, ModuleDirectives)>,
+}
+
+impl Default for DirectiveTable {
+    fn default() -> Self {
+        DirectiveTable::new(ModuleDirectives::default())
+    }
+}
+
+impl DirectiveTable {
+    /// ファイルの始まりの状態だけの表。
+    pub fn new(initial: ModuleDirectives) -> Self {
+        DirectiveTable {
+            entries: vec![(0, initial)],
+        }
+    }
+
+    /// トークンの添字 `token_index` から状態 `st` になったことを記録する (添字は昇順に足すこと)。
+    pub fn push(&mut self, token_index: u32, st: ModuleDirectives) {
+        debug_assert!(self.entries.last().is_none_or(|e| e.0 <= token_index));
+        self.entries.push((token_index, st));
+    }
+
+    /// トークン `token_index` の位置で有効な状態。
+    pub fn at(&self, token_index: u32) -> ModuleDirectives {
+        let k = self.entries.partition_point(|&(i, _)| i <= token_index);
+        self.entries[k.max(1) - 1].1
+    }
+}
+
+/// 1 ファイルの入力。
+#[derive(Clone, Copy, Debug)]
+pub struct FileInput<'a> {
+    /// パース結果。
+    pub tree: &'a SyntaxTree,
+    /// 指令の状態の表 (モジュールの `module` キーワードの位置で引く)。
+    pub directives: &'a DirectiveTable,
+}
+
+/// 全ファイルを HIR にする (plan.md §4.1)。
+///
+/// 診断は `diags` に出す。誤りがあっても HIR は返す (誤りの部分は `Error`)。最後に、同じ HIR の中の
+/// モジュールのインスタンスが UDP の形 (名前なし・遅延・強度) でないかを検査する (`SM0011`)。
+pub fn lower_design(
+    files: &[FileInput<'_>],
+    sm: &SourceMap,
+    interner: &mut Interner,
+    diags: &mut DiagSink,
+) -> Hir {
+    let mut hir = Hir::default();
+    lower_into(&mut hir, files, sm, interner, diags);
+    check_instance_forms(&hir, interner, diags);
+    hir
+}
+
+/// `hir` にファイルのモジュールを足す (エラボが `-y`/`-v` で後から読んだファイルにも使う)。
+/// 同じ名前のモジュールが既にあれば `SM0006` を出して足さない。インスタンスの形の検査
+/// ([`check_instance_forms`]) はしない (呼び出し側が [`InstanceDef::udp_only_form`] で行う)。
+pub fn lower_into(
+    hir: &mut Hir,
+    files: &[FileInput<'_>],
+    sm: &SourceMap,
+    interner: &mut Interner,
+    diags: &mut DiagSink,
+) {
+    for f in files {
+        let Some(st) = SourceText::cast(f.tree.root()) else {
+            continue;
+        };
+        for md in st.modules() {
+            let Some(name_tok) = md.name() else { continue };
+            let kw_pos = md
+                .syntax()
+                .child_tokens()
+                .find(|t| {
+                    matches!(
+                        t.kind(),
+                        TokenKind::Kw(Keyword::Module | Keyword::Macromodule)
+                    )
+                })
+                .map_or(0, |t| t.id().as_u32());
+            let dirs = f.directives.at(kw_pos);
+            let m = lower_module(md, name_tok, dirs, f.tree, sm, interner, diags);
+            if let Some(&old) = hir.by_name.get(&m.name) {
+                let n = interner.resolve(m.name).to_owned();
+                diags.emit(
+                    Diagnostic::error(format!("module `{n}` is defined more than once"))
+                        .with_code(codes::SM0006)
+                        .with_label(Label::primary(m.span, "redefined here"))
+                        .with_label(Label::secondary(hir.modules[old].span, "first definition")),
+                );
+                continue;
+            }
+            let id = hir.modules.push(m);
+            hir.by_name.insert(hir.modules[id].name, id);
+        }
+    }
+}
+
+/// HIR の中のモジュールのインスタンスで、UDP にしか書けない形 (名前なし、遅延、駆動強度) のものを
+/// `SM0011` にする (§23.3、A.4.1.1。STATUS 2026-12-06「T10 への申し送り」)。モジュールとして解決
+/// できない名前は検査しない (未定義のモジュールの扱いはエラボ、plan.md §4.5)。
+pub fn check_instance_forms(hir: &Hir, interner: &Interner, diags: &mut DiagSink) {
+    for m in hir.modules.iter() {
+        for inst in &m.instances {
+            if hir.module_by_name(inst.module).is_none() {
+                continue;
+            }
+            if let Some((what, span)) = inst.udp_only_form() {
+                let n = interner.resolve(inst.module);
+                diags.emit(
+                    Diagnostic::error(format!(
+                        "instance of module `{n}` has {what} (allowed only for UDP instances)"
+                    ))
+                    .with_code(codes::SM0011)
+                    .with_label(Label::primary(span, "")),
+                );
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// 変換の状態
+// ------------------------------------------------------------------------------------------------
+
+/// 宣言ごとの補助情報 (変換中だけ使う)。
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct DeclAux {
+    /// 宣言の位置 (名前のトークンの添字)。前方参照の判定に使う。
+    pub pos: u32,
+    /// モジュールのポート (方向の宣言あり)。
+    pub has_port: bool,
+    /// ネット・変数の宣言がある (非 ANSI のポートとまとめたもの)。
+    pub has_data: bool,
+    /// ポートの宣言にネット・変数の型を書いた。
+    pub port_typed: bool,
+    /// ANSI のポート。
+    pub ansi: bool,
+}
+
+/// 名前を引く文脈。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum NameCtx {
+    /// 値。
+    Value,
+    /// 暗黙のネットを作ってよい位置 (ポートの接続、連続代入の左辺。§6.10)。
+    ImplicitNet,
+    /// システムタスクのスコープ引数 (`$dumpvars(0, tb)`)。解決できない名前はエラボに回す。
+    ScopeArg,
+    /// 非 ANSI のポートの並び (前方参照の規則を見ない。§23.2.2.1)。
+    PortList,
+}
+
+/// モジュール 1 個の変換の状態。
+pub(crate) struct Cx<'a> {
+    pub sm: &'a SourceMap,
+    pub interner: &'a mut Interner,
+    pub diags: &'a mut DiagSink,
+    /// 作っているモジュール。
+    pub m: ModuleDef,
+    /// 宣言の補助情報 (`m.decls` と同じ添字)。
+    pub aux: IndexVec<DeclId, DeclAux>,
+    /// 宣言子などのノード → 宣言 (パス 1 で作る)。
+    pub node_decl: HashMap<NodeId, DeclId>,
+    /// 名前付きブロックのノード → スコープ。
+    pub node_scope: HashMap<NodeId, ScopeId>,
+    /// 関数・タスクのノード → ID。
+    pub node_subr: HashMap<NodeId, SubrId>,
+    /// インスタンスの名前の位置 (パス 1 の出現順 = `m.instances` の順)。
+    pub inst_spans: Vec<Span>,
+    /// 今のスコープ。
+    pub scope: ScopeId,
+    /// 今の関数・タスク。
+    pub cur_subr: Option<SubrId>,
+    /// 誤りの式・文に付ける位置 (今の構文)。
+    pub here: Span,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_module(
+    md: ModuleDecl<'_>,
+    name_tok: TokenRef<'_>,
+    dirs: ModuleDirectives,
+    tree: &SyntaxTree,
+    sm: &SourceMap,
+    interner: &mut Interner,
+    diags: &mut DiagSink,
+) -> ModuleDef {
+    let span = md.syntax().span().unwrap_or(name_tok.span());
+    let name = crate::resolve::ident_sym(sm, interner, name_tok);
+    let mut cx = Cx {
+        sm,
+        interner,
+        diags,
+        m: ModuleDef {
+            name,
+            span: name_tok.span(),
+            decl_span: span,
+            file: tree.file,
+            is_macromodule: md.is_macromodule(),
+            timescale: dirs.timescale,
+            default_nettype: dirs.default_nettype,
+            celldefine: dirs.celldefine,
+            unconnected_drive: dirs.unconnected_drive,
+            params: Vec::new(),
+            has_param_port_list: false,
+            port_style: PortStyle::None,
+            ports: Vec::new(),
+            decls: IndexVec::new(),
+            scopes: IndexVec::new(),
+            exprs: IndexVec::new(),
+            stmts: IndexVec::new(),
+            procs: Vec::new(),
+            cont_assigns: Vec::new(),
+            instances: Vec::new(),
+            subrs: IndexVec::new(),
+        },
+        aux: IndexVec::new(),
+        node_decl: HashMap::new(),
+        node_scope: HashMap::new(),
+        node_subr: HashMap::new(),
+        inst_spans: Vec::new(),
+        scope: MODULE_SCOPE,
+        cur_subr: None,
+        here: span,
+    };
+    cx.m.scopes.push(Scope::new(
+        ScopeKind::Module,
+        None,
+        Some(name),
+        span,
+        Lifetime::Static,
+    ));
+    cx.collect_module(md);
+    cx.lower_module_body(md);
+    cx.m
+}
+
+// ------------------------------------------------------------------------------------------------
+// パス 2: モジュール
+// ------------------------------------------------------------------------------------------------
+
+impl Cx<'_> {
+    // ---- 診断の補助 ----
+
+    pub(crate) fn error(&mut self, code: DiagCode, span: Span, msg: impl Into<String>) {
+        self.diags.emit(
+            Diagnostic::error(msg)
+                .with_code(code)
+                .with_label(Label::primary(span, "")),
+        );
+    }
+
+    /// 未対応 (`UN`) の診断。メッセージに回す先のマイルストーンを書く (plan.md §2.7)。
+    pub(crate) fn unsupported(&mut self, code: DiagCode, span: Span, what: &str, until: &str) {
+        self.error(
+            code,
+            span,
+            format!("{what} is not supported yet (planned for {until})"),
+        );
+    }
+
+    fn name_str(&self, s: Symbol) -> String {
+        self.interner.resolve(s).to_owned()
+    }
+
+    fn span_of(&self, n: NodeRef<'_>) -> Span {
+        n.span().unwrap_or(self.here)
+    }
+
+    fn push_expr(&mut self, kind: ExprKind, span: Span) -> ExprId {
+        self.m.exprs.push(Expr { kind, span })
+    }
+
+    fn push_stmt(&mut self, kind: StmtKind, span: Span) -> StmtId {
+        self.m.stmts.push(Stmt { kind, span })
+    }
+
+    fn error_expr(&mut self) -> ExprId {
+        let h = self.here;
+        self.push_expr(ExprKind::Error, h)
+    }
+
+    // ---- モジュールの本体 ----
+
+    fn lower_module_body(&mut self, md: ModuleDecl<'_>) {
+        // ヘッダのパラメータ
+        if let Some(pp) = md.param_ports() {
+            for pd in pp.decls() {
+                self.lower_param_decl(pd);
+            }
+        }
+        // ANSI のポート
+        if let Some(pl) = md.ports()
+            && pl.is_ansi()
+        {
+            for e in ansi_effective(pl) {
+                let n = e.port.syntax();
+                self.here = self.span_of(n);
+                let Some(&d) = self.node_decl.get(&n.id()) else {
+                    continue;
+                };
+                if e.dir == PortDir::Inout {
+                    let h = self.here;
+                    self.unsupported(codes::UN0211, h, "an `inout` module port", "M2");
+                }
+                if let Some(k) = e.net.and_then(net_kind)
+                    && !k.is_m1()
+                {
+                    let h = self.here;
+                    self.unsupported(codes::UN0201, h, &format!("`{k:?}` net type"), "M2");
+                }
+                let ty = self.data_type(e.dt, e.port.dims());
+                self.m.decls[d].ty = ty;
+                if let Some(init) = e.port.init() {
+                    let i = self.expr(Some(init), NameCtx::Value);
+                    self.m.decls[d].init = Some(i);
+                }
+                let span = self.m.decls[d].span;
+                let r = self.push_expr(ExprKind::Name(d), span);
+                self.m.ports.push(PortDef {
+                    name: Some(self.m.decls[d].name),
+                    dir: e.dir,
+                    expr: Some(r),
+                    decl: Some(d),
+                    span: self.here,
+                });
+            }
+        }
+        // 本体の項目
+        for item in md.items() {
+            self.here = self.span_of(item.syntax());
+            self.scope = MODULE_SCOPE;
+            self.cur_subr = None;
+            self.lower_item(item);
+        }
+        // 非 ANSI のポートの並び
+        self.scope = MODULE_SCOPE;
+        self.lower_nonansi_ports(md);
+    }
+
+    fn lower_item(&mut self, item: ModuleItem<'_>) {
+        let h = self.here;
+        match item {
+            ModuleItem::ParamDecl(pd) => self.lower_param_decl(pd),
+            ModuleItem::NetDecl(nd) => self.lower_net_decl(nd),
+            ModuleItem::VarDecl(vd) => self.lower_var_decl(vd),
+            ModuleItem::PortDecl(pd) => self.lower_module_port_decl(pd),
+            ModuleItem::GenvarDecl(_) => self.unsupported(codes::UN0206, h, "`genvar`", "M2"),
+            ModuleItem::Specparam(_) | ModuleItem::SpecifyBlock(_) => {}
+            ModuleItem::ContinuousAssign(ca) => self.lower_cont_assign(ca),
+            ModuleItem::Initial(i) => {
+                let body = self.stmt(i.body());
+                self.m.procs.push(ProcDef {
+                    kind: ProcKind::Initial,
+                    body,
+                    span: h,
+                });
+            }
+            ModuleItem::Always(a) => {
+                let body = self.stmt(a.body());
+                self.m.procs.push(ProcDef {
+                    kind: ProcKind::Always,
+                    body,
+                    span: h,
+                });
+            }
+            ModuleItem::ModuleInstantiation(mi) => self.lower_instantiation(mi),
+            ModuleItem::GateInstantiation(_) => {
+                self.unsupported(codes::UN0207, h, "gate instantiation", "M2")
+            }
+            ModuleItem::Defparam(_) => self.unsupported(codes::UN0205, h, "`defparam`", "M2"),
+            ModuleItem::GenerateRegion(_)
+            | ModuleItem::LoopGenerate(_)
+            | ModuleItem::IfGenerate(_)
+            | ModuleItem::CaseGenerate(_)
+            | ModuleItem::GenerateBlock(_) => self.unsupported(codes::UN0206, h, "generate", "M2"),
+            ModuleItem::FunctionDecl(f) => self.lower_subr(f.syntax()),
+            ModuleItem::TaskDecl(t) => self.lower_subr(t.syntax()),
+        }
+    }
+
+    // ---- 宣言 ----
+
+    /// 型の部分と unpacked の次元から [`HirType`] を作る。
+    fn data_type<'t>(
+        &mut self,
+        dt: Option<DataType<'t>>,
+        dims: impl Iterator<Item = Range<'t>>,
+    ) -> HirType {
+        let mut ty = HirType::implicit();
+        if let Some(dt) = dt {
+            ty.span = dt.syntax().span();
+            ty.base = match dt.keyword() {
+                Some(Keyword::Reg) => BaseType::Reg,
+                Some(Keyword::Integer) => BaseType::Integer,
+                Some(Keyword::Time) => BaseType::Time,
+                Some(Keyword::Real) => BaseType::Real,
+                Some(Keyword::Realtime) => BaseType::Realtime,
+                _ => BaseType::Implicit,
+            };
+            ty.signing = dt.signing();
+            let mut rs = dt.ranges();
+            if let Some(r) = rs.next() {
+                ty.packed = Some(self.range(r));
+            }
+            if let Some(r) = rs.next() {
+                let s = self.span_of(r.syntax());
+                self.unsupported(
+                    codes::UN0215,
+                    s,
+                    "SystemVerilog multiple packed dimensions",
+                    "M3",
+                );
+            }
+        }
+        for r in dims {
+            let hr = self.range(r);
+            ty.unpacked.push(hr);
+        }
+        ty
+    }
+
+    fn range(&mut self, r: Range<'_>) -> HirRange {
+        let span = self.span_of(r.syntax());
+        let left = self.expr(r.left(), NameCtx::Value);
+        let right = self.expr(r.right(), NameCtx::Value);
+        HirRange { left, right, span }
+    }
+
+    /// 宣言子 1 個の型と初期値を入れる (パス 1 で宣言を作ったものだけ)。
+    fn fill_declarator(&mut self, node: NodeRef<'_>, dt: Option<DataType<'_>>) {
+        let Some(dd) = Declarator::cast(node) else {
+            return;
+        };
+        let Some(&d) = self.node_decl.get(&node.id()) else {
+            // 再宣言などで宣言を作らなかったもの。式だけ解決して診断を出す。
+            if let Some(init) = dd.init() {
+                self.expr(Some(init), NameCtx::Value);
+            }
+            return;
+        };
+        let ty = self.data_type(dt, dd.dims());
+        self.m.decls[d].ty = ty;
+        if let Some(init) = dd.init() {
+            let i = self.expr(Some(init), NameCtx::Value);
+            self.m.decls[d].init = Some(i);
+        }
+    }
+
+    fn lower_param_decl(&mut self, pd: ParamDecl<'_>) {
+        for decl in pd.declarators() {
+            self.fill_declarator(decl, pd.data_type());
+        }
+    }
+
+    fn lower_net_decl(&mut self, nd: NetDecl<'_>) {
+        let h = self.here;
+        if let Some(k) = nd.net_type().and_then(net_kind)
+            && !k.is_m1()
+        {
+            let n = format!("`{}` net", format!("{k:?}").to_lowercase());
+            self.unsupported(codes::UN0201, h, &n, "M2");
+        }
+        if let Some(s) = nd.strength() {
+            let sp = self.span_of(s);
+            self.unsupported(codes::UN0202, sp, "net strength", "M2");
+        }
+        if let Some(dl) = nd.delay() {
+            let sp = self.span_of(dl.syntax());
+            self.unsupported(codes::UN0203, sp, "net delay", "M2");
+        }
+        for decl in nd.declarators() {
+            self.fill_declarator(decl, nd.data_type());
+        }
+    }
+
+    fn lower_var_decl(&mut self, vd: VarDecl<'_>) {
+        for decl in vd.declarators() {
+            self.fill_declarator(decl, vd.data_type());
+        }
+    }
+
+    fn lower_module_port_decl(&mut self, pd: PortDecl<'_>) {
+        let h = self.here;
+        if pd.direction() == Some(svsim_syntax::ast::module::Direction::Inout) {
+            self.unsupported(codes::UN0211, h, "an `inout` module port", "M2");
+        }
+        if let Some(k) = pd.net_type().and_then(net_kind)
+            && !k.is_m1()
+        {
+            let n = format!("`{}` net", format!("{k:?}").to_lowercase());
+            self.unsupported(codes::UN0201, h, &n, "M2");
+        }
+        for dd in pd.declarators() {
+            let Some(&d) = self.node_decl.get(&dd.syntax().id()) else {
+                continue;
+            };
+            let ty = self.data_type(pd.data_type(), dd.dims());
+            if self.aux[d].has_data {
+                if let DeclRole::Port { port_ty, .. } = &mut self.m.decls[d].role {
+                    *port_ty = Some(ty);
+                }
+            } else {
+                self.m.decls[d].ty = ty;
+            }
+            if let Some(init) = dd.init() {
+                let i = self.expr(Some(init), NameCtx::Value);
+                self.m.decls[d].init = Some(i);
+            }
+        }
+    }
+
+    /// 非 ANSI のポートの並び (§23.2.2.1)。並びの名前は本体の方向の宣言と対応付ける。
+    fn lower_nonansi_ports(&mut self, md: ModuleDecl<'_>) {
+        let mut used: Vec<bool> = vec![false; self.m.decls.len()];
+        if self.m.port_style == PortStyle::NonAnsi
+            && let Some(pl) = md.ports()
+        {
+            for p in pl.ports() {
+                let span = self.span_of(p.syntax());
+                self.here = span;
+                let explicit = p.explicit_name().map(|t| self.tok_sym(t));
+                let Some(e) = p.expr() else {
+                    self.m.ports.push(PortDef {
+                        name: explicit,
+                        dir: PortDir::Input,
+                        expr: None,
+                        decl: None,
+                        span,
+                    });
+                    continue;
+                };
+                let id = self.expr(Some(e), NameCtx::PortList);
+                let mut roots = Vec::new();
+                self.lvalue_roots(id, &mut roots);
+                let mut dir: Option<PortDir> = None;
+                for (d, sp) in &roots {
+                    used[d.index()] = true;
+                    let role_dir = match &self.m.decls[*d].role {
+                        DeclRole::Port { dir: pd, .. } => Some(*pd),
+                        _ => None,
+                    };
+                    match role_dir {
+                        Some(pd) => {
+                            if dir.is_some_and(|x| x != pd) {
+                                self.error(
+                                    codes::SM0010,
+                                    span,
+                                    "a port expression mixes declarations of different directions",
+                                );
+                            }
+                            dir.get_or_insert(pd);
+                        }
+                        None => {
+                            let n = self.name_str(self.m.decls[*d].name);
+                            self.error(
+                                codes::SM0010,
+                                *sp,
+                                format!(
+                                    "port `{n}` has no direction declaration in the module body"
+                                ),
+                            );
+                        }
+                    }
+                }
+                let simple = match &self.m.exprs[id].kind {
+                    ExprKind::Name(d) => Some(*d),
+                    _ => None,
+                };
+                self.m.ports.push(PortDef {
+                    name: explicit.or(simple.map(|d| self.m.decls[d].name)),
+                    dir: dir.unwrap_or(PortDir::Input),
+                    expr: Some(id),
+                    decl: simple,
+                    span,
+                });
+            }
+        }
+        // 方向を宣言したが並びに無い名前
+        let ds: Vec<DeclId> = self.m.scopes[MODULE_SCOPE].decls.clone();
+        for d in ds {
+            if self.aux[d].has_port && !self.aux[d].ansi && !used[d.index()] {
+                let n = self.name_str(self.m.decls[d].name);
+                let s = self.m.decls[d].span;
+                self.error(
+                    codes::SM0010,
+                    s,
+                    format!("`{n}` is declared as a port but is not in the module's port list"),
+                );
+            }
+        }
+    }
+
+    // ---- 連続代入 ----
+
+    fn lower_cont_assign(&mut self, ca: ContinuousAssign<'_>) {
+        let h = self.here;
+        if let Some(s) = ca.strength() {
+            let sp = self.span_of(s);
+            self.unsupported(
+                codes::UN0202,
+                sp,
+                "drive strength on a continuous assignment",
+                "M2",
+            );
+        }
+        if let Some(d) = ca.delay() {
+            let sp = self.span_of(d.syntax());
+            self.unsupported(codes::UN0203, sp, "a delayed continuous assignment", "M2");
+        }
+        for na in ca.assigns() {
+            let span = na.syntax().span().unwrap_or(h);
+            self.here = span;
+            let l = na.lhs();
+            let ctx = if matches!(l, Some(AExpr::Name(_))) {
+                NameCtx::ImplicitNet
+            } else {
+                NameCtx::Value
+            };
+            let lhs = self.expr(l, ctx);
+            let rhs = self.expr(na.rhs(), NameCtx::Value);
+            self.check_lvalue(lhs, false);
+            self.m.cont_assigns.push(ContAssign { lhs, rhs, span });
+        }
+    }
+
+    // ---- インスタンス ----
+
+    fn lower_instantiation(&mut self, mi: ModuleInstantiation<'_>) {
+        let Some(mt) = mi.module_name() else { return };
+        let module = self.tok_sym(mt);
+        let params = mi
+            .param_values()
+            .map(|pv| self.conns(pv.connections(), false));
+        let delay = mi.delay().map(|d| self.span_of(d.syntax()));
+        let strength = mi.strength().map(|s| self.span_of(s));
+        for hi in mi.instances() {
+            let span = self.span_of(hi.syntax());
+            self.here = span;
+            if let Some(a) = hi.array() {
+                let sp = self.span_of(a.syntax());
+                self.unsupported(codes::UN0204, sp, "an array of instances", "M2");
+            }
+            let name = hi.name().map(|t| self.tok_sym(t));
+            let ports = self.conns(hi.connections(), true);
+            self.m.instances.push(InstanceDef {
+                module,
+                module_span: mt.span(),
+                name,
+                span: hi.name().map_or(span, |t| t.span()),
+                params: params.clone(),
+                ports,
+                delay,
+                strength,
+            });
+        }
+    }
+
+    /// 接続の並び (§23.3.2、§23.10.2)。`ports` ならポートの接続 (単純な名前は暗黙のネットになりうる)。
+    fn conns<'t>(&mut self, it: impl Iterator<Item = Connection<'t>>, ports: bool) -> Conns {
+        let mut ordered: Vec<Option<ExprId>> = Vec::new();
+        let mut named: Vec<NamedConn> = Vec::new();
+        let mut mixed = false;
+        for c in it {
+            let ctx_of = |e: &Option<AExpr<'_>>| {
+                if ports && matches!(e, Some(AExpr::Name(_))) {
+                    NameCtx::ImplicitNet
+                } else {
+                    NameCtx::Value
+                }
+            };
+            match c {
+                Connection::Ordered(o) => {
+                    if !named.is_empty() {
+                        mixed = true;
+                    }
+                    let e = o.expr();
+                    let id = e.map(|x| self.expr(Some(x), ctx_of(&Some(x))));
+                    ordered.push(id);
+                }
+                Connection::Named(n) => {
+                    if !ordered.is_empty() {
+                        mixed = true;
+                    }
+                    if n.is_unsupported() {
+                        continue;
+                    }
+                    let Some(t) = n.name() else { continue };
+                    let name = self.tok_sym(t);
+                    let e = n.expr();
+                    let expr = e.map(|x| self.expr(Some(x), ctx_of(&Some(x))));
+                    if let Some(prev) = named.iter().find(|p| p.name == name) {
+                        let ps = prev.name_span;
+                        let s = self.name_str(name);
+                        self.diags.emit(
+                            Diagnostic::error(format!("`{s}` is connected more than once"))
+                                .with_code(codes::SM0012)
+                                .with_label(Label::primary(t.span(), ""))
+                                .with_label(Label::secondary(ps, "first connection")),
+                        );
+                    }
+                    named.push(NamedConn {
+                        name,
+                        name_span: t.span(),
+                        expr,
+                        span: self.span_of(n.syntax()),
+                    });
+                }
+            }
+        }
+        if mixed {
+            let h = self.here;
+            self.error(
+                codes::SM0012,
+                h,
+                "ordered and named connections cannot be mixed in one list",
+            );
+        }
+        if named.is_empty() {
+            Conns::Ordered(ordered)
+        } else {
+            Conns::Named(named)
+        }
+    }
+
+    // ---- 関数・タスク ----
+
+    fn lower_subr(&mut self, node: NodeRef<'_>) {
+        let Some(&s) = self.node_subr.get(&node.id()) else {
+            return;
+        };
+        let sc = self.m.subrs[s].scope;
+        self.scope = sc;
+        self.cur_subr = Some(s);
+        let kind = self.m.subrs[s].kind;
+        let (ports, decls, body, ret_dt) = match kind {
+            SubrKind::Function => {
+                let f = FunctionDecl::cast(node).expect("FunctionDecl");
+                (
+                    f.ports(),
+                    f.decls().collect::<Vec<_>>(),
+                    f.stmts().next(),
+                    f.return_type(),
+                )
+            }
+            SubrKind::Task => {
+                let t = TaskDecl::cast(node).expect("TaskDecl");
+                (
+                    t.ports(),
+                    t.decls().collect::<Vec<_>>(),
+                    t.stmts().next(),
+                    None,
+                )
+            }
+        };
+        if let Some(r) = self.m.subrs[s].ret {
+            let ty = self.data_type(ret_dt, std::iter::empty());
+            self.m.decls[r].ty = ty;
+        }
+        if let Some(list) = ports {
+            for (it, _, dt) in tf_effective(list) {
+                let Some(&d) = self.node_decl.get(&it.syntax().id()) else {
+                    continue;
+                };
+                self.m.decls[d].kind = Self::var_kind(dt);
+                let ty = self.data_type(dt, it.dims());
+                self.m.decls[d].ty = ty;
+            }
+        }
+        for dn in decls {
+            self.here = self.span_of(dn);
+            match dn.kind() {
+                SyntaxKind::PortDecl => {
+                    let pd = PortDecl::cast(dn).expect("PortDecl");
+                    if pd.net_type().is_some() {
+                        let h = self.here;
+                        self.error(
+                            codes::SM0010,
+                            h,
+                            "a function or task argument cannot have a net type",
+                        );
+                    }
+                    for dd in pd.declarators() {
+                        let Some(&d) = self.node_decl.get(&dd.syntax().id()) else {
+                            continue;
+                        };
+                        let ty = self.data_type(pd.data_type(), dd.dims());
+                        self.m.decls[d].ty = ty;
+                    }
+                }
+                SyntaxKind::VarDecl => self.lower_var_decl(VarDecl::cast(dn).expect("VarDecl")),
+                SyntaxKind::ParamDecl => {
+                    self.lower_param_decl(ParamDecl::cast(dn).expect("ParamDecl"))
+                }
+                _ => {}
+            }
+        }
+        self.here = self.m.subrs[s].decl_span;
+        if kind == SubrKind::Function {
+            self.check_function_form(s, body);
+        }
+        let b = self.stmt(body);
+        self.m.subrs[s].body = b;
+        debug_assert_ne!(self.m.subrs[s].body, NO_STMT);
+        self.scope = MODULE_SCOPE;
+        self.cur_subr = None;
+    }
+
+    /// Verilog-2005 の関数の形 (1364-2005 A.2.6、§10.4.1): 入力が 1 つ以上、引数は `input` だけ、
+    /// 本体の文は `;` でない。外れるものは SystemVerilog の形なので `UN0214` (M3)。
+    fn check_function_form(&mut self, s: SubrId, body: Option<AStmt<'_>>) {
+        let span = self.m.subrs[s].span;
+        let args = self.m.subrs[s].args.clone();
+        let mut inputs = 0;
+        for d in args {
+            if let DeclRole::SubrArg { dir, .. } = self.m.decls[d].role {
+                if dir == PortDir::Input {
+                    inputs += 1;
+                } else {
+                    let sp = self.m.decls[d].span;
+                    self.unsupported(
+                        codes::UN0214,
+                        sp,
+                        "SystemVerilog `output`/`inout` function argument",
+                        "M3",
+                    );
+                }
+            }
+        }
+        if inputs == 0 {
+            self.unsupported(
+                codes::UN0214,
+                span,
+                "SystemVerilog function without input arguments",
+                "M3",
+            );
+        }
+        if let Some(b) = body
+            && b.kind() == SyntaxKind::NullStmt
+        {
+            let sp = self.span_of(b.syntax());
+            self.unsupported(
+                codes::UN0214,
+                sp,
+                "SystemVerilog function whose body is a null statement",
+                "M3",
+            );
+        }
+    }
+
+    fn in_function(&self) -> bool {
+        self.cur_subr
+            .is_some_and(|s| self.m.subrs[s].kind == SubrKind::Function)
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // 文
+    // --------------------------------------------------------------------------------------------
+
+    /// 文を変換する (無ければ `Error`)。
+    pub(crate) fn stmt(&mut self, s: Option<AStmt<'_>>) -> StmtId {
+        let Some(s) = s else {
+            let h = self.here;
+            return self.push_stmt(StmtKind::Error, h);
+        };
+        let span = self.span_of(s.syntax());
+        let saved = self.here;
+        self.here = span;
+        let kind = self.stmt_kind(s, span);
+        self.here = saved;
+        self.push_stmt(kind, span)
+    }
+
+    fn stmt_kind(&mut self, s: AStmt<'_>, span: Span) -> StmtKind {
+        match s.view() {
+            StmtView::Null(_) => StmtKind::Null,
+            StmtView::BlockingAssign(a) => {
+                self.assign(a.lhs(), a.rhs(), a.intra_timing(), false, span)
+            }
+            StmtView::NonblockingAssign(a) => {
+                self.assign(a.lhs(), a.rhs(), a.intra_timing(), true, span)
+            }
+            StmtView::ProcAssign(_) | StmtView::Force(_) => {
+                self.unsupported(
+                    codes::UN0208,
+                    span,
+                    "procedural continuous assignment",
+                    "M2",
+                );
+                StmtKind::Error
+            }
+            StmtView::Deassign(_) | StmtView::Release(_) => {
+                self.unsupported(codes::UN0208, span, "`deassign`/`release`", "M2");
+                StmtKind::Error
+            }
+            StmtView::Disable(_) => {
+                self.unsupported(codes::UN0209, span, "`disable`", "M2");
+                StmtKind::Error
+            }
+            StmtView::Seq(b) => self.block(s.syntax(), b.stmts(), false),
+            StmtView::Par(b) => self.stmt_par(s, b, span),
+            StmtView::If(i) => self.stmt_if(s, i, span),
+            StmtView::Case(c) => self.stmt_case(s, c, span),
+            StmtView::For(f) => self.stmt_for(s, f, span),
+            StmtView::While(w) => self.stmt_while(s, w, span),
+            StmtView::Repeat(r) => self.stmt_repeat(s, r, span),
+            StmtView::Forever(f) => self.stmt_forever(s, f, span),
+            StmtView::TimingControl(t) => self.stmt_timing_control(s, t, span),
+            StmtView::Wait(w) => self.stmt_wait(s, w, span),
+            StmtView::EventTrigger(t) => {
+                let target = self.expr(t.target(), NameCtx::Value);
+                StmtKind::Trigger { target }
+            }
+            StmtView::Call(c) => self.call_stmt(c.call(), span),
+        }
+    }
+
+    #[inline(never)]
+    fn stmt_par(
+        &mut self,
+        s: AStmt<'_>,
+        b: svsim_syntax::ast::stmt::ParBlock<'_>,
+        span: Span,
+    ) -> StmtKind {
+        let _ = (s, span);
+        if self.in_function() {
+            self.error(
+                codes::SM0016,
+                span,
+                "a function cannot contain `fork ... join`",
+            );
+        }
+        self.block(s.syntax(), b.stmts(), true)
+    }
+
+    #[inline(never)]
+    fn stmt_if(
+        &mut self,
+        s: AStmt<'_>,
+        i: svsim_syntax::ast::stmt::IfStmt<'_>,
+        span: Span,
+    ) -> StmtKind {
+        let _ = (s, span);
+        // else-if の連鎖は再帰でたどらない (平らな arms にする)。
+        let mut arms = Vec::new();
+        let mut cur = i;
+        let else_stmt = loop {
+            let cond = self.expr(cur.cond(), NameCtx::Value);
+            let body = self.stmt(cur.then_stmt());
+            arms.push(IfArm { cond, body });
+            match cur.else_stmt() {
+                Some(e) => match e.view() {
+                    StmtView::If(next) => {
+                        self.here = self.span_of(e.syntax());
+                        cur = next;
+                    }
+                    _ => break Some(self.stmt(Some(e))),
+                },
+                None => break None,
+            }
+        };
+        self.here = span;
+        StmtKind::If { arms, else_stmt }
+    }
+
+    #[inline(never)]
+    fn stmt_case(
+        &mut self,
+        s: AStmt<'_>,
+        c: svsim_syntax::ast::stmt::CaseStmt<'_>,
+        span: Span,
+    ) -> StmtKind {
+        let _ = (s, span);
+        let kind = match c.case_kind() {
+            Some(Keyword::Casez) => CaseKind::Casez,
+            Some(Keyword::Casex) => CaseKind::Casex,
+            _ => CaseKind::Case,
+        };
+        let sel = self.expr(c.selector(), NameCtx::Value);
+        let mut items = Vec::new();
+        let mut default_span: Option<Span> = None;
+        for it in c.items() {
+            let isp = self.span_of(it.syntax());
+            let is_default = it.is_default();
+            if is_default {
+                if let Some(prev) = default_span {
+                    self.diags.emit(
+                        Diagnostic::error("a case statement has more than one `default`")
+                            .with_code(codes::SM0013)
+                            .with_label(Label::primary(isp, ""))
+                            .with_label(Label::secondary(prev, "first `default`")),
+                    );
+                }
+                default_span.get_or_insert(isp);
+            }
+            let labels: Vec<ExprId> = it
+                .labels()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|l| self.expr(Some(l), NameCtx::Value))
+                .collect();
+            let body = self.stmt(it.stmt());
+            items.push(CaseItem {
+                labels,
+                is_default,
+                body,
+                span: isp,
+            });
+        }
+        StmtKind::Case { kind, sel, items }
+    }
+
+    #[inline(never)]
+    fn stmt_for(
+        &mut self,
+        s: AStmt<'_>,
+        f: svsim_syntax::ast::stmt::ForStmt<'_>,
+        span: Span,
+    ) -> StmtKind {
+        let _ = (s, span);
+        let init = self.var_assign(f.init());
+        let cond = self.expr(f.cond(), NameCtx::Value);
+        let step = self.var_assign(f.step());
+        let body = self.stmt(f.body());
+        StmtKind::For {
+            init,
+            cond,
+            step,
+            body,
+        }
+    }
+
+    #[inline(never)]
+    fn stmt_while(
+        &mut self,
+        s: AStmt<'_>,
+        w: svsim_syntax::ast::stmt::WhileStmt<'_>,
+        span: Span,
+    ) -> StmtKind {
+        let _ = (s, span);
+        let cond = self.expr(w.cond(), NameCtx::Value);
+        let body = self.stmt(w.body());
+        StmtKind::While { cond, body }
+    }
+
+    #[inline(never)]
+    fn stmt_repeat(
+        &mut self,
+        s: AStmt<'_>,
+        r: svsim_syntax::ast::stmt::RepeatStmt<'_>,
+        span: Span,
+    ) -> StmtKind {
+        let _ = (s, span);
+        let count = self.expr(r.count(), NameCtx::Value);
+        let body = self.stmt(r.body());
+        StmtKind::Repeat { count, body }
+    }
+
+    #[inline(never)]
+    fn stmt_forever(
+        &mut self,
+        s: AStmt<'_>,
+        f: svsim_syntax::ast::stmt::ForeverStmt<'_>,
+        span: Span,
+    ) -> StmtKind {
+        let _ = (s, span);
+        let body = self.stmt(f.body());
+        StmtKind::Forever { body }
+    }
+
+    #[inline(never)]
+    fn stmt_timing_control(
+        &mut self,
+        s: AStmt<'_>,
+        t: svsim_syntax::ast::stmt::TimingControlStmt<'_>,
+        span: Span,
+    ) -> StmtKind {
+        let _ = (s, span);
+        if self.in_function() {
+            self.error(
+                codes::SM0016,
+                span,
+                "a function cannot contain timing controls",
+            );
+        }
+        let Some(control) = t.control().and_then(|c| self.timing(c)) else {
+            self.stmt(t.stmt());
+            return StmtKind::Error;
+        };
+        let body = self.stmt(t.stmt());
+        self.check_wait_auto(&control, Some(body), span);
+        StmtKind::Timed { control, body }
+    }
+
+    #[inline(never)]
+    fn stmt_wait(
+        &mut self,
+        s: AStmt<'_>,
+        w: svsim_syntax::ast::stmt::WaitStmt<'_>,
+        span: Span,
+    ) -> StmtKind {
+        let _ = (s, span);
+        if self.in_function() {
+            self.error(codes::SM0016, span, "a function cannot contain `wait`");
+        }
+        let cond = self.expr(w.cond(), NameCtx::Value);
+        if let Some((d, sp)) = self.find_auto(cond) {
+            self.auto_wait_un(d, sp);
+        }
+        let body = self.stmt(w.body());
+        StmtKind::Wait { cond, body }
+    }
+
+    fn block<'t>(
+        &mut self,
+        node: NodeRef<'t>,
+        stmts: impl Iterator<Item = AStmt<'t>>,
+        par: bool,
+    ) -> StmtKind {
+        let scope = self.node_scope.get(&node.id()).copied();
+        let saved = self.scope;
+        if let Some(sc) = scope {
+            self.scope = sc;
+            // 局所の宣言の型・初期値
+            for dn in node.child_nodes().filter(|n| n.kind().is_decl()) {
+                match dn.kind() {
+                    SyntaxKind::VarDecl => self.lower_var_decl(VarDecl::cast(dn).expect("VarDecl")),
+                    SyntaxKind::ParamDecl => {
+                        self.lower_param_decl(ParamDecl::cast(dn).expect("ParamDecl"))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let stmts: Vec<StmtId> = stmts
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|s| self.stmt(Some(s)))
+            .collect();
+        self.scope = saved;
+        StmtKind::Block { scope, par, stmts }
+    }
+
+    fn var_assign(&mut self, va: Option<VariableAssign<'_>>) -> StmtId {
+        let span = va.map_or(self.here, |v| self.span_of(v.syntax()));
+        let kind = match va {
+            Some(v) => self.assign(v.lhs(), v.rhs(), None, false, span),
+            None => StmtKind::Error,
+        };
+        self.push_stmt(kind, span)
+    }
+
+    fn assign(
+        &mut self,
+        l: Option<AExpr<'_>>,
+        r: Option<AExpr<'_>>,
+        timing: Option<NodeRef<'_>>,
+        nonblocking: bool,
+        span: Span,
+    ) -> StmtKind {
+        let lhs = self.expr(l, NameCtx::Value);
+        let timing = timing.and_then(|t| {
+            if self.in_function() {
+                self.error(
+                    codes::SM0016,
+                    span,
+                    "a function cannot contain timing controls",
+                );
+            }
+            if t.kind() == SyntaxKind::RepeatEventControl {
+                let sp = self.span_of(t);
+                self.unsupported(
+                    codes::UN0210,
+                    sp,
+                    "intra-assignment `repeat` event control",
+                    "M2",
+                );
+            } else if nonblocking && t.kind() != SyntaxKind::Delay {
+                let sp = self.span_of(t);
+                self.unsupported(
+                    codes::UN0210,
+                    sp,
+                    "intra-assignment event control in a nonblocking assignment",
+                    "M2",
+                );
+            }
+            self.timing(t)
+        });
+        if let Some(tm) = &timing {
+            self.check_wait_auto(tm, None, span);
+        }
+        let rhs = self.expr(r, NameCtx::Value);
+        self.check_lvalue(lhs, true);
+        if nonblocking {
+            let mut roots = Vec::new();
+            self.lvalue_roots(lhs, &mut roots);
+            for (d, sp) in roots {
+                if self.m.decls[d].lifetime == Lifetime::Automatic {
+                    let n = self.name_str(self.m.decls[d].name);
+                    self.error(
+                        codes::SM0015,
+                        sp,
+                        format!(
+                            "automatic variable `{n}` cannot be written by a nonblocking assignment"
+                        ),
+                    );
+                }
+            }
+        }
+        StmtKind::Assign {
+            lhs,
+            rhs,
+            nonblocking,
+            timing,
+        }
+    }
+
+    /// タイミング制御のノード (`Delay`・`EventControl`・`ImplicitEventControl`・`RepeatEventControl`)。
+    fn timing(&mut self, n: NodeRef<'_>) -> Option<Timing> {
+        match n.kind() {
+            SyntaxKind::Delay => {
+                let d = Delay::cast(n)?;
+                let vals: Vec<Option<AExpr<'_>>> = d.values().collect();
+                if vals.len() > 1 {
+                    let sp = self.span_of(n);
+                    self.error(
+                        codes::SM0014,
+                        sp,
+                        "a procedural delay must have exactly one value",
+                    );
+                }
+                let v = vals.into_iter().next().flatten();
+                Some(Timing::Delay(self.expr(v, NameCtx::Value)))
+            }
+            SyntaxKind::EventControl => {
+                let ec = EventControl::cast(n)?;
+                Some(Timing::Event(self.event_items(ec)))
+            }
+            SyntaxKind::ImplicitEventControl => Some(Timing::Implicit),
+            SyntaxKind::RepeatEventControl => {
+                let rc = RepeatEventControl::cast(n)?;
+                let count = self.expr(rc.count(), NameCtx::Value);
+                let events = match rc.event().and_then(EventControl::cast) {
+                    Some(ec) => self.event_items(ec),
+                    None => Vec::new(),
+                };
+                Some(Timing::Repeat { count, events })
+            }
+            _ => None,
+        }
+    }
+
+    fn event_items(&mut self, ec: EventControl<'_>) -> Vec<EventItem> {
+        let mut out = Vec::new();
+        for ev in ec.events() {
+            let span = self.span_of(ev.syntax());
+            let edge = match ev.edge() {
+                EdgeKind::Posedge => Edge::Pos,
+                EdgeKind::Negedge => Edge::Neg,
+                EdgeKind::Any | EdgeKind::Edge => Edge::Any,
+            };
+            let expr = self.expr(ev.expr(), NameCtx::Value);
+            out.push(EventItem { edge, expr, span });
+        }
+        if out.is_empty()
+            && let Some(e) = ec.named_event()
+        {
+            let span = self.span_of(e.syntax());
+            let expr = self.expr(Some(e), NameCtx::Value);
+            out.push(EventItem {
+                edge: Edge::Any,
+                expr,
+                span,
+            });
+        }
+        out
+    }
+
+    // ---- 呼び出しの文 ----
+
+    fn call_stmt(&mut self, call: Option<AExpr<'_>>, span: Span) -> StmtKind {
+        match call {
+            Some(AExpr::SystemCall(sc)) => self.sys_task_stmt(sc, span),
+            Some(AExpr::Call(c)) => {
+                let callee = match c.callee() {
+                    Some(AExpr::Name(n)) => n.name().and_then(|t| self.callee_by_name(t)),
+                    Some(AExpr::HierName(h)) => Some(self.callee_hier(h)),
+                    _ => None,
+                };
+                let args = self.call_args(c.args());
+                self.task_call(callee, args, span)
+            }
+            Some(AExpr::Name(n)) => {
+                let callee = n.name().and_then(|t| self.callee_by_name(t));
+                self.task_call(callee, Vec::new(), span)
+            }
+            Some(AExpr::HierName(h)) => {
+                let callee = Some(self.callee_hier(h));
+                self.task_call(callee, Vec::new(), span)
+            }
+            _ => StmtKind::Error,
+        }
+    }
+
+    fn task_call(&mut self, callee: Option<Callee>, args: Vec<ExprId>, span: Span) -> StmtKind {
+        let Some(callee) = callee else {
+            return StmtKind::Error;
+        };
+        if let Callee::Subr(s) = callee {
+            match self.m.subrs[s].kind {
+                SubrKind::Function => {
+                    self.unsupported(
+                        codes::UN0214,
+                        span,
+                        "calling a function as a statement (SystemVerilog)",
+                        "M3",
+                    );
+                    return StmtKind::Error;
+                }
+                SubrKind::Task => {
+                    if self.in_function() {
+                        self.error(codes::SM0017, span, "a function cannot enable a task");
+                    }
+                }
+            }
+        }
+        StmtKind::TaskCall { callee, args }
+    }
+
+    fn sys_task_stmt(&mut self, sc: SystemCallExpr<'_>, span: Span) -> StmtKind {
+        let name = sc
+            .name()
+            .map(|t| String::from_utf8_lossy(t.text(self.sm)).into_owned())
+            .unwrap_or_default();
+        if let Some(task) = SysTaskId::from_name(&name) {
+            let info = task.info();
+            if let Support::Unsupported { until } = info.support {
+                self.unsupported(codes::UN0213, span, &format!("system task `{name}`"), until);
+                return StmtKind::Error;
+            }
+            let args = self.sys_args(sc.args(), &info.args, &name, span);
+            if matches!(info.exec, TaskExec::Strobe | TaskExec::Monitor) {
+                for a in args.iter().flatten() {
+                    if let Some((d, sp)) = self.find_auto(*a) {
+                        let n = self.name_str(self.m.decls[d].name);
+                        self.error(
+                            codes::SM0015,
+                            sp,
+                            format!("automatic variable `{n}` cannot be an argument of `{name}`"),
+                        );
+                    }
+                }
+            }
+            return StmtKind::SysTask { task, args };
+        }
+        if SysFuncId::from_name(&name).is_some() {
+            self.diags.emit(
+                Diagnostic::warning(format!(
+                    "system function `{name}` is called as a task; its value is discarded"
+                ))
+                .with_code(codes::SM0021)
+                .with_label(Label::primary(span, "")),
+            );
+            let e = self.expr(Some(AExpr::SystemCall(sc)), NameCtx::Value);
+            return StmtKind::ExprStmt(e);
+        }
+        self.unsupported(
+            codes::UN0213,
+            span,
+            &format!("unknown system task `{name}`"),
+            "a later milestone",
+        );
+        StmtKind::Error
+    }
+
+    /// システムタスク・関数の引数 (個数の検査と、スコープ引数の文脈)。
+    fn sys_args(
+        &mut self,
+        list: Option<ArgList<'_>>,
+        rule: &ArgRule,
+        name: &str,
+        span: Span,
+    ) -> Vec<Option<ExprId>> {
+        let args: Vec<Option<AExpr<'_>>> = list.map(|l| l.args().collect()).unwrap_or_default();
+        if !rule.accepts_count(args.len()) {
+            self.error(
+                codes::SM0019,
+                span,
+                format!("wrong number of arguments ({}) for `{name}`", args.len()),
+            );
+        }
+        args.into_iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let ctx = if rule.kind_of(i) == Some(ArgKind::ScopeOrSignal) {
+                    NameCtx::ScopeArg
+                } else {
+                    NameCtx::Value
+                };
+                a.map(|x| self.expr(Some(x), ctx))
+            })
+            .collect()
+    }
+
+    /// 利用者の関数・タスクの引数。空の引数は `SM0020`。
+    fn call_args(&mut self, list: Option<ArgList<'_>>) -> Vec<ExprId> {
+        let Some(list) = list else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for a in list.args().collect::<Vec<_>>() {
+            match a {
+                Some(e) => out.push(self.expr(Some(e), NameCtx::Value)),
+                None => {
+                    let sp = self.span_of(list.syntax());
+                    if !list.syntax().has_error() {
+                        self.error(
+                            codes::SM0020,
+                            sp,
+                            "an argument of a function or task call cannot be empty",
+                        );
+                    }
+                    out.push(self.error_expr());
+                }
+            }
+        }
+        out
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // 式
+    // --------------------------------------------------------------------------------------------
+
+    /// 式を変換する (無ければ `Error`)。
+    pub(crate) fn expr(&mut self, e: Option<AExpr<'_>>, ctx: NameCtx) -> ExprId {
+        let Some(e) = e else {
+            return self.error_expr();
+        };
+        let span = self.span_of(e.syntax());
+        // 子の文脈: 非 ANSI のポートの並びの中は前方参照の規則を見ない。それ以外は値。
+        let sub = if ctx == NameCtx::PortList {
+            NameCtx::PortList
+        } else {
+            NameCtx::Value
+        };
+        let kind = match e {
+            AExpr::Name(n) => match n.name() {
+                Some(t) => self.name_value(t, ctx),
+                None => ExprKind::Error,
+            },
+            AExpr::HierName(h) => self.hier_value(h, ctx),
+            AExpr::Literal(l) => self.literal(l, span),
+            AExpr::Paren(p) => return self.expr(p.inner(), ctx),
+            AExpr::MinTypMax(m) => {
+                let min = self.expr(m.min(), sub);
+                let typ = self.expr(m.typ(), sub);
+                let max = self.expr(m.max(), sub);
+                ExprKind::MinTypMax { min, typ, max }
+            }
+            AExpr::Unary(u) => match u.op_punct().and_then(unary_op) {
+                Some(op) => {
+                    let arg = self.expr(u.operand(), sub);
+                    ExprKind::Unary { op, arg }
+                }
+                None => self.unknown_op(e.syntax(), span),
+            },
+            AExpr::Binary(b) => match b.op_punct().and_then(binary_op) {
+                Some(op) => {
+                    let lhs = self.expr(b.lhs(), sub);
+                    let rhs = self.expr(b.rhs(), sub);
+                    ExprKind::Binary { op, lhs, rhs }
+                }
+                None => self.unknown_op(e.syntax(), span),
+            },
+            AExpr::Cond(c) => {
+                let cond = self.expr(c.cond(), sub);
+                let then_e = self.expr(c.then_expr(), sub);
+                let else_e = self.expr(c.else_expr(), sub);
+                ExprKind::Cond {
+                    cond,
+                    then_e,
+                    else_e,
+                }
+            }
+            AExpr::Concat(c) => {
+                let items: Vec<AExpr<'_>> = c.items().collect();
+                ExprKind::Concat(items.into_iter().map(|x| self.expr(Some(x), sub)).collect())
+            }
+            AExpr::Replicate(r) => {
+                let count = self.expr(r.count(), sub);
+                let items: Vec<AExpr<'_>> =
+                    r.concat().map(|c| c.items().collect()).unwrap_or_default();
+                ExprKind::Repl {
+                    count,
+                    items: items.into_iter().map(|x| self.expr(Some(x), sub)).collect(),
+                }
+            }
+            AExpr::Index(i) => {
+                let base = self.expr(i.base(), sub);
+                let index = self.expr(i.index(), sub);
+                ExprKind::Index { base, index }
+            }
+            AExpr::PartSelect(p) => {
+                let kind = match p.op().map(|t| t.kind()) {
+                    Some(TokenKind::Punct(Punct::PlusColon)) => SliceKind::PlusIdx,
+                    Some(TokenKind::Punct(Punct::MinusColon)) => SliceKind::MinusIdx,
+                    _ => SliceKind::Fixed,
+                };
+                let base = self.expr(p.base(), sub);
+                let left = self.expr(p.left(), sub);
+                let right = self.expr(p.right(), sub);
+                ExprKind::Slice {
+                    base,
+                    kind,
+                    left,
+                    right,
+                }
+            }
+            AExpr::Call(c) => {
+                let callee = match c.callee() {
+                    Some(AExpr::Name(n)) => n.name().and_then(|t| self.callee_by_name(t)),
+                    Some(AExpr::HierName(h)) => Some(self.callee_hier(h)),
+                    _ => None,
+                };
+                let args = self.call_args(c.args());
+                match callee {
+                    Some(Callee::Subr(s)) if self.m.subrs[s].kind == SubrKind::Task => {
+                        let n = self.name_str(self.m.subrs[s].name);
+                        self.error(
+                            codes::SM0009,
+                            span,
+                            format!("task `{n}` cannot be called in an expression"),
+                        );
+                        ExprKind::Error
+                    }
+                    Some(callee) => ExprKind::Call { callee, args },
+                    None => ExprKind::Error,
+                }
+            }
+            AExpr::SystemCall(s) => self.sys_call_expr(s, span),
+        };
+        self.push_expr(kind, span)
+    }
+
+    fn unknown_op(&mut self, n: NodeRef<'_>, span: Span) -> ExprKind {
+        if !n.has_error() {
+            self.unsupported(codes::UN0215, span, "this operator", "M3");
+        }
+        ExprKind::Error
+    }
+
+    fn literal(&mut self, l: LiteralExpr<'_>, span: Span) -> ExprKind {
+        let sm = self.sm;
+        let toks: Vec<TokenRef<'_>> = l.tokens().collect();
+        let text = |t: &TokenRef<'_>| String::from_utf8_lossy(t.text(sm)).into_owned();
+        let Some(first) = toks.first() else {
+            return ExprKind::Error;
+        };
+        match first.kind() {
+            TokenKind::UnsizedDecimal => {
+                ExprKind::IntLit(Box::new(IntLit::Decimal(text(first).into())))
+            }
+            TokenKind::IntSize | TokenKind::IntBase => {
+                let mut size = None;
+                let mut base = None;
+                let mut digits = None;
+                for t in &toks {
+                    match t.kind() {
+                        TokenKind::IntSize => size = Some(text(t).into_boxed_str()),
+                        TokenKind::IntBase => base = Some(text(t).into_boxed_str()),
+                        TokenKind::IntDigits => digits = Some(text(t).into_boxed_str()),
+                        _ => {}
+                    }
+                }
+                match (base, digits) {
+                    (Some(base), Some(digits)) => {
+                        ExprKind::IntLit(Box::new(IntLit::Based { size, base, digits }))
+                    }
+                    _ => ExprKind::Error,
+                }
+            }
+            TokenKind::RealLit => {
+                let s: String = text(first).chars().filter(|c| *c != '_').collect();
+                match s.parse::<f64>() {
+                    Ok(v) => ExprKind::RealLit(v),
+                    Err(_) => ExprKind::Error,
+                }
+            }
+            TokenKind::StringLit => {
+                let raw = first.text(sm);
+                if raw.starts_with(b"\"\"\"") {
+                    self.unsupported(
+                        codes::UN0215,
+                        span,
+                        "SystemVerilog triple-quoted string",
+                        "M3",
+                    );
+                    return ExprKind::Error;
+                }
+                let inner = if raw.len() >= 2 {
+                    &raw[1..raw.len() - 1]
+                } else {
+                    &[][..]
+                };
+                ExprKind::StrLit(inner.into())
+            }
+            TokenKind::TimeLit => {
+                self.unsupported(codes::UN0215, span, "SystemVerilog time literal", "M3");
+                ExprKind::Error
+            }
+            TokenKind::UnbasedUnsized => {
+                self.unsupported(
+                    codes::UN0215,
+                    span,
+                    "SystemVerilog unbased unsized literal",
+                    "M3",
+                );
+                ExprKind::Error
+            }
+            _ => ExprKind::Error,
+        }
+    }
+
+    fn sys_call_expr(&mut self, s: SystemCallExpr<'_>, span: Span) -> ExprKind {
+        let name = s
+            .name()
+            .map(|t| String::from_utf8_lossy(t.text(self.sm)).into_owned())
+            .unwrap_or_default();
+        if let Some(func) = SysFuncId::from_name(&name) {
+            let info = func.info();
+            if let Support::Unsupported { until } = info.support {
+                self.unsupported(
+                    codes::UN0213,
+                    span,
+                    &format!("system function `{name}`"),
+                    until,
+                );
+                return ExprKind::Error;
+            }
+            let args = self.sys_args(s.args(), &info.args, &name, span);
+            return ExprKind::SysCall { func, args };
+        }
+        if SysTaskId::from_name(&name).is_some() {
+            self.error(
+                codes::SM0009,
+                span,
+                format!("system task `{name}` cannot be used in an expression"),
+            );
+            return ExprKind::Error;
+        }
+        self.unsupported(
+            codes::UN0213,
+            span,
+            &format!("unknown system function `{name}`"),
+            "a later milestone",
+        );
+        ExprKind::Error
+    }
+
+    // ---- 名前 ----
+
+    /// 単純な名前の値 (`resolve.rs` の前方参照の規則と暗黙のネット)。
+    fn name_value(&mut self, t: TokenRef<'_>, ctx: NameCtx) -> ExprKind {
+        let sym = self.tok_sym(t);
+        let pos = Self::tok_pos(t);
+        let span = t.span();
+        match self.m.lookup(self.scope, sym) {
+            Some(ScopeItem::Decl(d)) => {
+                if self.aux[d].pos > pos && ctx != NameCtx::PortList {
+                    let n = self.name_str(sym);
+                    let dspan = self.m.decls[d].span;
+                    if ctx == NameCtx::ImplicitNet {
+                        // §6.10: ここで暗黙のネットになり、後の明示的な宣言は再宣言。
+                        self.diags.emit(
+                            Diagnostic::error(format!(
+                                "`{n}` is declared after its implicit declaration as a net"
+                            ))
+                            .with_code(codes::SM0004)
+                            .with_label(Label::primary(dspan, "explicit declaration"))
+                            .with_label(Label::secondary(span, "implicitly declared here")),
+                        );
+                    } else {
+                        self.diags.emit(
+                            Diagnostic::error(format!("`{n}` is used before its declaration"))
+                                .with_code(codes::SM0002)
+                                .with_label(Label::primary(span, "used here"))
+                                .with_label(Label::secondary(dspan, "declared here")),
+                        );
+                    }
+                }
+                ExprKind::Name(d)
+            }
+            Some(other) => {
+                if ctx == NameCtx::ScopeArg {
+                    return ExprKind::HierName(Box::new(HierPath {
+                        segs: vec![HierSeg { name: sym, span }],
+                        first_instance: match other {
+                            ScopeItem::Instance(k) => Some(k),
+                            _ => None,
+                        },
+                    }));
+                }
+                let n = self.name_str(sym);
+                self.error(
+                    codes::SM0007,
+                    span,
+                    format!("`{n}` is not a variable, net, parameter or event"),
+                );
+                ExprKind::Error
+            }
+            None => match ctx {
+                NameCtx::ImplicitNet => self.implicit_net(sym, span, pos),
+                NameCtx::ScopeArg => ExprKind::HierName(Box::new(HierPath {
+                    segs: vec![HierSeg { name: sym, span }],
+                    first_instance: None,
+                })),
+                NameCtx::PortList => {
+                    let n = self.name_str(sym);
+                    self.error(
+                        codes::SM0010,
+                        span,
+                        format!("port `{n}` is not declared in the module body"),
+                    );
+                    ExprKind::Error
+                }
+                NameCtx::Value => {
+                    let n = self.name_str(sym);
+                    self.error(codes::SM0001, span, format!("`{n}` is not declared"));
+                    ExprKind::Error
+                }
+            },
+        }
+    }
+
+    /// 暗黙のネットを宣言する (§6.10)。
+    fn implicit_net(&mut self, sym: Symbol, span: Span, pos: u32) -> ExprKind {
+        match self.m.default_nettype {
+            NetTypeOrNone::None => {
+                let n = self.name_str(sym);
+                self.error(
+                    codes::SM0005,
+                    span,
+                    format!("`{n}` is not declared (`default_nettype is none)"),
+                );
+                ExprKind::Error
+            }
+            NetTypeOrNone::Net(k) => {
+                let d = self.new_decl(
+                    MODULE_SCOPE,
+                    sym,
+                    span,
+                    DeclKind::Net(k),
+                    DeclRole::Plain,
+                    pos,
+                    true,
+                );
+                let _ = self.m.scopes[MODULE_SCOPE].insert(sym, ScopeItem::Decl(d));
+                self.m.scopes[MODULE_SCOPE].decls.push(d);
+                ExprKind::Name(d)
+            }
+        }
+    }
+
+    fn hier_path(&mut self, h: HierNameExpr<'_>) -> Vec<HierSeg> {
+        h.segments()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| HierSeg {
+                name: self.tok_sym(t),
+                span: t.span(),
+            })
+            .collect()
+    }
+
+    /// 階層名の値。先頭がこのモジュールの名前付きブロック・関数・タスクなら中をたどって宣言に
+    /// 解決し、インスタンスや未知の名前ならエラボに回す (§23.6)。
+    fn hier_value(&mut self, h: HierNameExpr<'_>, ctx: NameCtx) -> ExprKind {
+        let span = self.span_of(h.syntax());
+        if h.syntax().child_nodes().next().is_some() {
+            self.unsupported(
+                codes::UN0215,
+                span,
+                "a select inside a hierarchical name",
+                "M2",
+            );
+            return ExprKind::Error;
+        }
+        let segs = self.hier_path(h);
+        let Some(first) = segs.first().copied() else {
+            return ExprKind::Error;
+        };
+        let start = match self.m.lookup(self.scope, first.name) {
+            Some(ScopeItem::Block(b)) => Some(b),
+            Some(ScopeItem::Subr(s)) => Some(self.m.subrs[s].scope),
+            Some(ScopeItem::Instance(k)) => {
+                return ExprKind::HierName(Box::new(HierPath {
+                    segs,
+                    first_instance: Some(k),
+                }));
+            }
+            Some(ScopeItem::Decl(_)) => {
+                self.unsupported(
+                    codes::UN0215,
+                    span,
+                    "a member select on a variable (SystemVerilog)",
+                    "M3",
+                );
+                return ExprKind::Error;
+            }
+            None => None,
+        };
+        let Some(mut cur) = start else {
+            return ExprKind::HierName(Box::new(HierPath {
+                segs,
+                first_instance: None,
+            }));
+        };
+        let _ = ctx;
+        for (i, seg) in segs.iter().enumerate().skip(1) {
+            let last = i + 1 == segs.len();
+            match self.m.scopes[cur].get(seg.name) {
+                Some(ScopeItem::Block(b)) if !last => cur = b,
+                Some(ScopeItem::Decl(d)) if last => return ExprKind::Name(d),
+                _ => {
+                    let n = self.name_str(seg.name);
+                    self.error(
+                        codes::SM0001,
+                        seg.span,
+                        format!("`{n}` is not declared in this scope"),
+                    );
+                    return ExprKind::Error;
+                }
+            }
+        }
+        ExprKind::Error
+    }
+
+    /// 呼び出しの名前 (関数・タスク)。内側の同名の変数は飛ばす (`resolve.rs` の doc)。
+    fn callee_by_name(&mut self, t: TokenRef<'_>) -> Option<Callee> {
+        let sym = self.tok_sym(t);
+        let mut sc = Some(self.scope);
+        while let Some(s) = sc {
+            match self.m.scopes[s].get(sym) {
+                Some(ScopeItem::Subr(x)) => return Some(Callee::Subr(x)),
+                Some(ScopeItem::Decl(d)) => {
+                    if let DeclRole::SubrReturn(x) = self.m.decls[d].role {
+                        return Some(Callee::Subr(x));
+                    }
+                }
+                _ => {}
+            }
+            sc = self.m.scopes[s].parent;
+        }
+        let n = self.name_str(sym);
+        self.error(
+            codes::SM0008,
+            t.span(),
+            format!("function or task `{n}` is not declared"),
+        );
+        None
+    }
+
+    fn callee_hier(&mut self, h: HierNameExpr<'_>) -> Callee {
+        let segs = self.hier_path(h);
+        let first_instance = segs
+            .first()
+            .and_then(|f| match self.m.lookup(self.scope, f.name) {
+                Some(ScopeItem::Instance(k)) => Some(k),
+                _ => None,
+            });
+        Callee::Hier(Box::new(HierPath {
+            segs,
+            first_instance,
+        }))
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // 検査の補助
+    // --------------------------------------------------------------------------------------------
+
+    /// 代入の左辺の、書き込まれる宣言 (選択・連結をたどる。階層名・誤りは含めない)。
+    pub(crate) fn lvalue_roots(&self, e: ExprId, out: &mut Vec<(DeclId, Span)>) {
+        let x = &self.m.exprs[e];
+        match &x.kind {
+            ExprKind::Name(d) => out.push((*d, x.span)),
+            ExprKind::Index { base, .. } | ExprKind::Slice { base, .. } => {
+                self.lvalue_roots(*base, out)
+            }
+            ExprKind::Concat(items) => {
+                for i in items {
+                    self.lvalue_roots(*i, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 代入の左辺の種類 (§10.3.1、§10.4): 手続きなら変数、連続代入ならネット。
+    fn check_lvalue(&mut self, e: ExprId, procedural: bool) {
+        if !self.is_lvalue_shape(e) {
+            let sp = self.m.exprs[e].span;
+            self.error(codes::SM0018, sp, "invalid assignment target");
+            return;
+        }
+        let mut roots = Vec::new();
+        self.lvalue_roots(e, &mut roots);
+        for (d, sp) in roots {
+            let decl = &self.m.decls[d];
+            let ok = match decl.kind {
+                DeclKind::Var => procedural,
+                DeclKind::Net(_) => !procedural,
+                _ => false,
+            };
+            if !ok {
+                let n = self.name_str(decl.name);
+                let msg = match (decl.kind, procedural) {
+                    (DeclKind::Net(_), true) => {
+                        format!("net `{n}` cannot be assigned in a procedural statement")
+                    }
+                    (DeclKind::Var, false) => {
+                        format!("variable `{n}` cannot be assigned by a continuous assignment")
+                    }
+                    _ => format!("`{n}` cannot be assigned"),
+                };
+                self.error(codes::SM0018, sp, msg);
+            }
+        }
+    }
+
+    fn is_lvalue_shape(&self, e: ExprId) -> bool {
+        match &self.m.exprs[e].kind {
+            ExprKind::Name(_) | ExprKind::HierName(_) | ExprKind::Error => true,
+            ExprKind::Index { base, .. } | ExprKind::Slice { base, .. } => {
+                self.is_lvalue_shape(*base)
+            }
+            ExprKind::Concat(items) => items.iter().all(|i| self.is_lvalue_shape(*i)),
+            _ => false,
+        }
+    }
+
+    /// 式の中の automatic 変数の参照 (最初の 1 つ)。
+    pub(crate) fn find_auto(&self, e: ExprId) -> Option<(DeclId, Span)> {
+        let x = &self.m.exprs[e];
+        let mut sub: Vec<ExprId> = Vec::new();
+        match &x.kind {
+            ExprKind::Name(d) => {
+                return (self.m.decls[*d].lifetime == Lifetime::Automatic).then_some((*d, x.span));
+            }
+            ExprKind::Unary { arg, .. } => sub.push(*arg),
+            ExprKind::Binary { lhs, rhs, .. } => sub.extend([*lhs, *rhs]),
+            ExprKind::Cond {
+                cond,
+                then_e,
+                else_e,
+            } => sub.extend([*cond, *then_e, *else_e]),
+            ExprKind::Concat(v) => sub.extend(v.iter().copied()),
+            ExprKind::Repl { count, items } => {
+                sub.push(*count);
+                sub.extend(items.iter().copied());
+            }
+            ExprKind::Index { base, index } => sub.extend([*base, *index]),
+            ExprKind::Slice {
+                base, left, right, ..
+            } => sub.extend([*base, *left, *right]),
+            ExprKind::MinTypMax { min, typ, max } => sub.extend([*min, *typ, *max]),
+            ExprKind::Call { args, .. } => sub.extend(args.iter().copied()),
+            ExprKind::SysCall { args, .. } => sub.extend(args.iter().flatten().copied()),
+            _ => {}
+        }
+        sub.into_iter().find_map(|s| self.find_auto(s))
+    }
+
+    /// 文の中で読まれる automatic 変数 (`@*` の対象。§9.4.2.2)。左辺は選択の添字だけを数える。
+    fn stmt_reads_auto(&self, s: StmtId) -> Option<(DeclId, Span)> {
+        let mut exprs: Vec<ExprId> = Vec::new();
+        let mut stmts: Vec<StmtId> = Vec::new();
+        match &self.m.stmts[s].kind {
+            StmtKind::Assign {
+                lhs, rhs, timing, ..
+            } => {
+                self.lhs_index_exprs(*lhs, &mut exprs);
+                exprs.push(*rhs);
+                if let Some(t) = timing {
+                    timing_exprs(t, &mut exprs);
+                }
+            }
+            StmtKind::Block { stmts: v, .. } => stmts.extend(v.iter().copied()),
+            StmtKind::If { arms, else_stmt } => {
+                for a in arms {
+                    exprs.push(a.cond);
+                    stmts.push(a.body);
+                }
+                stmts.extend(else_stmt.iter().copied());
+            }
+            StmtKind::Case { sel, items, .. } => {
+                exprs.push(*sel);
+                for it in items {
+                    exprs.extend(it.labels.iter().copied());
+                    stmts.push(it.body);
+                }
+            }
+            StmtKind::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                exprs.push(*cond);
+                stmts.extend([*init, *step, *body]);
+            }
+            StmtKind::While { cond, body } | StmtKind::Wait { cond, body } => {
+                exprs.push(*cond);
+                stmts.push(*body);
+            }
+            StmtKind::Repeat { count, body } => {
+                exprs.push(*count);
+                stmts.push(*body);
+            }
+            StmtKind::Forever { body } => stmts.push(*body),
+            StmtKind::Timed { control, body } => {
+                timing_exprs(control, &mut exprs);
+                stmts.push(*body);
+            }
+            StmtKind::Trigger { target } => exprs.push(*target),
+            StmtKind::TaskCall { args, .. } => exprs.extend(args.iter().copied()),
+            StmtKind::SysTask { args, .. } => exprs.extend(args.iter().flatten().copied()),
+            StmtKind::ExprStmt(e) => exprs.push(*e),
+            StmtKind::Null | StmtKind::Error => {}
+        }
+        exprs
+            .into_iter()
+            .find_map(|e| self.find_auto(e))
+            .or_else(|| stmts.into_iter().find_map(|s| self.stmt_reads_auto(s)))
+    }
+
+    fn lhs_index_exprs(&self, e: ExprId, out: &mut Vec<ExprId>) {
+        match &self.m.exprs[e].kind {
+            ExprKind::Index { base, index } => {
+                out.push(*index);
+                self.lhs_index_exprs(*base, out);
+            }
+            ExprKind::Slice {
+                base, left, right, ..
+            } => {
+                out.extend([*left, *right]);
+                self.lhs_index_exprs(*base, out);
+            }
+            ExprKind::Concat(items) => {
+                for i in items {
+                    self.lhs_index_exprs(*i, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// automatic 変数の変化待ち (N-2、Q2-1) を `UN0212` にする。`body` は `@*` の対象を探す文。
+    fn check_wait_auto(&mut self, t: &Timing, body: Option<StmtId>, _span: Span) {
+        let found = match t {
+            Timing::Event(items) | Timing::Repeat { events: items, .. } => {
+                items.iter().find_map(|i| self.find_auto(i.expr))
+            }
+            Timing::Implicit => body.and_then(|b| self.stmt_reads_auto(b)),
+            Timing::Delay(_) => None,
+        };
+        if let Some((d, sp)) = found {
+            self.auto_wait_un(d, sp);
+        }
+    }
+
+    fn auto_wait_un(&mut self, d: DeclId, sp: Span) {
+        let n = self.name_str(self.m.decls[d].name);
+        self.unsupported(
+            codes::UN0212,
+            sp,
+            &format!("waiting for a change of automatic variable `{n}`"),
+            "M3/M7",
+        );
+    }
+}
+
+/// タイミング制御の中の式。
+fn timing_exprs(t: &Timing, out: &mut Vec<ExprId>) {
+    match t {
+        Timing::Delay(e) => out.push(*e),
+        Timing::Event(items) => out.extend(items.iter().map(|i| i.expr)),
+        Timing::Repeat { count, events } => {
+            out.push(*count);
+            out.extend(events.iter().map(|i| i.expr));
+        }
+        Timing::Implicit => {}
+    }
+}
+
+fn unary_op(p: Punct) -> Option<UnaryOp> {
+    Some(match p {
+        Punct::Plus => UnaryOp::Plus,
+        Punct::Minus => UnaryOp::Minus,
+        Punct::Bang => UnaryOp::LogNot,
+        Punct::Tilde => UnaryOp::BitNot,
+        Punct::Amp => UnaryOp::RedAnd,
+        Punct::TildeAmp => UnaryOp::RedNand,
+        Punct::Pipe => UnaryOp::RedOr,
+        Punct::TildePipe => UnaryOp::RedNor,
+        Punct::Caret => UnaryOp::RedXor,
+        Punct::TildeCaret | Punct::CaretTilde => UnaryOp::RedXnor,
+        _ => return None,
+    })
+}
+
+fn binary_op(p: Punct) -> Option<BinaryOp> {
+    Some(match p {
+        Punct::Plus => BinaryOp::Add,
+        Punct::Minus => BinaryOp::Sub,
+        Punct::Star => BinaryOp::Mul,
+        Punct::Slash => BinaryOp::Div,
+        Punct::Percent => BinaryOp::Mod,
+        Punct::StarStar => BinaryOp::Pow,
+        Punct::EqEq => BinaryOp::Eq,
+        Punct::BangEq => BinaryOp::Ne,
+        Punct::EqEqEq => BinaryOp::CaseEq,
+        Punct::BangEqEq => BinaryOp::CaseNe,
+        Punct::Lt => BinaryOp::Lt,
+        Punct::LtEq => BinaryOp::Le,
+        Punct::Gt => BinaryOp::Gt,
+        Punct::GtEq => BinaryOp::Ge,
+        Punct::AmpAmp => BinaryOp::LogAnd,
+        Punct::PipePipe => BinaryOp::LogOr,
+        Punct::Amp => BinaryOp::BitAnd,
+        Punct::Pipe => BinaryOp::BitOr,
+        Punct::Caret => BinaryOp::BitXor,
+        Punct::TildeCaret | Punct::CaretTilde => BinaryOp::BitXnor,
+        Punct::Shl => BinaryOp::Shl,
+        Punct::Shr => BinaryOp::Shr,
+        Punct::AShl => BinaryOp::AShl,
+        Punct::AShr => BinaryOp::AShr,
+        _ => return None,
+    })
+}
