@@ -273,8 +273,45 @@ fn init_run_calls_user_function() {
     assert_eq!(r.sim.frames().live_words(), 0);
 }
 
-/// R-7 / Q-7: `run_func` の中の深さも上限ちょうど (既定 10000) まで許し、+1 で `CallDepth`。
-/// 深さ 10000 は cargo test の既定のスレッドで実行する (Rust の再帰を使わない)。
+/// `initial $strobe("%0d", f(n));` (合成関数の中で `f(n)` を呼ぶ。§21.2.2)。
+fn strobe_design(n: u64) -> DesignB {
+    let mut d = DesignB::new();
+    let f = sum_fn(&mut d);
+    let nc = d.c(I32, n);
+    let fmt = d.format(&[FmtArg::Literal(b"%0d"), FmtArg::Value], FmtRadix::Dec);
+    let mut b = BodyB::new();
+    let SysArg::Str(sr) = b.str_arg(b"%0d") else {
+        unreachable!()
+    };
+    let t = b.temp(I32);
+    let b1 = b.block();
+    let args = b.args(&[nc]);
+    b.term(bb(0), call(f, args, Some(Place::Temp(t)), b1));
+    b.term(b1, Terminator::Return);
+    let sf = d.func(
+        FuncKind::SysArgs {
+            sys: SysTaskId::Strobe,
+            fmt: Some(fmt),
+            args: vec![
+                SysArgSlot::Str(sr),
+                SysArgSlot::Val {
+                    temp: t,
+                    ty: I32,
+                    compare: true,
+                },
+            ],
+        },
+        b,
+    );
+    let mut p = BodyB::new();
+    p.push(bb(0), Inst::Strobe { func: sf });
+    d.initial(p);
+    d
+}
+
+/// R-7 / Q-7: `run_func` の中の深さも `--max-call-depth` (`RtCtx::max_call_depth`) で、上限ちょうど
+/// (既定 10000) まで許し、+1 で `CallDepth`。深さ 10000 は cargo test の既定のスレッドで実行する
+/// (Rust の再帰を使わない)。深さは最下段 (初期化関数・合成関数) を除いた数で、`f(n)` は n + 1 段。
 #[test]
 fn run_func_depth_limit() {
     let (d, v) = init_design(9999); // f が 10000 段
@@ -288,18 +325,79 @@ fn run_func_depth_limit() {
         r.result.reason,
         ExitReason::Error(RuntimeError::CallDepth { limit: 10_000 })
     );
+}
 
+/// Q-7: 小さな上限 (`max_call_depth: 50`) で、`InitAction::Run` と `$strobe` の両方の経路の境界
+/// (深さ 50 は可、51 はエラー)。
+#[test]
+fn run_func_depth_limit_small() {
+    let opts = SimOptions {
+        max_call_depth: 50,
+        ..SimOptions::default()
+    };
     for (n, ok) in [(49u64, true), (50, false)] {
-        let (d, _) = init_design(n);
-        let interp = svsim_interp::exec::Interp::new().with_max_func_call_depth(50);
-        let r = run_with_interp(d.build(), SimOptions::default(), interp);
+        // InitAction::Run。
+        let (d, v) = init_design(n);
+        let r = run_with(d.build(), opts.clone());
         if ok {
             assert_eq!(r.result.reason, ExitReason::NoEvents);
+            assert_eq!(r.words(v), vec![n * (n + 1) / 2, 0]);
         } else {
             assert_eq!(
                 r.result.reason,
                 ExitReason::Error(RuntimeError::CallDepth { limit: 50 })
             );
         }
+        // $strobe (Postponed)。
+        let r = run_with(strobe_design(n).build(), opts.clone());
+        if ok {
+            assert_eq!(r.result.reason, ExitReason::NoEvents);
+            assert_eq!(r.out.stdout_string(), format!("{}\n", n * (n + 1) / 2));
+        } else {
+            assert_eq!(
+                r.result.reason,
+                ExitReason::Error(RuntimeError::CallDepth { limit: 50 })
+            );
+            assert_eq!(r.out.stdout_string(), "");
+        }
     }
+}
+
+/// minor-4: 深さの判定は引数の評価・static 引数への書き込み・フレームの確保より前 (`run_func`)。
+/// 上限 0 で初期化関数から static 関数 `h(5)` を呼ぶと、`h` の引数 (SubrStatic) は初期値 X のまま。
+#[test]
+fn run_func_depth_error_writes_nothing() {
+    let mut d = DesignB::new();
+    let hn = d.subr_static(I32);
+    let hr = d.subr_static(I32);
+    let mut hb = BodyB::new();
+    hb.term(bb(0), Terminator::Return);
+    let h = d.subr(
+        FuncKind::Function,
+        Lifetime::Static,
+        vec![(ParamDir::Input, I32, ParamPlace::Static(hn))],
+        Some((I32, ParamPlace::Static(hr))),
+        hb,
+    );
+    let five = d.c(I32, 5);
+    let mut b = BodyB::new();
+    let b1 = b.block();
+    let args = b.args(&[five]);
+    b.term(bb(0), call(h, args, None, b1));
+    b.term(b1, Terminator::Return);
+    let g = d.func(FuncKind::Function, b);
+    d.extra_init.push(InitAction::Run {
+        func: g,
+        inst: InstId::new(0),
+    });
+    let opts = SimOptions {
+        max_call_depth: 0,
+        ..SimOptions::default()
+    };
+    let r = run_with(d.build(), opts);
+    assert_eq!(
+        r.result.reason,
+        ExitReason::Error(RuntimeError::CallDepth { limit: 0 })
+    );
+    assert_eq!(r.bstr(hn), "x".repeat(32));
 }

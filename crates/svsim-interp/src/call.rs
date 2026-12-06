@@ -16,8 +16,10 @@
 //! 1. 呼び出し先の活性化で、`Call.outs` の `output`/`inout` の引数と戻り値 (`Call.ret` があるとき) を
 //!    作業領域に読む。
 //! 2. 呼び出し先のフレームを返す (`release_frame`)。
-//! 3. 呼び出し側の活性化で `outs` を列の順に書き、その後で `ret` を書く (§13.3: output/inout は戻るときに
-//!    書き戻す。順序は規格に無いので、システム関数の書き戻しと同じく「書き戻し → 結果」にした)。
+//! 3. 呼び出し側の活性化で `outs` を列の順 (mirgen は `params` の順に並べる) に書き、その後で `ret` を書く
+//!    (§13.3: output/inout は戻るときに書き戻す。順序は規格に無いので、システム関数の書き戻しと同じく
+//!    「書き戻し → 結果」にした。[要VCS確認 V-46])。書き込み先が重なる場合 (`x = f(x)` で output と戻り値が
+//!    同じ変数、`t(x, x)` で output 2 つが同じ変数) は、後に書いたもの (戻り値、後の引数) が残る。
 //!    書き戻し先の動的な添字は mirgen が呼び出し時に一時値へ評価済み (N-16、[要VCS確認 V-40])。
 //! 4. `Call.next` から続ける。
 //!
@@ -188,7 +190,10 @@ impl Interp {
                 return Err(e);
             }
         };
-        let fd = &d.funcs[ct.func];
+        let Some(fd) = d.funcs.get(ct.func) else {
+            cx.release_frame(callee.frame);
+            return Err(malformed("Call of a function out of range"));
+        };
         let from = Act::from(callee);
         // 1. 呼び出し先から読む。
         self.buf.clear();
@@ -212,7 +217,7 @@ impl Interp {
         };
         // 2. フレームを返す。
         cx.release_frame(callee.frame);
-        // 3. 呼び出し側に書く (output/inout → 戻り値)。
+        // 3. 呼び出し側に書く (output/inout を列の順に → 戻り値。[要VCS確認 V-46])。
         for ((_, dst), v) in ct.outs.iter().zip(self.vals.iter()) {
             place::write_place(cx, caller, dst, *v, &mut self.buf)?;
         }

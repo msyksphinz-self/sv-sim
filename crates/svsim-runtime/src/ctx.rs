@@ -624,6 +624,23 @@ impl RtCtx<'_> {
         self.sched.th_mut(th).top_mut().resume = b;
     }
 
+    /// 呼び出しの深さの上限 (`--max-call-depth`、`SimOptions::max_call_depth`。R-7)。
+    ///
+    /// 深さは最下段 (プロセス本体・fork の子・`run_func` の関数) を除いた活性化の数で、上限ちょうどまで
+    /// 許す (Q-7)。backend は `run_func` の中の呼び出し (自前のスタック) の判定と、`push_call` の前の
+    /// 判定にこれを使う。
+    pub fn max_call_depth(&self) -> u32 {
+        self.limits.max_call_depth
+    }
+
+    /// スレッド `th` の今の呼び出しの深さ ([`Thread::call_depth`]。最下段を除いた活性化の数)。
+    ///
+    /// # Panics
+    /// `th` が生きていないとき。
+    pub fn call_depth(&self, th: ThreadId) -> u32 {
+        self.sched.th(th).call_depth() as u32
+    }
+
     /// 呼び出し: 活性化を積む。呼び出しの深さ (最下段を除いた活性化の数。[`Thread::call_depth`]) が
     /// `--max-call-depth` を超えるなら `Err` (上限ちょうどまで許す。Q-7)。
     pub fn push_call(&mut self, th: ThreadId, act: Activation) -> Result<(), RuntimeError> {

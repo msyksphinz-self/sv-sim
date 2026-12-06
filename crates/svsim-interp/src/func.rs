@@ -5,9 +5,9 @@
 //!
 //! - 活性化は `Interp::func_stack` に積む (`SchedState` のスレッドの列は使わない・変えない。中断しないので
 //!   スナップショットに入らない)。Rust の再帰は使わない (R-7)。
-//! - 呼び出しの深さ (最下段の活性化を除く) の上限は [`Interp::max_func_call_depth`]
-//!   (`run_proc` の `--max-call-depth` と同じ数え方。上限ちょうどまで許し、+1 で
-//!   [`RuntimeError::CallDepth`]。STATUS M1-TP Q-7)。
+//! - 呼び出しの深さ (最下段の活性化を除く) の上限は [`RtCtx::max_call_depth`] (`--max-call-depth`。
+//!   `run_proc` と同じ数え方・同じ上限。上限ちょうどまで許し、+1 で [`RuntimeError::CallDepth`]。
+//!   STATUS M1-TP Q-7)。判定は引数の評価・フレームの確保より前に行う。
 //! - 本体のシステムタスクの `$finish`/`$stop` は [`FuncOutcome`] で返す (N-7)。
 //! - 中断点 (`Delay`/`WaitEvent`/`WaitStatic`/`Fork`/`Halt`) に達したら MIR の不整合 (`RT1001`。
 //!   検証器を通った MIR では関数の本体に中断点は無い)。
@@ -72,15 +72,14 @@ impl Interp {
                     let d = cx.design();
                     match &d.body(act.code).blocks[b].term {
                         Terminator::Call { .. } => {
-                            let callee = self.enter_call(cx, &act, b)?;
                             // 深さ = 最下段を除いた活性化の数 (Thread::call_depth と同じ数え方)。
-                            let depth = self.func_stack.len() - base;
-                            if depth > self.max_func_call_depth as usize {
-                                cx.release_frame(callee.frame);
-                                return Err(RuntimeError::CallDepth {
-                                    limit: self.max_func_call_depth,
-                                });
+                            // 呼んだ後の深さが上限を超えるなら、引数の評価・フレームの確保の前に止める。
+                            let depth = self.func_stack.len() - base - 1;
+                            let limit = cx.max_call_depth();
+                            if depth >= limit as usize {
+                                return Err(RuntimeError::CallDepth { limit });
                             }
+                            let callee = self.enter_call(cx, &act, b)?;
                             if let Some(t) = self.func_stack.last_mut() {
                                 t.resume = b;
                             }

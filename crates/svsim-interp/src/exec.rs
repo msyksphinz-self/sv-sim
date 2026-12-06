@@ -6,13 +6,16 @@
 //! `Interp` が持つのは作業領域だけ (plan.md §6.6)。
 //!
 //! # 実行の単位
+//! - [`Interp`] が持つのは作業領域 (`buf` 等) と `run_func` の活性化の列 (`func_stack`) だけで、
+//!   `func_stack` は 1 回の `run_func` の間だけ使う (戻るときに空に戻す)。
 //! - 1 回の [`Backend::run_proc`] は、スレッドの最上位の活性化の `resume` から次の中断点まで。
 //!   Rust の再帰を使わない (R-7。ブロックを順にたどるループ)。
 //! - 燃料 (plan.md §6.6): ブロックに入るたびに「命令の数 + 終端命令 1」を [`RtCtx::consume_fuel`] で使う。
 //!   尽きたら `Suspend::Error(Fuel)`。同じ燃料なら同じブロックで止まる (決定的)。
 //! - `Call`/`Return` (M1-T15b、[`crate::call`]): `Call` は呼び出し先の活性化を [`RtCtx::push_call`] で
 //!   積んで呼び出し先の entry に移り、`Return` は [`RtCtx::pop_call`] で降ろして呼び出し側の `next` に戻る。
-//!   深さの上限 (`--max-call-depth`) は `push_call` が見る。
+//!   深さの上限 (`--max-call-depth`、[`RtCtx::max_call_depth`]) は、引数の評価・フレームの確保より前に
+//!   [`RtCtx::call_depth`] で判定する (超えたら何も書かずに `CallDepth`)。`push_call` も同じ判定をする。
 //! - `Fork` (M1-T15b、[`crate::fork`]): 子を `spawn` して `Suspend::Join`。
 //! - [`Backend::run_func`] (M1-T15b、[`crate::func`]): 活性化を `func_stack` に積んで最後まで実行する。
 //!
@@ -49,7 +52,7 @@ use crate::place::{self, Act, SigWrite};
 ///
 /// 持つのは作業領域だけで、実行の状態は持たない (同じ `Interp` を別のシミュレーションに使ってもよい)。
 /// `func_stack` は [`Backend::run_func`] の 1 回の呼び出しの間だけ使い、戻るときに空に戻す。
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Interp {
     /// オペランドと結果の値を置く作業領域 (命令ごとに空にして使い回す)。
     pub(crate) buf: Vec<u64>,
@@ -65,27 +68,6 @@ pub struct Interp {
     pub(crate) souts: Vec<(Place, Val)>,
     /// `run_func` の活性化の列 (plan.md §6.6。容量は使い回す。M1-T15b)。
     pub(crate) func_stack: Vec<Activation>,
-    /// `run_func` の中の呼び出しの深さの上限 (最下段を除く。上限ちょうどまで許す)。
-    /// 既定は `--max-call-depth` の既定と同じ 10000。[`Interp::with_max_func_call_depth`] で変える。
-    pub(crate) max_func_call_depth: u32,
-}
-
-/// `run_func` の呼び出しの深さの上限の既定 (`SimOptions::max_call_depth` の既定と同じ。plan.md §5.4)。
-pub const DEFAULT_MAX_FUNC_CALL_DEPTH: u32 = 10_000;
-
-impl Default for Interp {
-    fn default() -> Self {
-        Interp {
-            buf: Vec::new(),
-            vals: Vec::new(),
-            zeros: Vec::new(),
-            scratch: Scratch::default(),
-            sargs: Vec::new(),
-            souts: Vec::new(),
-            func_stack: Vec::new(),
-            max_func_call_depth: DEFAULT_MAX_FUNC_CALL_DEPTH,
-        }
-    }
 }
 
 /// 作業領域に読み込んだシステムタスク・関数の引数 1 個 (M1-T23)。
@@ -316,15 +298,6 @@ impl Interp {
     /// 作る。
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// `run_func` の中の呼び出しの深さの上限を変える (driver が `--max-call-depth` と同じ値を渡す)。
-    ///
-    /// `run_proc` の深さは runtime ([`RtCtx::push_call`]) が `SimOptions::max_call_depth` で見るが、
-    /// `run_func` には `RtCtx` から上限を読む口が無いので、ここで持つ。
-    pub fn with_max_func_call_depth(mut self, limit: u32) -> Self {
-        self.max_func_call_depth = limit;
-        self
     }
 
     /// `zeros` を `n` ワード以上にする。
@@ -680,6 +653,11 @@ impl Interp {
         let d = cx.design();
         match &d.body(act.code).blocks[b].term {
             Terminator::Call { .. } => {
+                // R-7 / Q-7: 深さの判定は引数の評価・static 引数への書き込み・フレームの確保より前。
+                let limit = cx.max_call_depth();
+                if cx.call_depth(th) >= limit {
+                    return Err(RuntimeError::CallDepth { limit });
+                }
                 // §13: 呼び出し側の再開位置は Call のブロック (戻りは call_block の next で決まるので
                 // 実行には使わないが、活性化の列を読みやすくする)。
                 let callee = self.enter_call(cx, act, b)?;

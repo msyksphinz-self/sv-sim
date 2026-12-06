@@ -814,3 +814,332 @@ fn automatic_output_starts_as_x() {
     let r = run(d.build());
     assert_eq!(r.bstr(v), "x".repeat(32));
 }
+
+// ---------------------------------------------------------------------------------------------
+// レビュー対応 (M1-T15b-fix)
+// ---------------------------------------------------------------------------------------------
+
+/// minor-4: 深さの判定は引数の評価・static 引数への書き込み・フレームの確保より前 (`run_proc`)。
+/// 上限 0 で static 関数 `h(5)` を呼ぶと `CallDepth` になり、`h` の引数 (SubrStatic) は初期値 X のまま。
+#[test]
+fn depth_error_writes_no_static_argument() {
+    let mut d = DesignB::new();
+    let hn = d.subr_static(I32);
+    let mut hb = BodyB::new();
+    hb.term(bb(0), Terminator::Return);
+    let h = d.subr(
+        FuncKind::Task,
+        Lifetime::Static,
+        vec![(ParamDir::Input, I32, ParamPlace::Static(hn))],
+        None,
+        hb,
+    );
+    let five = d.c(I32, 5);
+    let mut p = BodyB::new();
+    let b1 = p.block();
+    let a = p.args(&[five]);
+    p.term(bb(0), call(h, a, None, vec![], b1));
+    d.initial(p);
+    let opts = SimOptions {
+        max_call_depth: 0,
+        ..SimOptions::default()
+    };
+    let r = run_with(d.build(), opts);
+    assert_eq!(
+        r.result.reason,
+        ExitReason::Error(RuntimeError::CallDepth { limit: 0 })
+    );
+    assert_eq!(r.bstr(hn), "x".repeat(32));
+}
+
+/// minor-1 / [要VCS確認 V-46]: 書き戻しは outs (params の順) → 戻り値。`x = f(x)` で output と戻り値が
+/// 同じ変数なら戻り値が残る (`function automatic integer f(input integer i, output integer o);
+/// o = i + 1; f = i + 10;`、x = 5 → 15)。
+#[test]
+fn write_back_order_output_then_return() {
+    let mut d = DesignB::new();
+    let x = d.sig(I32);
+    let (one, ten, five) = (d.c(I32, 1), d.c(I32, 10), d.c(I32, 5));
+    let mut b = BodyB::new();
+    let i = b.auto(I32);
+    let o = b.auto(I32);
+    let rr = b.auto(I32);
+    b.op(bb(0), auto_p(0, o), MirOp::Add, &[auto(i), one], I32);
+    b.op(bb(0), auto_p(0, rr), MirOp::Add, &[auto(i), ten], I32);
+    b.term(bb(0), Terminator::Return);
+    let f = d.subr(
+        FuncKind::Function,
+        Lifetime::Automatic,
+        vec![
+            (ParamDir::Input, I32, ParamPlace::Auto(i)),
+            (ParamDir::Output, I32, ParamPlace::Auto(o)),
+        ],
+        Some((I32, ParamPlace::Auto(rr))),
+        b,
+    );
+    let mut p = BodyB::new();
+    let b1 = p.block();
+    p.store(bb(0), SigPlace::whole(x), five);
+    let a = p.args(&[sig(x)]);
+    p.term(bb(0), call(f, a, Some(sigp(x)), vec![(1, sigp(x))], b1));
+    d.initial(p);
+    let r = run(d.build());
+    assert_eq!(int_of(&r, x), 15);
+}
+
+/// minor-1 / [要VCS確認 V-46]: `t(x, x)` で output 2 つが同じ変数なら後の引数の値が残る
+/// (`task automatic t(output integer o1, o2); o1 = 1; o2 = 2;` → x = 2)。
+#[test]
+fn write_back_order_two_outputs_same_variable() {
+    let mut d = DesignB::new();
+    let x = d.sig(I32);
+    let (one, two) = (d.c(I32, 1), d.c(I32, 2));
+    let mut b = BodyB::new();
+    let o1 = b.auto(I32);
+    let o2 = b.auto(I32);
+    b.op(bb(0), auto_p(0, o1), MirOp::Copy, &[one], I32);
+    b.op(bb(0), auto_p(0, o2), MirOp::Copy, &[two], I32);
+    b.term(bb(0), Terminator::Return);
+    let t = d.subr(
+        FuncKind::Task,
+        Lifetime::Automatic,
+        vec![
+            (ParamDir::Output, I32, ParamPlace::Auto(o1)),
+            (ParamDir::Output, I32, ParamPlace::Auto(o2)),
+        ],
+        None,
+        b,
+    );
+    let mut p = BodyB::new();
+    let b1 = p.block();
+    p.term(
+        bb(0),
+        call(
+            t,
+            ArgRange::EMPTY,
+            None,
+            vec![(0, sigp(x)), (1, sigp(x))],
+            b1,
+        ),
+    );
+    d.initial(p);
+    let r = run(d.build());
+    assert_eq!(int_of(&r, x), 2);
+}
+
+/// minor-2: 下向きの階層参照による呼び出し (`tb.dut.t(5, r)`、§23.6、`CallTarget::Hier`)。
+/// 入力は dut 側のインスタンスの static 引数 (SubrStatic) に書かれ、output は tb 側に戻る。
+#[test]
+fn hierarchical_call_uses_target_instance() {
+    let mut d = DesignB::new();
+    let r = d.sig(I32);
+    let dut = d.new_spec();
+    let n = d.subr_static(I32);
+    let o = d.subr_static(I32);
+    let one = d.c(I32, 1);
+    let mut b = BodyB::new();
+    b.op(bb(0), sigp(o), MirOp::Add, &[sig(n), one], I32);
+    b.term(bb(0), Terminator::Return);
+    let t = d.subr(
+        FuncKind::Task,
+        Lifetime::Static,
+        vec![
+            (ParamDir::Input, I32, ParamPlace::Static(n)),
+            (ParamDir::Output, I32, ParamPlace::Static(o)),
+        ],
+        None,
+        b,
+    );
+    d.in_spec(0);
+    let rid = d.inst_ref(dut);
+    let five = d.c(I32, 5);
+    let mut p = BodyB::new();
+    let b1 = p.block();
+    let a = p.args(&[five]);
+    p.term(
+        bb(0),
+        Terminator::Call {
+            func: t,
+            target: CallTarget::Hier(rid),
+            args: a,
+            ret: None,
+            outs: vec![(1, sigp(r))],
+            next: b1,
+        },
+    );
+    d.initial(p);
+    let (gn, go) = (d.global_sig(dut, n), d.global_sig(dut, o));
+    let run = run(d.build());
+    assert_eq!(run.result.reason, ExitReason::NoEvents);
+    assert_eq!(run.sig_words(gn), vec![5, 0]);
+    assert_eq!(run.sig_words(go), vec![6, 0]);
+    assert_eq!(int_of(&run, r), 6);
+}
+
+/// minor-3: タスクの中で中断中のスレッド (活性化 2 段: initial → タスク) と生きている fork の子を含む
+/// 時点 (時刻 1) のスナップショットを取り、最後まで実行 → 復元 → もう一度最後まで実行して、結果と
+/// `content_hashes` が一致し、フレームが全部返っていること (plan.md §6.3: 状態は添字とワード列だけ)。
+#[test]
+fn snapshot_with_suspended_task_and_live_fork_child() {
+    use std::sync::Arc;
+    let mut d = DesignB::new();
+    let (r1, r2) = fork_design(&mut d);
+    let mut sim = svsim_runtime::Simulation::new(
+        Arc::new(d.build()),
+        svsim_interp::exec::Interp::new(),
+        SimOptions::default(),
+        Box::new(svsim_runtime::MemorySink::new()),
+    );
+    let mid = sim.run_until(1);
+    assert!(mid.is_paused());
+    // 親のスレッドは活性化 2 段 (initial → タスク) で、時刻 1 の子は終わり、時刻 2 の子が生きている。
+    assert!(sim.frames().live_words() > 0);
+    let threads: Vec<_> = (0..sim.sched().thread_slots())
+        .filter_map(|i| sim.sched().thread(svsim_runtime::ThreadId::new(i)))
+        .collect();
+    assert_eq!(
+        threads.iter().filter(|t| t.stack.len() == 2).count(),
+        2,
+        "two initial threads suspended inside the task"
+    );
+    assert_eq!(
+        threads
+            .iter()
+            .filter(|t| t.parent.is_some() && t.stack.len() == 1)
+            .count(),
+        2,
+        "one live fork child per task call"
+    );
+    let snap = sim.snapshot();
+    let res1 = sim.run();
+    let h1 = sim.content_hashes();
+    let words = |sim: &svsim_runtime::Simulation<svsim_interp::exec::Interp>, s: LocalSigId| {
+        let si = &sim.design().signals[SignalId::new(s.index())];
+        sim.arena().slice(si.storage.off, 2).to_vec()
+    };
+    let v1 = (words(&sim, r1), words(&sim, r2));
+    assert_eq!(v1, (vec![23, 0], vec![203, 0]));
+    assert_eq!(sim.frames().live_words(), 0);
+    sim.restore(&snap);
+    let res2 = sim.run();
+    assert_eq!(res1, res2);
+    assert_eq!(sim.content_hashes(), h1);
+    assert_eq!((words(&sim, r1), words(&sim, r2)), v1);
+    assert_eq!(sim.frames().live_words(), 0);
+}
+
+/// fork の子の中の fork (§9.3.2): 孫は `AutoPlace { up: 2 }` でタスクの automatic 変数を読み書きする。
+/// `task automatic t(input integer base, output integer sum); integer a;
+///  fork begin fork begin #1 a = base + 5; end join end join sum = a; endtask`、t(10, r) → r = 15。
+#[test]
+fn nested_fork_reaches_grandparent_frame() {
+    let mut d = DesignB::new();
+    let r = d.sig(I32);
+    let tid = d.next_func();
+    let (base, sum, a) = (AutoId::new(0), AutoId::new(1), AutoId::new(2));
+    let c1 = d.next_proc();
+    // 子 c1 → 孫 g の順に足すので、孫の番号は c1 + 1 (子の本体の Fork が先に孫を参照する)。
+    let g = ProcId::new(c1.index() + 1);
+    let mut cb = BodyB::new();
+    let cb1 = cb.block();
+    cb.term(
+        bb(0),
+        Terminator::Fork {
+            children: vec![g],
+            join: cb1,
+        },
+    );
+    assert_eq!(d.fork_child(CodeRef::Func(tid), cb), c1);
+    let (one, five) = (d.c(I32, 1), d.c(I32, 5));
+    let mut gb = BodyB::new();
+    let gb1 = gb.block();
+    gb.term(
+        bb(0),
+        Terminator::Delay {
+            amount: one,
+            resume: gb1,
+        },
+    );
+    let base_up2 = Operand::Auto(AutoPlace {
+        up: 2,
+        id: base,
+        sel: Sel::WHOLE,
+    });
+    gb.op(gb1, auto_p(2, a), MirOp::Add, &[base_up2, five], I32);
+    assert_eq!(d.fork_child(CodeRef::Proc(c1), gb), g);
+    let mut b = BodyB::new();
+    assert_eq!(b.auto(I32), base);
+    assert_eq!(b.auto(I32), sum);
+    assert_eq!(b.auto(I32), a);
+    let b1 = b.block();
+    b.term(
+        bb(0),
+        Terminator::Fork {
+            children: vec![c1],
+            join: b1,
+        },
+    );
+    b.op(b1, auto_p(0, sum), MirOp::Copy, &[auto(a)], I32);
+    b.term(b1, Terminator::Return);
+    let t = d.subr(
+        FuncKind::Task,
+        Lifetime::Automatic,
+        vec![
+            (ParamDir::Input, I32, ParamPlace::Auto(base)),
+            (ParamDir::Output, I32, ParamPlace::Auto(sum)),
+        ],
+        None,
+        b,
+    );
+    assert_eq!(t, tid);
+    let ten = d.c(I32, 10);
+    let mut p = BodyB::new();
+    let pb1 = p.block();
+    let args = p.args(&[ten]);
+    p.term(bb(0), call(t, args, None, vec![(1, sigp(r))], pb1));
+    d.initial(p);
+    let run = run(d.build());
+    assert_eq!(run.result.reason, ExitReason::NoEvents);
+    assert_eq!(run.result.time, 1);
+    assert_eq!(int_of(&run, r), 15);
+    assert_eq!(run.sim.frames().live_words(), 0);
+}
+
+/// 子が 0 個の fork (§9.3.2、N-6) を automatic タスクの中で: 親はすぐに再開して続きを実行する。
+#[test]
+fn empty_fork_in_automatic_task() {
+    let mut d = DesignB::new();
+    let r = d.sig(I32);
+    let three = d.c(I32, 3);
+    let mut b = BodyB::new();
+    let o = b.auto(I32);
+    let b1 = b.block();
+    b.term(
+        bb(0),
+        Terminator::Fork {
+            children: vec![],
+            join: b1,
+        },
+    );
+    b.op(b1, auto_p(0, o), MirOp::Copy, &[three], I32);
+    b.term(b1, Terminator::Return);
+    let t = d.subr(
+        FuncKind::Task,
+        Lifetime::Automatic,
+        vec![(ParamDir::Output, I32, ParamPlace::Auto(o))],
+        None,
+        b,
+    );
+    let mut p = BodyB::new();
+    let pb1 = p.block();
+    p.term(
+        bb(0),
+        call(t, ArgRange::EMPTY, None, vec![(0, sigp(r))], pb1),
+    );
+    d.initial(p);
+    let run = run(d.build());
+    assert_eq!(run.result.reason, ExitReason::NoEvents);
+    assert_eq!(run.result.time, 0);
+    assert_eq!(int_of(&run, r), 3);
+    assert_eq!(run.sim.frames().live_words(), 0);
+}

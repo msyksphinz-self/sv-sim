@@ -1,7 +1,10 @@
 //! インタプリタのテストの共通部品: 手で組んだ MIR の設計 ([`DesignB`]) と本体 ([`BodyB`]) の組み立て、
 //! `Simulation<Interp>` での実行、信号の値の読み出し。
 //!
-//! - 設計はインスタンス 1 個 (`inst0`、特殊化 1 個)。局所番号 `i` の信号は `SignalId(i)` (`inst_slots` は恒等)。
+//! - 設計は既定でインスタンス 1 個 (`inst0`、特殊化 1 個)。局所番号 `i` の信号は `SignalId(i)` (`inst_slots` は恒等)。
+//! - [`DesignB::new_spec`] で特殊化を足すと、特殊化 `k` のインスタンス `k` (親は `inst0`) が 1 個できる
+//!   (下向きの階層参照 `CallTarget::Hier` のテスト用。M1-T15b)。特殊化 0 の信号を先に全部宣言すれば、
+//!   特殊化 0 の局所番号と `SignalId` は一致したまま。他の特殊化の信号は [`DesignB::global_sig`] で引く。
 //! - 組み立てた設計は必ず svsim-mir の検証器 (`verify`) に通す (検証器を通った MIR を前提にするため)。
 
 #![allow(dead_code, missing_docs)]
@@ -196,6 +199,15 @@ pub struct DesignB {
     sigs: Vec<SigDecl>,
     procs: Vec<(ProcKind, Body, MirScopeId)>,
     funcs: Vec<FuncDecl>,
+    /// 信号・プロセス・関数の特殊化 (宣言の順。M1-T15b)。
+    sig_spec: Vec<u32>,
+    proc_spec: Vec<u32>,
+    func_spec: Vec<u32>,
+    /// 今の特殊化 (`sig`/`proc`/`subr` が足す先)。
+    cur_spec: u32,
+    n_specs: u32,
+    /// 下向きの参照 (元の特殊化, 先の特殊化)。
+    inst_refs: Vec<(u32, u32)>,
     /// `Fill` の後に足す初期化 (`InitAction::Run` 等。M1-T15b)。
     pub extra_init: Vec<InitAction>,
     sens: Vec<Vec<(u32, EdgeFilter)>>,
@@ -228,6 +240,12 @@ impl DesignB {
             sigs: vec![],
             procs: vec![],
             funcs: vec![],
+            sig_spec: vec![],
+            proc_spec: vec![],
+            func_spec: vec![],
+            cur_spec: 0,
+            n_specs: 1,
+            inst_refs: vec![],
             extra_init: vec![],
             sens: vec![],
             static_sens: vec![],
@@ -250,18 +268,64 @@ impl DesignB {
     }
 
     pub fn sig(&mut self, ty: VType) -> LocalSigId {
-        self.sigs.push((SignalKind::Var, ty, None));
-        LocalSigId::new(self.sigs.len() - 1)
+        self.push_sig((SignalKind::Var, ty, None))
+    }
+
+    /// 特殊化 `cur_spec` に信号を足し、その特殊化の中の局所番号を返す。
+    fn push_sig(&mut self, decl: SigDecl) -> LocalSigId {
+        let local = self
+            .sig_spec
+            .iter()
+            .filter(|&&k| k == self.cur_spec)
+            .count();
+        self.sigs.push(decl);
+        self.sig_spec.push(self.cur_spec);
+        LocalSigId::new(local)
+    }
+
+    /// 特殊化を足す (インスタンスは 1 個、親は `inst0`)。以後の宣言はこの特殊化に入る (M1-T15b)。
+    pub fn new_spec(&mut self) -> u32 {
+        self.n_specs += 1;
+        self.cur_spec = self.n_specs - 1;
+        self.cur_spec
+    }
+
+    /// 以後の宣言を特殊化 `k` に入れる。
+    pub fn in_spec(&mut self, k: u32) {
+        assert!(k < self.n_specs);
+        self.cur_spec = k;
+    }
+
+    /// 今の特殊化から特殊化 `to` (のインスタンス) への下向きの参照を足す (§23.6)。
+    pub fn inst_ref(&mut self, to: u32) -> InstRefId {
+        let n = self
+            .inst_refs
+            .iter()
+            .filter(|&&(f, _)| f == self.cur_spec)
+            .count();
+        self.inst_refs.push((self.cur_spec, to));
+        InstRefId::new(n)
+    }
+
+    /// 特殊化 `spec` の局所番号 `local` の信号の実体 (build の後の `SignalId`)。
+    pub fn global_sig(&self, spec: u32, local: LocalSigId) -> SignalId {
+        let i = self
+            .sig_spec
+            .iter()
+            .enumerate()
+            .filter(|&(_, &k)| k == spec)
+            .nth(local.index())
+            .expect("signal")
+            .0;
+        SignalId::new(i)
     }
 
     pub fn event(&mut self) -> LocalSigId {
-        self.sigs.push((SignalKind::Event, VType::Event, None));
-        LocalSigId::new(self.sigs.len() - 1)
+        self.push_sig((SignalKind::Event, VType::Event, None))
     }
 
     pub fn array(&mut self, ty: VType, dims: Vec<(i64, i64)>) -> LocalSigId {
-        self.sigs.push((SignalKind::Var, ty, Some(dims)));
-        LocalSigId::new(self.sigs.len() - 1)
+        self.push_sig((SignalKind::Var, ty, Some(dims)))
     }
 
     /// 幅 ≤ 64 の整数の定数。
@@ -304,6 +368,7 @@ impl DesignB {
         let body = b.finish(&mut self.classes);
         self.procs
             .push((kind, body, MirScopeId::new(scope as usize)));
+        self.proc_spec.push(self.cur_spec);
         ProcId::new(self.procs.len() - 1)
     }
 
@@ -333,6 +398,7 @@ impl DesignB {
             params,
             ret,
         });
+        self.func_spec.push(self.cur_spec);
         FuncId::new(self.funcs.len() - 1)
     }
 
@@ -348,8 +414,7 @@ impl DesignB {
 
     /// サブルーチンの static 変数 (`SignalKind::SubrStatic`。M1-T15b)。
     pub fn subr_static(&mut self, ty: VType) -> LocalSigId {
-        self.sigs.push((SignalKind::SubrStatic, ty, None));
-        LocalSigId::new(self.sigs.len() - 1)
+        self.push_sig((SignalKind::SubrStatic, ty, None))
     }
 
     /// fork の子 (§9.3.2) を足す。
@@ -374,8 +439,17 @@ impl DesignB {
             self.source.clone(),
         );
         let span = Span::new(file, 0, 6);
+        let n_specs = self.n_specs as usize;
+        // 特殊化 k (≥ 1) の最上位のスコープの番号 (特殊化 0 のスコープの後ろに並べる)。
+        let root_of = |k: u32| -> MirScopeId {
+            if k == 0 {
+                MirScopeId::new(0)
+            } else {
+                MirScopeId::new(self.scopes.len() + k as usize)
+            }
+        };
         let mut lb = ArenaLayoutBuilder::new();
-        let mut signals = IndexVec::new();
+        let mut signals: IndexVec<SignalId, SignalInfo> = IndexVec::new();
         for (i, (kind, ty, dims)) in self.sigs.iter().enumerate() {
             let array = dims
                 .as_ref()
@@ -387,8 +461,8 @@ impl DesignB {
             let off = lb.alloc(words, 1).unwrap();
             signals.push(SignalInfo {
                 name: names.intern(&format!("s{i}")),
-                inst: InstId::new(0),
-                scope: MirScopeId::new(0),
+                inst: InstId::new(self.sig_spec[i] as usize),
+                scope: root_of(self.sig_spec[i]),
                 kind: *kind,
                 ty: *ty,
                 storage: Storage { off, array },
@@ -397,38 +471,49 @@ impl DesignB {
                 drivers: vec![],
             });
         }
-        let inst_slots: Vec<SlotEntry> = signals
-            .iter_enumerated()
-            .map(|(sid, si): (SignalId, &SignalInfo)| SlotEntry {
-                sig: sid,
-                off: si.storage.off,
-            })
-            .collect();
-        let n_slots = inst_slots.len() as u32;
+        // インスタンス k (= 特殊化 k) の信号表。
+        let mut inst_slots: Vec<SlotEntry> = vec![];
+        let mut slot_ranges = vec![];
+        for k in 0..n_specs as u32 {
+            let start = inst_slots.len() as u32;
+            for (sid, si) in signals.iter_enumerated() {
+                let si: &SignalInfo = si;
+                if self.sig_spec[sid.index()] == k {
+                    inst_slots.push(SlotEntry {
+                        sig: sid,
+                        off: si.storage.off,
+                    });
+                }
+            }
+            slot_ranges.push(start..inst_slots.len() as u32);
+        }
         let mut procs = IndexVec::new();
         let mut proc_insts = IndexVec::new();
-        for (kind, body, scope) in self.procs {
+        for (i, (kind, body, scope)) in self.procs.into_iter().enumerate() {
+            let k = self.proc_spec[i];
             let p = procs.push(Proc {
                 kind,
-                spec: MirSpecId::new(0),
-                scope,
+                spec: MirSpecId::new(k as usize),
+                scope: if k == 0 { scope } else { root_of(k) },
                 body,
                 span,
             });
             if !matches!(kind, ProcKind::ForkChild { .. }) {
                 proc_insts.push(ProcInst {
                     proc: p,
-                    inst: InstId::new(0),
+                    inst: InstId::new(k as usize),
                 });
             }
         }
+        let func_spec = self.func_spec.clone();
         let funcs: IndexVec<FuncId, Func> = self
             .funcs
             .into_iter()
-            .map(|fd| Func {
+            .enumerate()
+            .map(|(i, fd)| Func {
                 kind: fd.kind,
-                spec: MirSpecId::new(0),
-                scope: MirScopeId::new(0),
+                spec: MirSpecId::new(func_spec[i] as usize),
+                scope: root_of(func_spec[i]),
                 body: fd.body,
                 lifetime: fd.lifetime,
                 params: fd
@@ -465,18 +550,37 @@ impl DesignB {
             lists[SignalId::new(s as usize)].push(ProcInstId::new(pi as usize));
         }
         let mut specs = IndexVec::new();
-        specs.push(SpecInfo {
-            name: names.intern("top"),
-            n_slots,
-            n_refs: 0,
-            procs: procs.indices().collect(),
-            funcs: funcs.indices().collect(),
-            timescale: Timescale {
-                unit: self.unit,
-                precision: self.precision,
-            },
-            root_scope: MirScopeId::new(0),
-        });
+        let mut inst_refs = vec![];
+        let mut ref_ranges = vec![];
+        for k in 0..n_specs as u32 {
+            let start = inst_refs.len() as u32;
+            for &(from, to) in &self.inst_refs {
+                if from == k {
+                    inst_refs.push(InstId::new(to as usize));
+                }
+            }
+            ref_ranges.push(start..inst_refs.len() as u32);
+            specs.push(SpecInfo {
+                name: names.intern(if k == 0 { "top" } else { "sub" }),
+                n_slots: slot_ranges[k as usize].len() as u32,
+                n_refs: ref_ranges[k as usize].len() as u32,
+                procs: procs
+                    .iter_enumerated()
+                    .filter(|(_, p): &(ProcId, &Proc)| p.spec.index() == k as usize)
+                    .map(|(id, _)| id)
+                    .collect(),
+                funcs: funcs
+                    .iter_enumerated()
+                    .filter(|(_, f): &(FuncId, &Func)| f.spec.index() == k as usize)
+                    .map(|(id, _)| id)
+                    .collect(),
+                timescale: Timescale {
+                    unit: self.unit,
+                    precision: self.precision,
+                },
+                root_scope: root_of(k),
+            });
+        }
         let mut scopes = IndexVec::new();
         scopes.push(ScopeInfo {
             spec: MirSpecId::new(0),
@@ -492,18 +596,33 @@ impl DesignB {
                 kind: ScopeKind::Block,
             });
         }
+        for k in 1..n_specs {
+            scopes.push(ScopeInfo {
+                spec: MirSpecId::new(k),
+                parent: None,
+                name: None,
+                kind: ScopeKind::Module,
+            });
+        }
         let mut debug = DebugInfo::default();
         for &(loc, lo, hi) in &self.spans {
             debug.spans.insert(loc, Span::new(file, lo, hi));
         }
         let mut insts = IndexVec::new();
-        insts.push(InstInfo {
-            spec: MirSpecId::new(0),
-            parent: None,
-            hier_name: names.intern(self.inst_name),
-            slots: 0..n_slots,
-            refs: 0..0,
-        });
+        for k in 0..n_specs {
+            let name = if k == 0 {
+                self.inst_name.to_string()
+            } else {
+                format!("{}.u{k}", self.inst_name)
+            };
+            insts.push(InstInfo {
+                spec: MirSpecId::new(k),
+                parent: if k == 0 { None } else { Some(InstId::new(0)) },
+                hier_name: names.intern(&name),
+                slots: slot_ranges[k].clone(),
+                refs: ref_ranges[k].clone(),
+            });
+        }
         // §5.3: 4 値の変数は X、それ以外は 0 (アリーナは 0 で始まる)。
         let mut init: Vec<InitAction> = signals
             .iter_enumerated()
@@ -521,7 +640,7 @@ impl DesignB {
             specs,
             insts,
             inst_slots,
-            inst_refs: vec![],
+            inst_refs,
             procs,
             proc_insts,
             funcs,
@@ -569,6 +688,15 @@ impl Run {
         let arr = si.storage.array.as_ref().unwrap();
         let off = arr.elem_offset(si.storage.off, idx).unwrap();
         self.sim.arena().slice(off, si.ty.storage_words()).to_vec()
+    }
+
+    /// 実体の信号 (スカラ) の値のワード列 (他の特殊化の信号。[`DesignB::global_sig`])。
+    pub fn sig_words(&self, sig: SignalId) -> Vec<u64> {
+        let si = &self.sim.design().signals[sig];
+        self.sim
+            .arena()
+            .slice(si.storage.off, si.ty.storage_words())
+            .to_vec()
     }
 
     /// 4 値の信号の値。
