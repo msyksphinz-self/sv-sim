@@ -1,18 +1,66 @@
 //! VCD の出力 (IEEE 1800-2023 §21.7、plan.md §6.7、M1-T17)。
 //!
-//! このファイルの現在の中身は M1-T13 が置いたフック (N-10) だけ:
-//! - [`ChangeLog`]: `RtCtx::store`・NBA の反映・`RtCtx::trigger` で変化した信号の記録 (dirty リスト)。
-//!   VCD が有効なときだけ記録し、無効なら費用は bool の検査 1 回。
-//! - [`VcdState::end_of_slot`]: 各時刻スロットの Postponed の最後に runtime が呼ぶ。
-//! - [`VcdState::on_finish`]: シミュレーションが終わるとき (`$finish`、事象が無くなった等) に呼ぶ。
+//! # 構成
+//! - [`ChangeLog`] (M1-T13 のフック、N-10): `RtCtx::store`・NBA の反映・`RtCtx::trigger` で変化した信号の
+//!   記録 (dirty リスト)。VCD が書き出し中のときだけ記録し、そうでなければ費用は bool の検査 1 回。
+//! - [`VcdState`]: `$dumpfile` 等の状態、スコープの階層、前回の値、書き出し先。
+//!   - [`VcdState::end_of_slot`]: 各時刻スロットの Postponed の最後 (`$strobe`・`$monitor` の後) に runtime が
+//!     呼ぶ。最初の `$dumpvars` のスロットならヘッダと初期値 (`$dumpvars`)、以後はそのスロットで変化した
+//!     信号の**最終値**だけを書く (同じスロットの中のグリッチは出さない。plan.md §6.7)。
+//!   - [`VcdState::on_finish`]: シミュレーションが終わるときに呼ぶ。`$finish` のスロットは Postponed を
+//!     実行しないので、そのスロットのそれまでの変化をここで書き、書き出し先を flush する
+//!     (Icarus も `$finish` の時刻の変化を出す。`tests/designs/shift_register`)。
+//! - システムタスク (`systask::sys_task` → `vcd_task`) は `dumpfile`/`dumpvars`/`dumpoff`/`dumpon`/
+//!   `dumpall`/`dumplimit`/`dumpflush` を呼ぶ。
 //!
-//! VCD の書き出し状態はスナップショットに入れない (R-25)。中身 (ヘッダ、値の書き出し、`$dumpvars` 等の
-//! 状態) は M1-T17 が書く。`$dumpvars` 等のシステムタスク (T16) はこのモジュールの関数を呼ぶ。
+//! # 書き出し先
+//! ファイルを開くのは [`VcdOpener`] (ホストが [`VcdState::set_opener`] で与える)。与えなければ VCD の
+//! タスクは状態だけを更新し、何も書かない (ライブラリとしての runtime はファイルシステムに勝手に書かない。
+//! driver (M1-T18) が [`FileVcdOpener`] を与える。テスト・差分テストは [`MemoryVcd`])。
+//! ファイルは最初の `$dumpvars` のスロットの終わりに開く (同じ時刻の `$dumpfile` の順に依らない)。
+//! 開けない・書けないときは書き出しを止め、[`VcdState::io_error`] に記録し、次の VCD のタスクで警告を出す。
+//!
+//! # 決定性
+//! - 識別子コードは信号の番号 ([`SignalId`]) から作る ([`id_code`])。ポートコラプスの別名は同じコード。
+//! - `$scope` の並びはインスタンスの前順 (`InstId` 順)、その中の名前付きブロック等は `MirScopeId` 順、
+//!   `$var` は `SignalId` 順。値の変化はそのスロットで最初に変化した順 ([`ChangeLog`])。
+//! - `$date` は既定で固定の文字列 ([`FIXED_DATE`])。[`VcdState::set_date`] で変えられる (`--vcd-date`)。
+//!
+//! # 未検証・制限 (報告済み)
+//! - `$dumpvars` の階層の数え方: 名前付きブロック・タスク・関数のスコープも 1 段に数える
+//!   (Icarus の `$dumpvars(1, top)` が関数のスコープを出さないことに合わせた。§21.7.1.2 はモジュールの
+//!   インスタンスで説明しているので要 VCS 確認)。
+//! - `$var` の範囲 (`[7:0]`) と `time` 型は出さない (MIR が宣言の範囲・型の名前を持たない)。
+//!   4 値・符号付き・32 ビットの変数は `integer`、それ以外の変数は `reg`、ネットは `wire`。
+//! - `$dumpvars` の信号の引数 (`$dumpvars(1, top.clk)`) は MIR が信号を特定できないので警告して無視する。
+//!   スコープの引数は特殊化の中のスコープ (`MirScopeId`) で来るので、呼び出したインスタンスから探す
+//!   ([`VcdState::dumpvars`])。
+//! - unpacked 配列 (メモリ) は出さない (§21.7 の 4 状態 VCD は配列を扱わない。Icarus も出さない)。
+//! - `$dumpoff` の間の値 (§21.7.1.3): オフにした時刻に全変数 `x` を出す (実数・イベントは出さない)。
+//!
+//! VCD の書き出し状態はスナップショットに入れない (R-25)。
 
-use svsim_common::WordArena;
-use svsim_mir::{MirDesign, SignalId};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use svsim_common::{Idx, Interner, WordArena};
+use svsim_mir::{InstId, MirDesign, MirScopeId, ScopeKind, SignalId, SignalKind, VType};
 
 use crate::sched::SimTime;
+use crate::systask::format::sym_name;
+
+/// 既定の `$date` の中身 (決定性のため固定。plan.md §6.7、test-plan TC73)。
+pub const FIXED_DATE: &str = "(not recorded)";
+
+/// `$dumpfile` を呼ばないときのファイル名 (§21.7.1.1)。
+pub const DEFAULT_FILE: &str = "dump.vcd";
+
+// ---------------------------------------------------------------------------------------------
+// 変化の記録 (N-10、M1-T13)
+// ---------------------------------------------------------------------------------------------
 
 /// このスロットで変化した信号の記録 (N-10)。記録の順は最初に変化した順 (決定的)。
 #[derive(Clone, Debug, Default)]
@@ -74,11 +122,503 @@ impl ChangeLog {
     }
 }
 
-/// VCD の状態。中身は M1-T17。
+// ---------------------------------------------------------------------------------------------
+// 書き出し先
+// ---------------------------------------------------------------------------------------------
+
+/// VCD のファイルを開くもの (ホストが与える)。
+pub trait VcdOpener {
+    /// `name` (`$dumpfile` の引数、または既定の `dump.vcd`) を書き込み用に開く (既存なら空にする)。
+    fn open(&mut self, name: &str) -> std::io::Result<Box<dyn Write>>;
+}
+
+/// ファイルシステムに書く [`VcdOpener`]。相対パスは `dir` (与えなければプロセスの作業ディレクトリ) から。
 #[derive(Clone, Debug, Default)]
+pub struct FileVcdOpener {
+    dir: Option<PathBuf>,
+}
+
+impl FileVcdOpener {
+    /// 相対パスを `dir` から解決する (`None` は作業ディレクトリ)。
+    pub fn new(dir: Option<PathBuf>) -> Self {
+        FileVcdOpener { dir }
+    }
+}
+
+impl VcdOpener for FileVcdOpener {
+    fn open(&mut self, name: &str) -> std::io::Result<Box<dyn Write>> {
+        let p = match &self.dir {
+            Some(d) => d.join(name),
+            None => PathBuf::from(name),
+        };
+        let f = std::fs::File::create(p)?;
+        Ok(Box::new(std::io::BufWriter::new(f)))
+    }
+}
+
+/// メモリに書く [`VcdOpener`] (テスト・差分テスト用)。`Clone` した値は同じ中身を共有する。
+#[derive(Clone, Debug, Default)]
+pub struct MemoryVcd {
+    files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+}
+
+impl MemoryVcd {
+    /// 空。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 開いたファイルの名前 (名前の順)。
+    pub fn names(&self) -> Vec<String> {
+        self.lock().keys().cloned().collect()
+    }
+
+    /// ファイル `name` の中身 (開いていなければ `None`)。
+    pub fn get(&self, name: &str) -> Option<Vec<u8>> {
+        self.lock().get(name).cloned()
+    }
+
+    /// ファイル `name` の中身を文字列で (UTF-8 として不正なバイトは置き換える)。
+    pub fn get_string(&self, name: &str) -> Option<String> {
+        self.get(name)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Vec<u8>>> {
+        self.files.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl VcdOpener for MemoryVcd {
+    fn open(&mut self, name: &str) -> std::io::Result<Box<dyn Write>> {
+        self.lock().insert(name.to_string(), Vec::new());
+        Ok(Box::new(MemoryVcdWriter {
+            files: self.clone(),
+            name: name.to_string(),
+        }))
+    }
+}
+
+struct MemoryVcdWriter {
+    files: MemoryVcd,
+    name: String,
+}
+
+impl Write for MemoryVcdWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.files
+            .lock()
+            .entry(self.name.clone())
+            .or_default()
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 識別子コードと値の書式 (§21.7.2)
+// ---------------------------------------------------------------------------------------------
+
+/// 信号の識別子コード (§21.7.2.1: 印字可能な ASCII `!`〜`~` の列)。信号の番号の 94 進 (下の桁から)。
+/// 番号ごとに一意で、同じ番号なら常に同じ (決定的)。
+pub fn id_code(sig: SignalId) -> String {
+    let mut s = String::new();
+    push_code(&mut s, sig);
+    s
+}
+
+fn push_code(out: &mut String, sig: SignalId) {
+    let mut n = sig.as_u32() as u64;
+    loop {
+        out.push(char::from(b'!' + (n % 94) as u8));
+        n /= 94;
+        if n == 0 {
+            break;
+        }
+    }
+}
+
+/// 4 値のビット `i` の文字 (aval/bval のプレーン分離。0:(0,0) 1:(1,0) z:(0,1) x:(1,1))。
+fn bit_char(a: &[u64], b: Option<&[u64]>, i: u32) -> char {
+    let w = (i / 64) as usize;
+    let s = i % 64;
+    let av = (a[w] >> s) & 1;
+    let bv = b.map_or(0, |b| (b[w] >> s) & 1);
+    match (av, bv) {
+        (0, 0) => '0',
+        (1, 0) => '1',
+        (0, _) => 'z',
+        _ => 'x',
+    }
+}
+
+/// ベクタの値の左側を縮める (§21.7.2.3: 値は左を 0 (先頭が 0/1 のとき)・x・z で伸ばして読まれる)。
+/// 先頭が 0 の並びは、次が 1 なら全部、x/z なら 1 個を残して除く。先頭が x/z の並びは 1 個を残す。
+fn compress_bits(bits: &str) -> &str {
+    let bytes = bits.as_bytes();
+    let first = bytes[0];
+    if first == b'1' {
+        return bits;
+    }
+    let k = bytes.iter().take_while(|&&c| c == first).count();
+    if k == bytes.len() {
+        return &bits[k - 1..];
+    }
+    if first == b'0' && bytes[k] == b'1' {
+        &bits[k..]
+    } else {
+        &bits[k - 1..]
+    }
+}
+
+/// 値 1 個の行 (改行付き) を `out` に足す。`x_all` なら値の代わりに全ビット x。
+fn push_value(out: &mut String, ty: VType, words: &[u64], sig: SignalId, x_all: bool) {
+    match ty {
+        VType::Int {
+            width, four_state, ..
+        } => {
+            let nw = width.div_ceil(64) as usize;
+            let a = &words[..nw];
+            let b = if four_state {
+                Some(&words[nw..2 * nw])
+            } else {
+                None
+            };
+            if width == 1 {
+                out.push(if x_all { 'x' } else { bit_char(a, b, 0) });
+            } else {
+                let mut bits = String::with_capacity(width as usize);
+                if x_all {
+                    bits.push('x');
+                } else {
+                    for i in (0..width).rev() {
+                        bits.push(bit_char(a, b, i));
+                    }
+                }
+                out.push('b');
+                out.push_str(compress_bits(&bits));
+                out.push(' ');
+            }
+        }
+        VType::Real => {
+            // §21.7.2.3: `r` + 実数。Rust の `{:?}` は往復で同じ値に戻る最短の表記 (決定的)。
+            let _ = write!(out, "r{:?} ", f64::from_bits(words[0]));
+        }
+        VType::Event => out.push('1'),
+        VType::Void => return,
+    }
+    push_code(out, sig);
+    out.push('\n');
+}
+
+/// `$var` の型の名前とサイズ (§21.7.2.1)。
+fn var_type(kind: SignalKind, ty: VType) -> (&'static str, u32) {
+    match (kind, ty) {
+        (_, VType::Event) | (SignalKind::Event, _) => ("event", 1),
+        (_, VType::Real) => ("real", 64),
+        (SignalKind::Net, t) => ("wire", t.width().unwrap_or(1)),
+        (_, t) if t == VType::INTEGER => ("integer", 32),
+        (_, t) => ("reg", t.width().unwrap_or(1)),
+    }
+}
+
+/// VCD に出す信号か (unpacked 配列・値の無いもの・幅 0 は出さない)。
+fn dumpable(design: &MirDesign, sig: SignalId) -> bool {
+    let info = &design.signals[sig];
+    info.storage.array.is_none()
+        && match info.ty {
+            VType::Int { width, .. } => width > 0,
+            VType::Real | VType::Event => true,
+            VType::Void => false,
+        }
+}
+
+// ---------------------------------------------------------------------------------------------
+// スコープの階層
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct VarEntry {
+    sig: SignalId,
+    name: String,
+}
+
+#[derive(Clone, Debug)]
+struct Node {
+    /// `$scope` の種類 (`module`/`begin`/`function`/`task`)。
+    kind: &'static str,
+    name: String,
+    vars: Vec<VarEntry>,
+    children: Vec<u32>,
+    selected: bool,
+}
+
+/// VCD のスコープの木 (インスタンス + 特殊化の中のスコープ)。
+#[derive(Clone, Debug, Default)]
+struct Hier {
+    nodes: Vec<Node>,
+    roots: Vec<u32>,
+    /// (InstId, MirScopeId) → ノード。
+    index: BTreeMap<(u32, u32), u32>,
+}
+
+impl Hier {
+    fn build(design: &MirDesign, names: Option<&Interner>) -> Hier {
+        let mut h = Hier::default();
+        // インスタンス (前順 = InstId 順。親は子より前)。
+        for (inst, info) in design.insts.iter_enumerated() {
+            let full = sym_name(names, info.hier_name);
+            let name = match info.parent {
+                Some(p) => {
+                    let ph = sym_name(names, design.insts[p].hier_name);
+                    match full.strip_prefix(&ph).and_then(|r| r.strip_prefix('.')) {
+                        Some(local) => local.to_string(),
+                        None => full.clone(),
+                    }
+                }
+                None => full,
+            };
+            let root = design.specs[info.spec].root_scope;
+            let id = h.push(
+                Node {
+                    kind: "module",
+                    name,
+                    vars: Vec::new(),
+                    children: Vec::new(),
+                    selected: false,
+                },
+                info.parent.map(|p| h.module_node(design, p)),
+            );
+            h.index.insert((inst.as_u32(), root.as_u32()), id);
+        }
+        // 変数 (SignalId 順) と別名。
+        for (sig, info) in design.signals.iter_enumerated() {
+            if !dumpable(design, sig) {
+                continue;
+            }
+            let n = h.scope_node(design, names, info.inst, info.scope);
+            h.nodes[n as usize].vars.push(VarEntry {
+                sig,
+                name: sym_name(names, info.name),
+            });
+            for &(ai, an) in &info.aliases {
+                let n = h.module_node(design, ai);
+                h.nodes[n as usize].vars.push(VarEntry {
+                    sig,
+                    name: sym_name(names, an),
+                });
+            }
+        }
+        h
+    }
+
+    fn push(&mut self, node: Node, parent: Option<u32>) -> u32 {
+        let id = self.nodes.len() as u32;
+        self.nodes.push(node);
+        match parent {
+            Some(p) => self.nodes[p as usize].children.push(id),
+            None => self.roots.push(id),
+        }
+        id
+    }
+
+    fn module_node(&self, design: &MirDesign, inst: InstId) -> u32 {
+        let root = design.specs[design.insts[inst].spec].root_scope;
+        self.index[&(inst.as_u32(), root.as_u32())]
+    }
+
+    /// (inst, scope) のノード。無ければ外側から作る。
+    fn scope_node(
+        &mut self,
+        design: &MirDesign,
+        names: Option<&Interner>,
+        inst: InstId,
+        scope: MirScopeId,
+    ) -> u32 {
+        if let Some(&n) = self.index.get(&(inst.as_u32(), scope.as_u32())) {
+            return n;
+        }
+        // 外側の鎖 (内側から)。
+        let mut chain = Vec::new();
+        let mut cur = Some(scope);
+        let mut parent_node = self.module_node(design, inst);
+        while let Some(s) = cur {
+            if let Some(&n) = self.index.get(&(inst.as_u32(), s.as_u32())) {
+                parent_node = n;
+                break;
+            }
+            let Some(si) = design.scopes.get(s) else {
+                break;
+            };
+            if si.parent.is_none() {
+                // 特殊化の最上位 (モジュール) のスコープ。
+                break;
+            }
+            chain.push(s);
+            cur = si.parent;
+        }
+        for s in chain.into_iter().rev() {
+            let si = &design.scopes[s];
+            let kind = match si.kind {
+                ScopeKind::Module => "module",
+                ScopeKind::Block => "begin",
+                ScopeKind::Function => "function",
+                ScopeKind::Task => "task",
+            };
+            let name = si
+                .name
+                .map_or_else(|| format!("scope#{}", s.as_u32()), |n| sym_name(names, n));
+            let id = self.push(
+                Node {
+                    kind,
+                    name,
+                    vars: Vec::new(),
+                    children: Vec::new(),
+                    selected: false,
+                },
+                Some(parent_node),
+            );
+            self.index.insert((inst.as_u32(), s.as_u32()), id);
+            parent_node = id;
+        }
+        parent_node
+    }
+
+    /// ノード `n` から `levels` 段 (0 は全部) を選ぶ (§21.7.1.2)。
+    fn select(&mut self, n: u32, levels: u32) {
+        let mut stack = vec![(n, levels)];
+        while let Some((n, lv)) = stack.pop() {
+            self.nodes[n as usize].selected = true;
+            if lv == 1 {
+                continue;
+            }
+            let next = if lv == 0 { 0 } else { lv - 1 };
+            for &c in &self.nodes[n as usize].children {
+                stack.push((c, next));
+            }
+        }
+    }
+
+    /// 部分木に選ばれたノード (変数があるもの) があるか。
+    fn subtree_has_vars(&self, n: u32) -> bool {
+        let node = &self.nodes[n as usize];
+        (node.selected && !node.vars.is_empty())
+            || node.children.iter().any(|&c| self.subtree_has_vars(c))
+    }
+
+    fn write_scope(&self, design: &MirDesign, n: u32, out: &mut String) {
+        if !self.subtree_has_vars(n) {
+            return;
+        }
+        let node = &self.nodes[n as usize];
+        let _ = writeln!(out, "$scope {} {} $end", node.kind, node.name);
+        if node.selected {
+            for v in &node.vars {
+                let info = &design.signals[v.sig];
+                let (ty, size) = var_type(info.kind, info.ty);
+                let _ = write!(out, "$var {ty} {size} ");
+                push_code(out, v.sig);
+                let _ = writeln!(out, " {} $end", v.name);
+            }
+        }
+        for &c in &node.children {
+            self.write_scope(design, c, out);
+        }
+        out.push_str("$upscope $end\n");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 状態
+// ---------------------------------------------------------------------------------------------
+
+/// スロットの終わりに処理する `$dumpoff`/`$dumpon`/`$dumpall` (呼んだ順)。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PendingOp {
+    Off,
+    On,
+    All,
+}
+
+/// VCD の状態 (plan.md §6.7)。スナップショットに入らない (R-25)。
 pub struct VcdState {
     /// 変化した信号の記録 (N-10)。
     pub changes: ChangeLog,
+    opener: Option<Box<dyn VcdOpener>>,
+    writer: Option<Box<dyn Write>>,
+    file_name: String,
+    /// CLI の `--vcd` で名前を決めた (`$dumpfile` を無視する)。
+    file_locked: bool,
+    date: Option<String>,
+    hier: Option<Hier>,
+    /// `$dumpvars` が何かを選んだ。
+    selected: bool,
+    /// ヘッダと初期値を書いた。
+    header_done: bool,
+    /// `$dumpon` の状態。
+    on: bool,
+    pending: Vec<PendingOp>,
+    limit: Option<u64>,
+    written: u64,
+    /// 書き出しを止めた (`$dumplimit` に達した、または入出力の誤り)。
+    dead: bool,
+    io_error: Option<String>,
+    io_error_reported: bool,
+    /// 出す信号 (SignalId 順)。
+    dumped: Vec<SignalId>,
+    /// 信号 → `prev` の中の位置 (`u32::MAX` は出さない信号)。
+    prev_off: Vec<u32>,
+    /// 前回書いた値。
+    prev: Vec<u64>,
+    buf: String,
+    scratch: Vec<SignalId>,
+}
+
+impl std::fmt::Debug for VcdState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VcdState")
+            .field("file_name", &self.file_name)
+            .field("selected", &self.selected)
+            .field("header_done", &self.header_done)
+            .field("on", &self.on)
+            .field("limit", &self.limit)
+            .field("written", &self.written)
+            .field("dead", &self.dead)
+            .field("io_error", &self.io_error)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for VcdState {
+    fn default() -> Self {
+        VcdState {
+            changes: ChangeLog::default(),
+            opener: None,
+            writer: None,
+            file_name: DEFAULT_FILE.to_string(),
+            file_locked: false,
+            date: None,
+            hier: None,
+            selected: false,
+            header_done: false,
+            on: true,
+            pending: Vec::new(),
+            limit: None,
+            written: 0,
+            dead: false,
+            io_error: None,
+            io_error_reported: false,
+            dumped: Vec::new(),
+            prev_off: Vec::new(),
+            prev: Vec::new(),
+            buf: String::new(),
+            scratch: Vec::new(),
+        }
+    }
 }
 
 impl VcdState {
@@ -86,28 +626,455 @@ impl VcdState {
     pub fn new(design: &MirDesign) -> Self {
         VcdState {
             changes: ChangeLog::new(design.signals.len()),
+            ..VcdState::default()
         }
     }
 
-    /// 時刻 `now` のスロットの Postponed の最後 (`$strobe`・`$monitor` の後) に呼ばれる (§21.7、N-10)。
-    /// そのスロットで変化した信号の最終値を書き出し、記録を空にする (書き出しは M1-T17)。
-    pub fn end_of_slot(&mut self, design: &MirDesign, arena: &WordArena, now: SimTime) {
-        let _ = (design, arena, now);
-        self.changes.clear();
+    // ---- ホストの設定 ----
+
+    /// 書き出し先を与える (与えなければ VCD は何も書かない)。
+    pub fn set_opener(&mut self, opener: Box<dyn VcdOpener>) {
+        self.opener = Some(opener);
     }
 
-    /// シミュレーションが終わるときに呼ばれる (`$finish` ではそのスロットの Postponed を実行しない。
-    /// その時点までの変化を書き出すかは M1-T17 が決める)。
-    pub fn on_finish(&mut self, design: &MirDesign, arena: &WordArena, now: SimTime) {
-        let _ = (design, arena, now);
-        self.changes.clear();
+    /// `$date` の中身 (`None` は固定の [`FIXED_DATE`]。`--vcd-date` で現在時刻を入れる)。
+    pub fn set_date(&mut self, date: Option<String>) {
+        self.date = date;
     }
+
+    /// CLI の `--vcd <file>` (plan.md §6.7): 設計に `$dumpvars` が無くても、時刻 0 から全信号を出す
+    /// (`$dumpfile(file); $dumpvars;` と同じ)。設計の `$dumpfile` は無視し、`$dumpvars` は何も足さない。
+    /// 実行の前 (最初の `run`) に呼ぶ。
+    pub fn dump_all(&mut self, design: &MirDesign, names: Option<&Interner>, file: &str) {
+        self.file_name = file.to_string();
+        self.file_locked = true;
+        let _ = self.dumpvars(design, names, None, 0, &[]);
+    }
+
+    /// 書き出すファイルの名前 (`$dumpfile` の値、既定は `dump.vcd`)。
+    pub fn file_name(&self) -> &str {
+        &self.file_name
+    }
+
+    /// 入出力の誤り (開けない・書けない)。あれば書き出しは止まっている。
+    pub fn io_error(&self) -> Option<&str> {
+        self.io_error.as_deref()
+    }
+
+    /// ヘッダを書いて、書き出しを続けているか。
+    pub fn is_writing(&self) -> bool {
+        self.header_done && !self.dead && self.writer.is_some()
+    }
+
+    /// `$dumplimit` で書き出しを止めたか、入出力の誤りで止めたか。
+    pub fn is_stopped(&self) -> bool {
+        self.dead
+    }
+
+    /// まだ報告していない入出力の誤り (一度だけ返す。`vcd_task` が警告にする)。
+    pub(crate) fn take_unreported_error(&mut self) -> Option<String> {
+        if self.io_error_reported {
+            return None;
+        }
+        let e = self.io_error.clone()?;
+        self.io_error_reported = true;
+        Some(e)
+    }
+
+    // ---- システムタスク (§21.7.1) ----
+
+    /// `$dumpfile(name)` (§21.7.1.1)。ファイルを開いた後なら警告文を返して無視する。
+    pub fn dumpfile(&mut self, name: &str) -> Option<String> {
+        if self.file_locked {
+            return None;
+        }
+        if self.header_done {
+            return Some(format!(
+                "$dumpfile(\"{name}\"): the VCD file \"{}\" is already open; ignored",
+                self.file_name
+            ));
+        }
+        self.file_name = name.to_string();
+        None
+    }
+
+    /// `$dumpvars(levels, scopes…)` (§21.7.1.2)。`scopes` が空なら全体 (最上位の全インスタンス)。
+    /// `levels` は 0 が全部、1 がそのスコープの変数だけ。名前付きブロック・タスク・関数のスコープも 1 段に
+    /// 数える (モジュールの説明の §21.7.1.2 と違いうる。Icarus に合わせた。要 VCS 確認)。
+    ///
+    /// スコープは特殊化の中のスコープ (`MirScopeId`) で来るので、インスタンスは次の順で探す:
+    /// 呼び出したインスタンス `caller` の特殊化と同じならそのインスタンス、`caller` の子孫に同じ特殊化の
+    /// インスタンスがあればそれ (複数ならすべて + 警告)、無ければ設計全体から (複数ならすべて + 警告)。
+    ///
+    /// 戻り値は警告の文の列 (呼ぶ側が `RT` の警告にする)。
+    pub fn dumpvars(
+        &mut self,
+        design: &MirDesign,
+        names: Option<&Interner>,
+        caller: Option<InstId>,
+        levels: u32,
+        scopes: &[MirScopeId],
+    ) -> Vec<String> {
+        let mut warns = Vec::new();
+        if self.header_done {
+            if !self.file_locked {
+                warns.push(
+                    "$dumpvars: called after the VCD header was written; ignored".to_string(),
+                );
+            }
+            return warns;
+        }
+        let hier = self.hier.get_or_insert_with(|| Hier::build(design, names));
+        if scopes.is_empty() {
+            let roots = hier.roots.clone();
+            for r in roots {
+                hier.select(r, levels);
+            }
+        } else {
+            for &s in scopes {
+                let Some(si) = design.scopes.get(s) else {
+                    warns.push(format!("$dumpvars: unknown scope #{}; ignored", s.as_u32()));
+                    continue;
+                };
+                let insts = resolve_insts(design, caller, si.spec);
+                if insts.len() > 1 {
+                    warns.push(format!(
+                        "$dumpvars: scope argument matches {} instances of the same module; \
+                         dumping all of them",
+                        insts.len()
+                    ));
+                }
+                if insts.is_empty() {
+                    warns.push("$dumpvars: scope has no instance; ignored".to_string());
+                }
+                for inst in insts {
+                    let n = hier.scope_node(design, names, inst, s);
+                    hier.select(n, levels);
+                }
+            }
+        }
+        self.selected = true;
+        if self.opener.is_some() && !self.dead {
+            self.changes.set_enabled(self.on);
+        }
+        warns
+    }
+
+    /// `$dumpoff` (§21.7.1.3)。スロットの終わりに全変数を `x` にして書き出しを止める。
+    pub fn dumpoff(&mut self) {
+        if self.selected {
+            self.pending.push(PendingOp::Off);
+        }
+    }
+
+    /// `$dumpon` (§21.7.1.3)。スロットの終わりに全変数の今の値を書いて書き出しを再開する。
+    pub fn dumpon(&mut self) {
+        if self.selected {
+            self.pending.push(PendingOp::On);
+        }
+    }
+
+    /// `$dumpall` (§21.7.1.4)。スロットの終わりに全変数の今の値を書く。
+    pub fn dumpall(&mut self) {
+        if self.selected {
+            self.pending.push(PendingOp::All);
+        }
+    }
+
+    /// `$dumplimit(bytes)` (§21.7.1.5)。ファイルの大きさが `bytes` を超える書き出しをせず、
+    /// 注記 (`$comment`) を書いて止める。
+    pub fn dumplimit(&mut self, bytes: u64) {
+        self.limit = Some(bytes);
+    }
+
+    /// `$dumpflush` (§21.7.1.6)。
+    pub fn dumpflush(&mut self) {
+        if let Some(w) = self.writer.as_mut()
+            && let Err(e) = w.flush()
+        {
+            self.fail(format!(
+                "cannot flush the VCD file \"{}\": {e}",
+                self.file_name
+            ));
+        }
+    }
+
+    // ---- runtime のフック (N-10) ----
+
+    /// 時刻 `now` のスロットの Postponed の最後 (`$strobe`・`$monitor` の後) に呼ばれる (§21.7、N-10)。
+    /// そのスロットで変化した信号の最終値を書き出し、記録を空にする。
+    pub fn end_of_slot(&mut self, design: &MirDesign, arena: &WordArena, now: SimTime) {
+        if !self.selected || self.dead || self.opener.is_none() {
+            self.changes.clear();
+            self.pending.clear();
+            return;
+        }
+        self.write_slot(design, arena, now);
+    }
+
+    /// シミュレーションが終わるときに呼ばれる。`$finish` のスロットは Postponed を実行しないので、
+    /// そのスロットのそれまでの変化をここで書く (Icarus と同じ)。書き出し先を flush する。
+    pub fn on_finish(&mut self, design: &MirDesign, arena: &WordArena, now: SimTime) {
+        self.end_of_slot(design, arena, now);
+        self.dumpflush();
+    }
+
+    // ---- 書き出し ----
+
+    fn fail(&mut self, msg: String) {
+        self.io_error = Some(msg);
+        self.dead = true;
+        self.writer = None;
+        self.changes.set_enabled(false);
+        self.pending.clear();
+    }
+
+    fn write_slot(&mut self, design: &MirDesign, arena: &WordArena, now: SimTime) {
+        let mut buf = std::mem::take(&mut self.buf);
+        buf.clear();
+        if !self.header_done {
+            if !self.open() {
+                self.buf = buf;
+                return;
+            }
+            self.header_done = true;
+            self.write_header(design, &mut buf);
+            self.init_prev(design);
+            let _ = writeln!(buf, "#{now}");
+            buf.push_str("$dumpvars\n");
+            self.push_all(design, arena, &mut buf, false);
+            buf.push_str("$end\n");
+        } else if self.on {
+            let mut changed = std::mem::take(&mut self.scratch);
+            changed.clear();
+            changed.extend_from_slice(self.changes.changed());
+            let mut time_written = false;
+            for &sig in &changed {
+                let Some(off) = self.prev_slot(sig) else {
+                    continue;
+                };
+                let info = &design.signals[sig];
+                let n = info.ty.storage_words() as usize;
+                let cur = arena.slice(info.storage.off, n as u32);
+                if info.ty != VType::Event {
+                    let p = &mut self.prev[off..off + n];
+                    if p == cur {
+                        // 同じスロットの中で元に戻った (グリッチ)。
+                        continue;
+                    }
+                    p.copy_from_slice(cur);
+                }
+                if !time_written {
+                    let _ = writeln!(buf, "#{now}");
+                    time_written = true;
+                }
+                push_value(&mut buf, info.ty, cur, sig, false);
+            }
+            self.scratch = changed;
+            if !self.pending.is_empty() && !time_written {
+                let _ = writeln!(buf, "#{now}");
+            }
+        } else if !self.pending.is_empty() {
+            let _ = writeln!(buf, "#{now}");
+        }
+        self.changes.clear();
+        let pending = std::mem::take(&mut self.pending);
+        for &op in &pending {
+            match op {
+                PendingOp::Off if self.on => {
+                    buf.push_str("$dumpoff\n");
+                    self.push_all(design, arena, &mut buf, true);
+                    buf.push_str("$end\n");
+                    self.on = false;
+                    self.changes.set_enabled(false);
+                }
+                PendingOp::On if !self.on => {
+                    buf.push_str("$dumpon\n");
+                    self.push_all(design, arena, &mut buf, false);
+                    buf.push_str("$end\n");
+                    self.on = true;
+                    self.changes.set_enabled(true);
+                }
+                PendingOp::All if self.on => {
+                    buf.push_str("$dumpall\n");
+                    self.push_all(design, arena, &mut buf, false);
+                    buf.push_str("$end\n");
+                }
+                _ => {}
+            }
+        }
+        self.pending = pending;
+        self.pending.clear();
+        self.emit(&buf);
+        self.buf = buf;
+    }
+
+    fn prev_slot(&self, sig: SignalId) -> Option<usize> {
+        match self.prev_off.get(sig.index()) {
+            Some(&o) if o != u32::MAX => Some(o as usize),
+            _ => None,
+        }
+    }
+
+    /// ファイルを開く。失敗したら止める。
+    fn open(&mut self) -> bool {
+        let Some(op) = self.opener.as_mut() else {
+            return false;
+        };
+        match op.open(&self.file_name) {
+            Ok(w) => {
+                self.writer = Some(w);
+                self.changes.set_enabled(self.on);
+                true
+            }
+            Err(e) => {
+                let m = format!("cannot open the VCD file \"{}\": {e}", self.file_name);
+                self.fail(m);
+                false
+            }
+        }
+    }
+
+    fn write_header(&self, design: &MirDesign, out: &mut String) {
+        let date = self.date.as_deref().unwrap_or(FIXED_DATE);
+        let _ = write!(
+            out,
+            "$date\n\t{date}\n$end\n$version\n\tsv-sim {}\n$end\n$timescale\n\t{}\n$end\n",
+            env!("CARGO_PKG_VERSION"),
+            design.time_precision.to_unit_string()
+        );
+        if let Some(h) = &self.hier {
+            for &r in &h.roots {
+                h.write_scope(design, r, out);
+            }
+        }
+        out.push_str("$enddefinitions $end\n");
+    }
+
+    /// 出す信号と前回の値の置き場所を決める (ヘッダを書くとき)。前回の値は書いた値で埋める。
+    fn init_prev(&mut self, design: &MirDesign) {
+        let n = design.signals.len();
+        let mut want = vec![false; n];
+        if let Some(h) = &self.hier {
+            for node in &h.nodes {
+                if node.selected {
+                    for v in &node.vars {
+                        want[v.sig.index()] = true;
+                    }
+                }
+            }
+        }
+        self.prev_off = vec![u32::MAX; n];
+        self.dumped.clear();
+        let mut total = 0u32;
+        for (i, &w) in want.iter().enumerate() {
+            if w {
+                let sig = SignalId::new(i);
+                self.prev_off[i] = total;
+                total += design.signals[sig].ty.storage_words();
+                self.dumped.push(sig);
+            }
+        }
+        self.prev = vec![0; total as usize];
+    }
+
+    /// 出す全信号の今の値 (`x_all` なら x) を書き、前回の値を更新する。イベントは書かない
+    /// (起動の時だけ `1` を出す)。`x_all` では実数も書かない。
+    fn push_all(&mut self, design: &MirDesign, arena: &WordArena, out: &mut String, x_all: bool) {
+        for &sig in &self.dumped {
+            let info = &design.signals[sig];
+            if info.ty == VType::Event || (x_all && info.ty == VType::Real) {
+                continue;
+            }
+            let n = info.ty.storage_words() as usize;
+            let cur = arena.slice(info.storage.off, n as u32);
+            let off = self.prev_off[sig.index()] as usize;
+            if !x_all {
+                self.prev[off..off + n].copy_from_slice(cur);
+            } else {
+                // オンに戻したら全部書き直すので、前回の値は使わない。
+                self.prev[off..off + n].fill(u64::MAX);
+            }
+            push_value(out, info.ty, cur, sig, x_all);
+        }
+    }
+
+    /// `text` を書く。`$dumplimit` を超えるなら注記を書いて止める。
+    fn emit(&mut self, text: &str) {
+        if text.is_empty() || self.dead {
+            return;
+        }
+        let Some(w) = self.writer.as_mut() else {
+            return;
+        };
+        let len = text.len() as u64;
+        let r = match self.limit {
+            Some(lim) if self.written + len > lim => {
+                let r = w.write_all(b"$comment\n\tdump limit reached\n$end\n");
+                if r.is_ok() {
+                    let _ = w.flush();
+                    self.dead = true;
+                    self.changes.set_enabled(false);
+                    self.pending.clear();
+                    return;
+                }
+                r
+            }
+            _ => w.write_all(text.as_bytes()),
+        };
+        match r {
+            Ok(()) => self.written += len,
+            Err(e) => self.fail(format!(
+                "cannot write the VCD file \"{}\": {e}",
+                self.file_name
+            )),
+        }
+    }
+}
+
+/// `$dumpvars` のスコープの引数の特殊化 `spec` のインスタンス ([`VcdState::dumpvars`] の規則)。
+fn resolve_insts(
+    design: &MirDesign,
+    caller: Option<InstId>,
+    spec: svsim_mir::MirSpecId,
+) -> Vec<InstId> {
+    if let Some(c) = caller {
+        if design.insts.get(c).is_some_and(|i| i.spec == spec) {
+            return vec![c];
+        }
+        let below: Vec<InstId> = design
+            .insts
+            .iter_enumerated()
+            .filter(|(i, info)| info.spec == spec && is_below(design, *i, c))
+            .map(|(i, _)| i)
+            .collect();
+        if !below.is_empty() {
+            return below;
+        }
+    }
+    design
+        .insts
+        .iter_enumerated()
+        .filter(|(_, info)| info.spec == spec)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// `inst` が `anc` の (真の) 子孫か。
+fn is_below(design: &MirDesign, inst: InstId, anc: InstId) -> bool {
+    let mut cur = design.insts[inst].parent;
+    while let Some(p) = cur {
+        if p == anc {
+            return true;
+        }
+        cur = design.insts[p].parent;
+    }
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use svsim_common::Idx;
 
     #[test]
     fn change_log_dedups_and_is_free_when_disabled() {
@@ -123,5 +1090,70 @@ mod tests {
         assert!(c.changed().is_empty());
         c.record(SignalId::new(2));
         assert_eq!(c.changed(), &[SignalId::new(2)]);
+    }
+
+    /// §21.7.2.1: 識別子コードは `!`〜`~` の列で、番号ごとに一意。
+    #[test]
+    fn id_codes_are_printable_and_unique() {
+        assert_eq!(id_code(SignalId::new(0)), "!");
+        assert_eq!(id_code(SignalId::new(1)), "\"");
+        assert_eq!(id_code(SignalId::new(93)), "~");
+        assert_eq!(id_code(SignalId::new(94)), "!\"");
+        let mut seen = std::collections::BTreeSet::new();
+        for i in 0..20_000 {
+            let c = id_code(SignalId::new(i));
+            assert!(c.bytes().all(|b| (b'!'..=b'~').contains(&b)));
+            assert!(seen.insert(c));
+        }
+    }
+
+    /// §21.7.2.3: 左を伸ばして読まれる規則に合う縮め方。
+    #[test]
+    fn compress_follows_left_extension() {
+        assert_eq!(compress_bits("0000"), "0");
+        assert_eq!(compress_bits("0101"), "101");
+        assert_eq!(compress_bits("00x1"), "0x1");
+        assert_eq!(compress_bits("xxx0"), "x0");
+        assert_eq!(compress_bits("xxxx"), "x");
+        assert_eq!(compress_bits("zz10"), "z10");
+        assert_eq!(compress_bits("1000"), "1000");
+        assert_eq!(compress_bits("0z"), "0z");
+    }
+
+    /// §21.7.2.3: スカラー `0!`、ベクタ `b1010 !`、実数 `r1.5 !`、4 値の x/z。
+    #[test]
+    fn value_lines() {
+        let s0 = SignalId::new(0);
+        let mut o = String::new();
+        push_value(&mut o, VType::LOGIC1, &[1, 0], s0, false);
+        push_value(&mut o, VType::LOGIC1, &[0, 1], s0, false);
+        push_value(&mut o, VType::LOGIC1, &[1, 1], s0, false);
+        push_value(&mut o, VType::int(4, false, true), &[0b1010, 0], s0, false);
+        push_value(
+            &mut o,
+            VType::int(4, false, true),
+            &[0b0110, 0b0100],
+            s0,
+            false,
+        );
+        push_value(&mut o, VType::int(4, false, true), &[0, 0b1100], s0, false);
+        push_value(&mut o, VType::int(8, false, false), &[3], s0, false);
+        push_value(&mut o, VType::int(8, false, true), &[0, 0], s0, true);
+        push_value(&mut o, VType::Real, &[1.5f64.to_bits()], s0, false);
+        push_value(&mut o, VType::Event, &[7], s0, false);
+        assert_eq!(
+            o,
+            "1!\nz!\nx!\nb1010 !\nb0x10 !\nbz00 !\nb11 !\nbx !\nr1.5 !\n1!\n"
+        );
+        // 65 ビット (2 ワード) の最上位
+        let mut o = String::new();
+        push_value(
+            &mut o,
+            VType::int(65, false, true),
+            &[0, 1, 0, 0],
+            s0,
+            false,
+        );
+        assert_eq!(o, format!("b1{} !\n", "0".repeat(64)));
     }
 }

@@ -15,7 +15,7 @@
 //! | 乱数 | `$random` | §20.15.1, Annex N | [`sys_func`] (seed は書き戻しの引数)、[`random`] |
 //! | メモリ | `$readmemh`/`$readmemb` | §21.4 | [`readmem::readmem`] (メモリの引数) |
 //! | 引数 | `$test$plusargs`/`$value$plusargs` | §21.6 | [`sys_func`]、[`plusargs`] |
-//! | VCD | `$dumpfile` 等 | §21.7 | 今は何もしない (中身は M1-T17 が `vcd.rs` に書く) |
+//! | VCD | `$dumpfile` 等 | §21.7 | `vcd_task` → [`crate::vcd::VcdState`] (M1-T17) |
 //! | VCS/Verdi 固有 | `$fsdbDumpvars` 等 | — | no-op + 初回だけ注記 (PLAN §10.4) |
 //!
 //! # 書き戻しの引数とメモリの引数 (M1-T23)
@@ -268,9 +268,69 @@ fn verbosity(args: &[SysArgValue<'_>]) -> u8 {
         .map_or(1, |v| v.clamp(0, 255) as u8)
 }
 
-/// VCD のタスク (§21.7)。中身は M1-T17 が `vcd.rs` に書く (変更範囲の外)。今は何もしない。
-fn vcd_task(cx: &mut RtCtx<'_>, id: SysTaskId, args: &[SysArgValue<'_>]) -> SysOutcome {
-    let _ = (cx, id, args);
+/// VCD のタスク (§21.7)。中身は `vcd.rs` (M1-T17)。ここでは引数を解釈して呼び、警告を `RT0106` にする。
+fn vcd_task(
+    cx: &mut RtCtx<'_>,
+    id: SysTaskId,
+    inst: InstId,
+    args: &[SysArgValue<'_>],
+) -> SysOutcome {
+    let mut warns: Vec<String> = Vec::new();
+    if let Some(e) = cx.vcd.take_unreported_error() {
+        warns.push(e);
+    }
+    match id {
+        // §21.7.1.1
+        SysTaskId::DumpFile => match args.first().and_then(arg_string) {
+            Some(name) => {
+                let name = String::from_utf8_lossy(&name).into_owned();
+                warns.extend(cx.vcd.dumpfile(&name));
+            }
+            None => warns.push("$dumpfile: the file name is not a string; ignored".into()),
+        },
+        // §21.7.1.2
+        SysTaskId::DumpVars => {
+            let mut levels = 0u32;
+            if let Some(a) = args.first() {
+                match arg_i128(a) {
+                    Some(v) if v >= 0 => levels = v.min(i128::from(u32::MAX)) as u32,
+                    _ => warns
+                        .push("$dumpvars: levels must be a non-negative integer; 0 is used".into()),
+                }
+            }
+            let mut scopes = Vec::new();
+            for a in args.iter().skip(1) {
+                match a {
+                    SysArgValue::Scope(s) => scopes.push(*s),
+                    _ => warns
+                        .push("$dumpvars: signal arguments are not supported yet; ignored".into()),
+                }
+            }
+            let design = cx.design;
+            let names = cx.names;
+            if args.len() > 1 && scopes.is_empty() {
+                // 引数が全部無視されたら何も選ばない。
+            } else {
+                warns.extend(cx.vcd.dumpvars(design, names, Some(inst), levels, &scopes));
+            }
+        }
+        // §21.7.1.3
+        SysTaskId::DumpOff => cx.vcd.dumpoff(),
+        SysTaskId::DumpOn => cx.vcd.dumpon(),
+        // §21.7.1.4
+        SysTaskId::DumpAll => cx.vcd.dumpall(),
+        // §21.7.1.5
+        SysTaskId::DumpLimit => match args.first().and_then(arg_i128) {
+            Some(n) if n >= 0 => cx.vcd.dumplimit(n.min(i128::from(u64::MAX)) as u64),
+            _ => warns.push("$dumplimit: the size must be a non-negative integer; ignored".into()),
+        },
+        // §21.7.1.6
+        SysTaskId::DumpFlush => cx.vcd.dumpflush(),
+        _ => {}
+    }
+    for w in warns {
+        diag(cx, codes::RT0106, Severity::Warning, w);
+    }
     SysOutcome::Continue
 }
 
@@ -426,7 +486,7 @@ pub fn sys_task(
         | SysTaskId::DumpOn
         | SysTaskId::DumpAll
         | SysTaskId::DumpLimit
-        | SysTaskId::DumpFlush => vcd_task(cx, id, args),
+        | SysTaskId::DumpFlush => vcd_task(cx, id, inst, args),
         SysTaskId::SWrite
         | SysTaskId::SWriteB
         | SysTaskId::SWriteO

@@ -1,0 +1,1220 @@
+//! VCD の出力のテスト (IEEE 1800-2023 §21.7、plan.md §6.7、test-plan M1-TC73、M1-T17)。
+//!
+//! 手で組んだ MIR (検証器を通す) を、スクリプトで動くモックの Backend で `Simulation` に実行させ、
+//! VCD を [`MemoryVcd`] に書かせてゴールドと比べる。最後のテストは設計集の `shift_register` を同じ動作の
+//! MIR + モックで再現し、差分テストの正規化 (svsim-difftest の VCD の解析・比較) で Icarus の期待 VCD と
+//! 一致することを確かめる (plan.md §9.3)。
+
+#![allow(missing_docs)]
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use svsim_common::diag::Severity;
+use svsim_common::source::{FileOrigin, SourceMap, Span};
+use svsim_common::{ArenaLayoutBuilder, Idx, IndexVec, Interner};
+use svsim_mir::*;
+use svsim_runtime::vcd::{MemoryVcd, id_code};
+use svsim_runtime::*;
+
+/// 差分テストの VCD の解析と比較 (svsim-difftest の同じソース。依存を足さずに使う)。
+#[allow(dead_code, clippy::all)]
+#[path = "../../svsim-difftest/src/vcd.rs"]
+mod difftest_vcd;
+
+const L1: VType = VType::LOGIC1;
+const L4: VType = VType::int(4, false, true);
+const L5: VType = VType::int(5, false, true);
+const L8: VType = VType::int(8, false, true);
+const L16: VType = VType::int(16, false, true);
+
+// ---------------------------------------------------------------------------------------------
+// モックの Backend: プロセスごとの操作の列。再開ブロックの番号をプログラムカウンタに使う。
+// ---------------------------------------------------------------------------------------------
+
+/// 値 (aval, bval)。幅 ≤ 64。実数は (ビット列, 0)。
+type V = (u64, u64);
+/// 式: 信号の値を読んで値を作る。
+type E = Rc<dyn Fn(&RtCtx<'_>) -> V>;
+
+#[derive(Clone)]
+enum Arg {
+    Int(i64),
+    Str(&'static str),
+    Scope(u32),
+}
+
+#[derive(Clone)]
+enum Op {
+    /// ブロッキング代入 (`store`)。
+    Set(u32, E),
+    /// ノンブロッキング代入 (遅延 0)。
+    Nba(u32, E),
+    Delay(u64),
+    /// 感度リスト (SensId) を待つ。
+    Wait(u32),
+    WaitStatic,
+    /// 式が既知の非 0 でなければ pc へ跳ぶ。
+    JmpIfNot(E, usize),
+    Goto(usize),
+    Sys(SysTaskId, Vec<Arg>),
+    Trig(u32),
+    Finish,
+    Done,
+}
+
+struct Mock {
+    progs: Vec<Vec<Op>>,
+}
+
+fn rd(cx: &RtCtx<'_>, sig: u32) -> V {
+    let info = &cx.design().signals[SignalId::new(sig as usize)];
+    let w = cx.arena().slice(info.storage.off, info.ty.storage_words());
+    match info.ty {
+        VType::Int {
+            four_state: true, ..
+        } => (w[0], w[1]),
+        _ => (w[0], 0),
+    }
+}
+
+fn mask(ty: VType) -> u64 {
+    match ty.width() {
+        Some(64) | None => u64::MAX,
+        Some(w) => (1u64 << w) - 1,
+    }
+}
+
+fn store(cx: &mut RtCtx<'_>, sig: u32, v: V, nba: bool) -> Result<(), RuntimeError> {
+    let s = SignalId::new(sig as usize);
+    let ty = cx.design().signals[s].ty;
+    let m = mask(ty);
+    let w: Vec<u64> = match ty {
+        VType::Int {
+            four_state: true, ..
+        } => vec![v.0 & m, v.1 & m],
+        VType::Int { .. } => vec![v.0 & m],
+        _ => vec![v.0],
+    };
+    let p = ResolvedPlace::whole(cx.design(), s);
+    if nba {
+        cx.schedule_nba(p, ValueRef::new(ty, &w), 0)
+    } else {
+        cx.store(p, ValueRef::new(ty, &w))
+    }
+}
+
+impl Backend for Mock {
+    fn run_proc(&mut self, th: ThreadId, cx: &mut RtCtx<'_>) -> Suspend {
+        loop {
+            let top = cx.top(th).clone();
+            let pc = top.resume.index();
+            let CodeRef::Proc(p) = top.code else {
+                return Suspend::Done;
+            };
+            let op = self.progs[p.index()].get(pc).cloned().unwrap_or(Op::Done);
+            cx.set_resume(th, BlockId::new(pc + 1));
+            match op {
+                Op::Set(sig, e) => {
+                    let v = e(cx);
+                    if let Err(e) = store(cx, sig, v, false) {
+                        return Suspend::Error(e);
+                    }
+                }
+                Op::Nba(sig, e) => {
+                    let v = e(cx);
+                    if let Err(e) = store(cx, sig, v, true) {
+                        return Suspend::Error(e);
+                    }
+                }
+                Op::Delay(ticks) => return Suspend::Delay { ticks },
+                Op::Wait(s) => {
+                    return Suspend::Wait {
+                        sens: SensId::new(s as usize),
+                    };
+                }
+                Op::WaitStatic => return Suspend::WaitStatic,
+                Op::JmpIfNot(e, to) => {
+                    let (a, b) = e(cx);
+                    if !(a != 0 && b == 0) {
+                        cx.set_resume(th, BlockId::new(to));
+                    }
+                }
+                Op::Goto(to) => cx.set_resume(th, BlockId::new(to)),
+                Op::Sys(id, args) => {
+                    let ints: Vec<[u64; 2]> = args
+                        .iter()
+                        .map(|a| match a {
+                            Arg::Int(v) => [*v as u64 & 0xffff_ffff, 0],
+                            _ => [0, 0],
+                        })
+                        .collect();
+                    let vals: Vec<SysArgValue<'_>> = args
+                        .iter()
+                        .zip(&ints)
+                        .map(|(a, w)| match a {
+                            Arg::Int(_) => SysArgValue::Value(ValueRef::new(VType::INTEGER, w)),
+                            Arg::Str(s) => SysArgValue::Str(s.as_bytes()),
+                            Arg::Scope(s) => SysArgValue::Scope(MirScopeId::new(*s as usize)),
+                        })
+                        .collect();
+                    let loc = InstLoc {
+                        code: top.code,
+                        block: BlockId::new(0),
+                        index: 0,
+                    };
+                    match cx.sys_task(id, top.inst, MirScopeId::new(0), loc, None, &vals, &mut []) {
+                        SysOutcome::Continue => {}
+                        SysOutcome::Finish { verbosity } => return Suspend::Finish { verbosity },
+                        SysOutcome::Stop => return Suspend::Stop,
+                        SysOutcome::Error(e) => return Suspend::Error(e),
+                    }
+                }
+                Op::Trig(sig) => {
+                    if let Err(e) = cx.trigger(SignalId::new(sig as usize)) {
+                        return Suspend::Error(e);
+                    }
+                }
+                Op::Finish => return Suspend::Finish { verbosity: 0 },
+                Op::Done => return Suspend::Done,
+            }
+        }
+    }
+
+    fn run_func(
+        &mut self,
+        _f: FuncId,
+        _inst: InstId,
+        _frame: FrameRef,
+        _cx: &mut RtCtx<'_>,
+    ) -> Result<FuncOutcome, RuntimeError> {
+        Ok(FuncOutcome::Done)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 設計の組み立て
+// ---------------------------------------------------------------------------------------------
+
+struct SigDef {
+    name: &'static str,
+    inst: u32,
+    /// `None` はモジュールのスコープ。
+    scope: Option<u32>,
+    kind: SignalKind,
+    ty: VType,
+    aliases: Vec<(u32, &'static str)>,
+    array: bool,
+}
+
+struct ProcDef {
+    inst: u32,
+    kind: ProcKind,
+    prog: Vec<Op>,
+}
+
+/// 設計の記述。インスタンスごとに特殊化を 1 つ作る (`same_spec_as` で共有もできる)。
+/// どのインスタンスでも局所番号 `i` は `SignalId(i)` (全信号が見える)。
+#[derive(Default)]
+struct Tb {
+    /// (完全な階層名, 親, 特殊化を共有するインスタンス)。
+    insts: Vec<(&'static str, Option<u32>, Option<u32>)>,
+    /// (インスタンス, 外側のスコープ (None はモジュール), 名前, 種類)。
+    scopes: Vec<(u32, Option<u32>, &'static str, ScopeKind)>,
+    sigs: Vec<SigDef>,
+    procs: Vec<ProcDef>,
+    sens: Vec<Vec<(u32, EdgeFilter)>>,
+    /// (信号, ProcInstId)。
+    static_sens: Vec<(u32, u32)>,
+    /// (信号, 値) の定数の初期化子。
+    consts: Vec<(u32, u64)>,
+}
+
+impl Tb {
+    fn inst(&mut self, hier: &'static str, parent: Option<u32>) -> u32 {
+        self.insts.push((hier, parent, None));
+        (self.insts.len() - 1) as u32
+    }
+    fn inst_shared(&mut self, hier: &'static str, parent: Option<u32>, spec_of: u32) -> u32 {
+        self.insts.push((hier, parent, Some(spec_of)));
+        (self.insts.len() - 1) as u32
+    }
+    /// 名前付きのスコープ (番号は `scopes` の中の位置)。
+    fn scope(&mut self, inst: u32, parent: Option<u32>, name: &'static str, k: ScopeKind) -> u32 {
+        self.scopes.push((inst, parent, name, k));
+        (self.scopes.len() - 1) as u32
+    }
+    fn sig(&mut self, name: &'static str, inst: u32, kind: SignalKind, ty: VType) -> u32 {
+        self.sigs.push(SigDef {
+            name,
+            inst,
+            scope: None,
+            kind,
+            ty,
+            aliases: vec![],
+            array: false,
+        });
+        (self.sigs.len() - 1) as u32
+    }
+    fn var(&mut self, name: &'static str, inst: u32, ty: VType) -> u32 {
+        self.sig(name, inst, SignalKind::Var, ty)
+    }
+    fn alias(&mut self, sig: u32, inst: u32, name: &'static str) {
+        self.sigs[sig as usize].aliases.push((inst, name));
+    }
+    fn proc(&mut self, inst: u32, kind: ProcKind, prog: Vec<Op>) -> u32 {
+        self.procs.push(ProcDef { inst, kind, prog });
+        (self.procs.len() - 1) as u32
+    }
+    fn sens(&mut self, items: &[(u32, EdgeFilter)]) -> u32 {
+        self.sens.push(items.to_vec());
+        (self.sens.len() - 1) as u32
+    }
+
+    /// (設計, 名前の表, モック, 特殊化のモジュールのスコープ (インスタンスごと), 名前付きスコープの番号)。
+    fn build(self) -> Built {
+        let mut names = Interner::new();
+        let mut sm = SourceMap::new();
+        let file = sm.add_file(
+            FileOrigin::Virtual { name: "t.v".into() },
+            b"module top; endmodule\n".to_vec(),
+        );
+        let span = Span::new(file, 0, 6);
+        let n = self.sigs.len() as u32;
+
+        // 特殊化とモジュールのスコープ。
+        let mut specs: IndexVec<MirSpecId, SpecInfo> = IndexVec::new();
+        let mut scopes: IndexVec<MirScopeId, ScopeInfo> = IndexVec::new();
+        let mut inst_spec: Vec<MirSpecId> = Vec::new();
+        for (i, &(hier, _, share)) in self.insts.iter().enumerate() {
+            if let Some(o) = share {
+                inst_spec.push(inst_spec[o as usize]);
+                continue;
+            }
+            let sp = MirSpecId::new(specs.len());
+            let root = scopes.push(ScopeInfo {
+                spec: sp,
+                parent: None,
+                name: None,
+                kind: ScopeKind::Module,
+            });
+            let mname = hier.rsplit('.').next().unwrap_or(hier);
+            specs.push(SpecInfo {
+                name: names.intern(&format!("m_{mname}_{i}")),
+                n_slots: n,
+                n_refs: 0,
+                procs: vec![],
+                funcs: vec![],
+                timescale: Timescale {
+                    unit: TimeExp::NS,
+                    precision: TimeExp::NS,
+                },
+                root_scope: root,
+            });
+            inst_spec.push(sp);
+        }
+        let root_of = |specs: &IndexVec<MirSpecId, SpecInfo>, inst: u32| {
+            specs[inst_spec[inst as usize]].root_scope
+        };
+        // 名前付きスコープ。
+        let mut named: Vec<MirScopeId> = Vec::new();
+        for &(inst, parent, name, kind) in &self.scopes {
+            let sp = inst_spec[inst as usize];
+            let par = match parent {
+                Some(p) => named[p as usize],
+                None => root_of(&specs, inst),
+            };
+            named.push(scopes.push(ScopeInfo {
+                spec: sp,
+                parent: Some(par),
+                name: Some(names.intern(name)),
+                kind,
+            }));
+        }
+        // 信号。
+        let mut lb = ArenaLayoutBuilder::new();
+        let mut signals: IndexVec<SignalId, SignalInfo> = IndexVec::new();
+        for s in &self.sigs {
+            let words = s.ty.storage_words();
+            let (off, array) = if s.array {
+                let lay = ArrayLayout::new(vec![(0, 3)], words).unwrap();
+                let off = lb.alloc(words * 4, 1).unwrap();
+                (off, Some(lay))
+            } else {
+                (lb.alloc(words, 1).unwrap(), None)
+            };
+            signals.push(SignalInfo {
+                name: names.intern(s.name),
+                inst: InstId::new(s.inst as usize),
+                scope: match s.scope {
+                    Some(k) => named[k as usize],
+                    None => root_of(&specs, s.inst),
+                },
+                kind: s.kind,
+                ty: s.ty,
+                storage: Storage { off, array },
+                span,
+                aliases: s
+                    .aliases
+                    .iter()
+                    .map(|&(i, a)| (InstId::new(i as usize), names.intern(a)))
+                    .collect(),
+                drivers: vec![],
+            });
+        }
+        // インスタンス (局所番号は全信号の恒等)。
+        let mut inst_slots = Vec::new();
+        let mut insts: IndexVec<InstId, InstInfo> = IndexVec::new();
+        for (i, &(hier, parent, _)) in self.insts.iter().enumerate() {
+            let start = inst_slots.len() as u32;
+            for (sid, si) in signals.iter_enumerated() {
+                inst_slots.push(SlotEntry {
+                    sig: sid,
+                    off: si.storage.off,
+                });
+            }
+            insts.push(InstInfo {
+                spec: inst_spec[i],
+                parent: parent.map(|p| InstId::new(p as usize)),
+                hier_name: names.intern(hier),
+                slots: start..start + n,
+                refs: 0..0,
+            });
+        }
+        // プロセス (ProcId = ProcInstId = 並べた順)。
+        let mut classes = FrameClasses::new();
+        let mut procs: IndexVec<ProcId, Proc> = IndexVec::new();
+        let mut progs = Vec::new();
+        for p in self.procs {
+            let term = match p.kind {
+                ProcKind::ContAssign { .. } | ProcKind::PortConn { .. } => Terminator::WaitStatic,
+                _ => Terminator::Halt,
+            };
+            let sp = inst_spec[p.inst as usize];
+            let fb = FrameBuilder::new();
+            let id = procs.push(Proc {
+                kind: p.kind,
+                spec: sp,
+                scope: specs[sp].root_scope,
+                body: Body {
+                    blocks: IndexVec::from_raw(vec![Block {
+                        insts: vec![],
+                        term,
+                    }]),
+                    entry: BlockId::new(0),
+                    temps: IndexVec::new(),
+                    autos: IndexVec::new(),
+                    frame: fb.finish(&mut classes),
+                    args: vec![],
+                    sys_args: vec![],
+                    strs: vec![],
+                },
+                span,
+            });
+            specs[sp].procs.push(id);
+            progs.push((p.inst, p.prog));
+        }
+        let proc_insts: IndexVec<ProcInstId, ProcInst> = progs
+            .iter()
+            .enumerate()
+            .map(|(i, &(inst, _))| ProcInst {
+                proc: ProcId::new(i),
+                inst: InstId::new(inst as usize),
+            })
+            .collect();
+        let sens: IndexVec<SensId, SensList> = self
+            .sens
+            .iter()
+            .map(|items| SensList {
+                items: items
+                    .iter()
+                    .map(|&(s, edge)| SensItem {
+                        slot: LocalSigId::new(s as usize),
+                        edge,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let mut lists: IndexVec<SignalId, Vec<ProcInstId>> =
+            signals.iter().map(|_| vec![]).collect();
+        for &(s, pi) in &self.static_sens {
+            lists[SignalId::new(s as usize)].push(ProcInstId::new(pi as usize));
+        }
+        let mut consts = ConstPool::new();
+        let mut init: Vec<InitAction> = signals
+            .iter_enumerated()
+            .filter(|(_, si)| si.ty.is_four_state())
+            .map(|(sg, _)| InitAction::Fill {
+                sig: sg,
+                value: InitFill::X,
+            })
+            .collect();
+        for &(s, v) in &self.consts {
+            let ty = signals[SignalId::new(s as usize)].ty;
+            let words: Vec<u64> = match ty {
+                VType::Int {
+                    four_state: true, ..
+                } => vec![v, 0],
+                _ => vec![v],
+            };
+            init.push(InitAction::Const {
+                sig: SignalId::new(s as usize),
+                elem: None,
+                value: consts.push_words(ty, &words),
+            });
+        }
+        let design = MirDesign {
+            layout: lb.finish(),
+            static_sens: StaticSensTable::from_lists(&lists),
+            signals,
+            specs,
+            insts,
+            inst_slots,
+            inst_refs: vec![],
+            procs,
+            proc_insts,
+            funcs: IndexVec::new(),
+            sens,
+            consts,
+            formats: IndexVec::new(),
+            scopes,
+            drivers: IndexVec::new(),
+            init,
+            time_precision: TimeExp::NS,
+            debug: DebugInfo::default(),
+        };
+        if let Err(e) = verify::verify(&design) {
+            panic!("MIR verification failed: {e:?}");
+        }
+        Built {
+            design: Arc::new(design),
+            names: Arc::new(names),
+            mock: Mock {
+                progs: progs.into_iter().map(|(_, p)| p).collect(),
+            },
+        }
+    }
+}
+
+struct Built {
+    design: Arc<MirDesign>,
+    names: Arc<Interner>,
+    mock: Mock,
+}
+
+struct Run {
+    result: SimResult,
+    out: MemorySink,
+    vcd: MemoryVcd,
+}
+
+impl Run {
+    fn file(&self, name: &str) -> String {
+        self.vcd
+            .get_string(name)
+            .unwrap_or_else(|| panic!("no VCD file {name}: {:?}", self.vcd.names()))
+    }
+    /// ヘッダ (`$enddefinitions` まで) の後の本体。
+    fn body(&self, name: &str) -> String {
+        let f = self.file(name);
+        let i = f
+            .find("$enddefinitions $end\n")
+            .expect("no $enddefinitions");
+        f[i + "$enddefinitions $end\n".len()..].to_string()
+    }
+}
+
+fn run_with(b: Built, setup: impl FnOnce(&mut Simulation<Mock>, &MirDesign, &Interner)) -> Run {
+    let out = MemorySink::new();
+    let vcd = MemoryVcd::new();
+    let mut sim = Simulation::new(
+        Arc::clone(&b.design),
+        b.mock,
+        SimOptions::default(),
+        Box::new(out.clone()),
+    );
+    sim.set_interner(Arc::clone(&b.names));
+    sim.vcd_mut().set_opener(Box::new(vcd.clone()));
+    setup(&mut sim, &b.design, &b.names);
+    let result = sim.run();
+    Run { result, out, vcd }
+}
+
+fn run(b: Built) -> Run {
+    run_with(b, |_, _, _| {})
+}
+
+fn k(v: u64) -> E {
+    Rc::new(move |_| (v, 0))
+}
+fn sig(s: u32) -> E {
+    Rc::new(move |cx| rd(cx, s))
+}
+fn real(v: f64) -> E {
+    Rc::new(move |_| (v.to_bits(), 0))
+}
+fn dumpvars(args: Vec<Arg>) -> Op {
+    Op::Sys(SysTaskId::DumpVars, args)
+}
+fn sys(id: SysTaskId) -> Op {
+    Op::Sys(id, vec![])
+}
+
+// ---------------------------------------------------------------------------------------------
+// テスト
+// ---------------------------------------------------------------------------------------------
+
+/// 共通の小さな設計: top (clk, cnt[3:0], r (real), ev (event), i (integer), w (wire、子 u の q と
+/// コラプス), 名前付きブロック blk の t)、子 u (own)。
+fn small(prog: Vec<Op>) -> Built {
+    let mut tb = Tb::default();
+    let top = tb.inst("top", None);
+    let u = tb.inst("top.u", Some(top));
+    let blk = tb.scope(top, None, "blk", ScopeKind::Block);
+    tb.var("clk", top, L1); // 0
+    tb.var("cnt", top, L4); // 1
+    tb.var("r", top, VType::Real); // 2
+    tb.sig("ev", top, SignalKind::Event, VType::Event); // 3
+    tb.var("i", top, VType::INTEGER); // 4
+    let w = tb.sig("w", top, SignalKind::Net, L4); // 5
+    tb.alias(w, u, "q");
+    let t = tb.var("t", top, L1); // 6
+    tb.sigs[t as usize].scope = Some(blk);
+    tb.var("own", u, L8); // 7
+    let mem = tb.var("mem", top, L8); // 8 (配列は出さない)
+    tb.sigs[mem as usize].array = true;
+    tb.proc(top, ProcKind::Initial, prog);
+    tb.build()
+}
+
+/// §21.7.2: ヘッダ、スコープの階層、変数の宣言 (別名を含む)、時刻 0 の初期値、値の変化 (4 値、ベクタ、
+/// 実数、イベント) の全体をゴールドで固定する。
+#[test]
+fn golden_full_dump() {
+    let b = small(vec![
+        Op::Sys(SysTaskId::DumpFile, vec![Arg::Str("a.vcd")]),
+        dumpvars(vec![]),
+        Op::Set(0, k(0)),
+        Op::Set(2, real(0.0)),
+        Op::Delay(5),
+        Op::Set(0, k(1)),
+        Op::Set(1, k(0b1010)),
+        Op::Set(2, real(1.5)),
+        Op::Trig(3),
+        Op::Set(4, k(0xffff_ffff)),
+        Op::Set(5, Rc::new(|_| (0b0000, 0b0011))), // 00zz (左の 0 は 1 個残す。§21.7.2.3)
+        Op::Delay(5),
+        Op::Set(6, k(1)),
+        Op::Set(7, k(3)),
+        Op::Set(1, Rc::new(|_| (0b0011, 0b0011))), // 00xx
+        Op::Done,
+    ]);
+    let r = run(b);
+    assert_eq!(r.result.reason, ExitReason::NoEvents);
+    assert!(r.out.diags().is_empty(), "{:?}", r.out.diags());
+    assert_eq!(r.vcd.names(), ["a.vcd"]);
+    let expected = format!(
+        "$date\n\t(not recorded)\n$end\n\
+$version\n\tsv-sim {}\n$end\n\
+$timescale\n\t1ns\n$end\n\
+$scope module top $end\n\
+$var reg 1 ! clk $end\n\
+$var reg 4 \" cnt $end\n\
+$var real 64 # r $end\n\
+$var event 1 $ ev $end\n\
+$var integer 32 % i $end\n\
+$var wire 4 & w $end\n\
+$scope module u $end\n\
+$var wire 4 & q $end\n\
+$var reg 8 ( own $end\n\
+$upscope $end\n\
+$scope begin blk $end\n\
+$var reg 1 ' t $end\n\
+$upscope $end\n\
+$upscope $end\n\
+$enddefinitions $end\n\
+#0\n\
+$dumpvars\n\
+0!\n\
+bx \"\n\
+r0.0 #\n\
+bx %\n\
+bx &\n\
+x'\n\
+bx (\n\
+$end\n\
+#5\n\
+1!\n\
+b1010 \"\n\
+r1.5 #\n\
+1$\n\
+b11111111111111111111111111111111 %\n\
+b0zz &\n\
+#10\n\
+1'\n\
+b11 (\n\
+b0xx \"\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(r.file("a.vcd"), expected);
+}
+
+/// 同じ入力なら VCD はバイト単位で同じ ($date は固定。test-plan TC73、§10 の決定性)。
+#[test]
+fn deterministic_across_runs() {
+    let prog = || {
+        vec![
+            dumpvars(vec![]),
+            Op::Set(0, k(1)),
+            Op::Delay(3),
+            Op::Set(1, k(7)),
+            Op::Done,
+        ]
+    };
+    let a = run(small(prog())).file("dump.vcd");
+    let b = run(small(prog())).file("dump.vcd");
+    assert_eq!(a, b);
+    assert!(a.starts_with("$date\n\t(not recorded)\n$end\n"));
+    // 識別子コードは信号の番号から (§21.7.2.1)。
+    assert_eq!(id_code(SignalId::new(5)), "&");
+}
+
+/// `$date` の中身はホストが変えられる (`--vcd-date`)。
+#[test]
+fn date_can_be_set() {
+    let r = run_with(small(vec![dumpvars(vec![]), Op::Done]), |sim, _, _| {
+        sim.vcd_mut()
+            .set_date(Some("Mon Dec  7 00:00:00 2026".into()));
+    });
+    assert!(
+        r.file("dump.vcd")
+            .starts_with("$date\n\tMon Dec  7 00:00:00 2026\n$end\n")
+    );
+}
+
+/// 同じスロットの中で 0→1→0 と戻った信号は、その時刻に何も出さない (plan.md §6.7、TC73)。
+/// 同じスロットで何度変わっても最終値だけを 1 回出す。
+#[test]
+fn glitches_within_a_slot_are_not_dumped() {
+    let r = run(small(vec![
+        dumpvars(vec![]),
+        Op::Set(0, k(0)),
+        Op::Delay(1),
+        Op::Set(0, k(1)),
+        Op::Set(0, k(0)),
+        Op::Delay(1),
+        Op::Set(1, k(1)),
+        Op::Set(1, k(2)),
+        Op::Set(1, k(3)),
+        Op::Done,
+    ]));
+    let body = r.body("dump.vcd");
+    assert!(!body.contains("#1\n"), "{body}");
+    assert!(body.ends_with("#2\nb11 \"\n"), "{body}");
+}
+
+/// NBA の反映で変わった値も、そのスロットの最終値として出る (§10.4.2、N-10 のフック)。
+#[test]
+fn nba_updates_are_dumped() {
+    let r = run(small(vec![
+        dumpvars(vec![]),
+        Op::Delay(2),
+        Op::Nba(1, k(5)),
+        Op::Set(1, k(1)),
+        Op::Done,
+    ]));
+    assert!(r.body("dump.vcd").ends_with("#2\nb101 \"\n"));
+}
+
+/// `$dumpvars(1, top.u)` (§21.7.1.2): そのスコープの直下の変数だけ。別名 (コラプスした信号) も出る。
+#[test]
+fn dumpvars_scope_and_levels() {
+    let mut tb = Tb::default();
+    let top = tb.inst("top", None);
+    let u = tb.inst("top.u", Some(top));
+    let v = tb.inst("top.u.v", Some(u));
+    let blk = tb.scope(u, None, "b", ScopeKind::Block);
+    tb.var("a", top, L1); // 0
+    let w = tb.sig("w", top, SignalKind::Net, L1); // 1
+    tb.alias(w, u, "p");
+    tb.var("x", u, L1); // 2
+    let y = tb.var("y", u, L1); // 3 (名前付きブロックの中: 2 段目)
+    tb.sigs[y as usize].scope = Some(blk);
+    tb.var("z", v, L1); // 4 (子のインスタンス: 2 段目)
+    // u の特殊化のモジュールのスコープは MirScopeId(1) (top が 0、u が 1、v が 2、blk が 3)。
+    tb.proc(
+        top,
+        ProcKind::Initial,
+        vec![dumpvars(vec![Arg::Int(1), Arg::Scope(1)]), Op::Done],
+    );
+    let r = run(tb.build());
+    let f = r.file("dump.vcd");
+    let header: String = f
+        .lines()
+        .filter(|l| l.starts_with("$scope") || l.starts_with("$var") || l.starts_with("$upscope"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        header,
+        "$scope module top $end\n\
+$scope module u $end\n\
+$var wire 1 \" p $end\n\
+$var reg 1 # x $end\n\
+$upscope $end\n\
+$upscope $end"
+    );
+    // 2 段なら名前付きブロックと子のインスタンスも。
+    let mut tb = Tb::default();
+    let top = tb.inst("top", None);
+    let u = tb.inst("top.u", Some(top));
+    let v = tb.inst("top.u.v", Some(u));
+    let blk = tb.scope(u, None, "b", ScopeKind::Block);
+    tb.var("a", top, L1);
+    tb.var("x", u, L1);
+    let y = tb.var("y", u, L1);
+    tb.sigs[y as usize].scope = Some(blk);
+    tb.var("z", v, L1);
+    tb.proc(
+        top,
+        ProcKind::Initial,
+        vec![dumpvars(vec![Arg::Int(2), Arg::Scope(1)]), Op::Done],
+    );
+    let f = run(tb.build()).file("dump.vcd");
+    let vars: Vec<&str> = f.lines().filter(|l| l.starts_with("$var")).collect();
+    assert_eq!(
+        vars,
+        [
+            "$var reg 1 \" x $end",
+            "$var reg 1 $ z $end",
+            "$var reg 1 # y $end"
+        ]
+    );
+}
+
+/// 同じモジュールの 2 つのインスタンス: スコープの引数は呼んだインスタンスから決める。
+#[test]
+fn dumpvars_scope_of_shared_module_resolves_from_caller() {
+    let mut tb = Tb::default();
+    let top = tb.inst("top", None);
+    let u1 = tb.inst("top.u1", Some(top));
+    let u2 = tb.inst_shared("top.u2", Some(top), u1);
+    tb.var("x1", u1, L1);
+    tb.var("x2", u2, L1);
+    // u1 の中から自分のモジュール (MirScopeId 1) を指す。
+    tb.proc(
+        u1,
+        ProcKind::Initial,
+        vec![dumpvars(vec![Arg::Int(0), Arg::Scope(1)]), Op::Done],
+    );
+    let r = run(tb.build());
+    let f = r.file("dump.vcd");
+    assert!(f.contains("$scope module u1 $end\n$var reg 1 ! x1 $end"));
+    assert!(!f.contains("u2"));
+    assert!(r.out.diags().is_empty());
+    // top から指すと 2 つに当たる: 両方を出して警告。
+    let mut tb = Tb::default();
+    let top = tb.inst("top", None);
+    let u1 = tb.inst("top.u1", Some(top));
+    let u2 = tb.inst_shared("top.u2", Some(top), u1);
+    tb.var("x1", u1, L1);
+    tb.var("x2", u2, L1);
+    tb.proc(
+        top,
+        ProcKind::Initial,
+        vec![dumpvars(vec![Arg::Int(0), Arg::Scope(1)]), Op::Done],
+    );
+    let r = run(tb.build());
+    let f = r.file("dump.vcd");
+    assert!(f.contains("u1") && f.contains("u2"));
+    let d = r.out.diags();
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].code.0, "RT0106");
+}
+
+/// `$dumpoff`/`$dumpon` (§21.7.1.3): オフの時刻に全変数 x (実数・イベントは出さない)、オフの間の変化は
+/// 出さない、オンの時刻に全変数の今の値。`$dumpall` (§21.7.1.4): その時刻に全変数の今の値。
+#[test]
+fn dumpoff_dumpon_dumpall() {
+    let r = run(small(vec![
+        dumpvars(vec![]),
+        Op::Set(0, k(0)),
+        Op::Set(1, k(1)),
+        Op::Set(2, real(2.0)),
+        Op::Set(4, k(0)),
+        Op::Set(5, k(0)),
+        Op::Set(6, k(0)),
+        Op::Set(7, k(0)),
+        Op::Delay(10),
+        sys(SysTaskId::DumpOff),
+        Op::Delay(5),
+        Op::Set(1, k(2)),
+        Op::Delay(5),
+        sys(SysTaskId::DumpOn),
+        Op::Delay(5),
+        Op::Set(0, k(1)),
+        sys(SysTaskId::DumpAll),
+        Op::Done,
+    ]));
+    assert!(r.out.diags().is_empty(), "{:?}", r.out.diags());
+    let body = r.body("dump.vcd");
+    let after0 = &body[body.find("#10").expect("no #10")..];
+    assert_eq!(
+        after0,
+        "#10\n$dumpoff\nx!\nbx \"\nbx %\nbx &\nx'\nbx (\n$end\n\
+#20\n$dumpon\n0!\nb10 \"\nr2.0 #\nb0 %\nb0 &\n0'\nb0 (\n$end\n\
+#25\n1!\n$dumpall\n1!\nb10 \"\nr2.0 #\nb0 %\nb0 &\n0'\nb0 (\n$end\n"
+    );
+}
+
+/// `$dumplimit` (§21.7.1.5): 大きさを超える書き出しをせず、注記を書いて止める。
+#[test]
+fn dumplimit_stops_output() {
+    let mut prog = vec![
+        Op::Sys(SysTaskId::DumpLimit, vec![Arg::Int(1000)]),
+        dumpvars(vec![]),
+    ];
+    for i in 0..200u64 {
+        prog.push(Op::Delay(1));
+        prog.push(Op::Set(1, k(i & 0xf)));
+        prog.push(Op::Set(0, k(i & 1)));
+    }
+    prog.push(Op::Done);
+    let r = run(small(prog));
+    let f = r.file("dump.vcd");
+    assert!(f.len() <= 1000 + 40, "{}", f.len());
+    assert!(f.ends_with("$comment\n\tdump limit reached\n$end\n"), "{f}");
+    // 制限の前の部分は完全な行で終わる。
+    let before = &f[..f.len() - "$comment\n\tdump limit reached\n$end\n".len()];
+    assert!(before.ends_with('\n'));
+    assert!(before.len() <= 1000);
+}
+
+/// `$finish` のスロットは Postponed を実行しないが、そのスロットのそれまでの変化は出す (Icarus と同じ)。
+#[test]
+fn changes_in_the_finish_slot_are_dumped() {
+    let r = run(small(vec![
+        dumpvars(vec![]),
+        Op::Delay(7),
+        Op::Set(1, k(9)),
+        Op::Finish,
+    ]));
+    assert_eq!(r.result.reason, ExitReason::Finish { verbosity: 0 });
+    assert!(r.body("dump.vcd").ends_with("#7\nb1001 \"\n"));
+}
+
+/// 書き出し先を与えなければ何も書かず、診断も出さない。`$dumpfile` は `$dumpvars` と同じ時刻なら
+/// 後から呼んでもよい (ファイルはスロットの終わりに開く)。
+#[test]
+fn no_opener_means_no_output() {
+    let b = small(vec![
+        dumpvars(vec![]),
+        Op::Sys(SysTaskId::DumpFile, vec![Arg::Str("late.vcd")]),
+        Op::Delay(1),
+        Op::Set(0, k(1)),
+        Op::Done,
+    ]);
+    let out = MemorySink::new();
+    let mut sim = Simulation::new(
+        b.design,
+        b.mock,
+        SimOptions::default(),
+        Box::new(out.clone()),
+    );
+    let r = sim.run();
+    assert_eq!(r.exit_code, 0);
+    assert!(out.diags().is_empty());
+    assert_eq!(sim.vcd_mut().file_name(), "late.vcd");
+    assert!(!sim.vcd_mut().is_writing());
+}
+
+/// ヘッダを書いた後の `$dumpfile`・`$dumpvars` は警告して無視する (§21.7.1.1、§21.7.1.2)。
+#[test]
+fn late_dumpfile_and_dumpvars_warn() {
+    let r = run(small(vec![
+        dumpvars(vec![Arg::Int(1), Arg::Scope(0)]),
+        Op::Delay(1),
+        Op::Sys(SysTaskId::DumpFile, vec![Arg::Str("x.vcd")]),
+        dumpvars(vec![]),
+        Op::Done,
+    ]));
+    let d = r.out.diags();
+    assert_eq!(d.len(), 2, "{d:?}");
+    assert!(
+        d.iter()
+            .all(|x| x.code.0 == "RT0106" && x.severity == Severity::Warning)
+    );
+    assert_eq!(r.vcd.names(), ["dump.vcd"]);
+    // level 1 の top: 子 u と名前付きブロックは出ない。
+    let f = r.file("dump.vcd");
+    assert!(!f.contains("$scope module u"));
+    assert!(!f.contains("blk"));
+}
+
+/// CLI の `--vcd` (plan.md §6.7): `$dumpvars` が無くても全信号を出す。設計の `$dumpfile` は無視する。
+#[test]
+fn cli_dump_all() {
+    let b = small(vec![
+        Op::Sys(SysTaskId::DumpFile, vec![Arg::Str("design.vcd")]),
+        Op::Set(0, k(1)),
+        Op::Delay(1),
+        Op::Set(0, k(0)),
+        Op::Done,
+    ]);
+    let r = run_with(b, |sim, d, n| sim.vcd_mut().dump_all(d, Some(n), "cli.vcd"));
+    assert_eq!(r.vcd.names(), ["cli.vcd"]);
+    let f = r.file("cli.vcd");
+    assert!(f.contains("$scope module u $end"));
+    assert!(f.contains("$scope begin blk $end"));
+    assert!(f.ends_with("#1\n0!\n"));
+    assert!(r.out.diags().is_empty());
+}
+
+/// 開けないファイルは書き出しを止めて、次の VCD のタスクで警告する。
+#[test]
+fn open_failure_is_reported() {
+    struct Fail;
+    impl svsim_runtime::vcd::VcdOpener for Fail {
+        fn open(&mut self, _: &str) -> std::io::Result<Box<dyn std::io::Write>> {
+            Err(std::io::Error::other("denied"))
+        }
+    }
+    let b = small(vec![
+        dumpvars(vec![]),
+        Op::Delay(1),
+        sys(SysTaskId::DumpFlush),
+        sys(SysTaskId::DumpFlush),
+        Op::Done,
+    ]);
+    let out = MemorySink::new();
+    let mut sim = Simulation::new(
+        b.design,
+        b.mock,
+        SimOptions::default(),
+        Box::new(out.clone()),
+    );
+    sim.vcd_mut().set_opener(Box::new(Fail));
+    sim.run();
+    let d = out.diags();
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].message.contains("denied"));
+    assert!(sim.vcd_mut().io_error().is_some());
+}
+
+// ---------------------------------------------------------------------------------------------
+// 設計集の shift_register を再現し、Icarus の期待 VCD と比べる (plan.md §9.3)
+// ---------------------------------------------------------------------------------------------
+
+/// `tests/designs/shift_register/top.v` と同じ動作の MIR (+ モック)。`$display` は VCD に関係しないので省く。
+fn shift_register() -> Built {
+    let mut tb = Tb::default();
+    let top = tb.inst("top", None);
+    let sipo = tb.inst("top.u_sipo", Some(top));
+    let piso = tb.inst("top.u_piso", Some(top));
+    // top の信号 (ポートコラプスした子のポートは別名)。
+    let clk = tb.var("clk", top, L1); // 0
+    tb.alias(clk, sipo, "clk");
+    tb.alias(clk, piso, "clk");
+    let sin = tb.var("sin", top, L1); // 1
+    tb.alias(sin, sipo, "sin");
+    let load = tb.var("load", top, L1); // 2
+    tb.alias(load, piso, "load");
+    let d = tb.var("d", top, L8); // 3
+    tb.alias(d, piso, "d");
+    let q = tb.sig("q", top, SignalKind::Net, L8); // 4
+    tb.alias(q, sipo, "q");
+    let sout = tb.sig("sout", top, SignalKind::Net, L1); // 5
+    tb.alias(sout, piso, "sout");
+    let s1 = tb.var("s1", top, L1); // 6
+    let s2 = tb.var("s2", top, L1); // 7
+    let s3 = tb.var("s3", top, L1); // 8
+    let pattern = tb.var("pattern", top, L16); // 9
+    let kk = tb.var("k", top, L5); // 10
+    let sr = tb.var("sr", piso, L8); // 11
+
+    let s_sr = tb.sens(&[(sr, EdgeFilter::Any)]);
+    let s_pos = tb.sens(&[(clk, EdgeFilter::Pos)]);
+    let s_neg = tb.sens(&[(clk, EdgeFilter::Neg)]);
+
+    // proc_insts の順 (§6.5 規則 1): 連続代入、top の initial/always (ソース順)、子の always。
+    // assign sout = sr[7];
+    let ca = tb.proc(
+        piso,
+        ProcKind::ContAssign {
+            sens: SensId::new(s_sr as usize),
+        },
+        vec![
+            Op::Set(
+                sout,
+                Rc::new(move |cx| {
+                    let (a, b) = rd(cx, sr);
+                    ((a >> 7) & 1, (b >> 7) & 1)
+                }),
+            ),
+            Op::WaitStatic,
+        ],
+    );
+    tb.static_sens.push((sr, ca));
+    // always @(posedge clk) begin s3 <= s2; s1 <= sin; s2 <= s1; end
+    tb.proc(
+        top,
+        ProcKind::Always,
+        vec![
+            Op::Wait(s_pos),
+            Op::Nba(s3, sig(s2)),
+            Op::Nba(s1, sig(sin)),
+            Op::Nba(s2, sig(s1)),
+            Op::Goto(0),
+        ],
+    );
+    // initial clk = 1'b0;
+    tb.proc(top, ProcKind::Initial, vec![Op::Set(clk, k(0)), Op::Done]);
+    // always #5 clk = ~clk;
+    tb.proc(
+        top,
+        ProcKind::Always,
+        vec![
+            Op::Delay(5),
+            Op::Set(
+                clk,
+                Rc::new(move |cx| {
+                    let (a, b) = rd(cx, clk);
+                    ((!a | b) & 1, b)
+                }),
+            ),
+            Op::Goto(0),
+        ],
+    );
+    // initial begin $dumpfile("dump.vcd"); $dumpvars(1, top); end
+    tb.proc(
+        top,
+        ProcKind::Initial,
+        vec![
+            Op::Sys(SysTaskId::DumpFile, vec![Arg::Str("dump.vcd")]),
+            dumpvars(vec![Arg::Int(1), Arg::Scope(0)]),
+            Op::Done,
+        ],
+    );
+    // 刺激
+    tb.proc(
+        top,
+        ProcKind::Initial,
+        vec![
+            Op::Set(pattern, k(0b1011_0010_1110_0101)), // 0
+            Op::Set(sin, k(0)),                         // 1
+            Op::Set(load, k(1)),                        // 2
+            Op::Set(d, k(0xc5)),                        // 3
+            Op::Delay(1),                               // 4
+            Op::Wait(s_neg),                            // 5
+            Op::Set(load, k(0)),                        // 6
+            Op::Set(kk, k(0)),                          // 7: for (k = 0; k < 16; k = k + 1)
+            Op::JmpIfNot(
+                Rc::new(move |cx| {
+                    let (a, b) = rd(cx, kk);
+                    if b != 0 {
+                        (1, 1)
+                    } else {
+                        (u64::from(a < 16), 0)
+                    }
+                }),
+                13,
+            ), // 8
+            Op::Set(
+                sin,
+                Rc::new(move |cx| {
+                    let (a, b) = rd(cx, pattern);
+                    let (ka, _) = rd(cx, kk);
+                    let i = 15 - ka;
+                    ((a >> i) & 1, (b >> i) & 1)
+                }),
+            ), // 9: sin = pattern[15 - k]
+            Op::Wait(s_neg),                            // 10
+            Op::Set(
+                kk,
+                Rc::new(move |cx| {
+                    let (a, _) = rd(cx, kk);
+                    ((a + 1) & 0x1f, 0)
+                }),
+            ), // 11
+            Op::Goto(8),                                // 12
+            Op::Finish,                                 // 13
+        ],
+    );
+    // sipo: always @(posedge clk) q <= {q[W-2:0], sin};
+    tb.proc(
+        sipo,
+        ProcKind::Always,
+        vec![
+            Op::Wait(s_pos),
+            Op::Nba(
+                q,
+                Rc::new(move |cx| {
+                    let (qa, qb) = rd(cx, q);
+                    let (sa, sb) = rd(cx, sin);
+                    (((qa << 1) | sa) & 0xff, ((qb << 1) | sb) & 0xff)
+                }),
+            ),
+            Op::Goto(0),
+        ],
+    );
+    // piso: always @(posedge clk) if (load) sr <= d; else sr <= {sr[6:0], 1'b0};
+    tb.proc(
+        piso,
+        ProcKind::Always,
+        vec![
+            Op::Wait(s_pos),
+            Op::Nba(
+                sr,
+                Rc::new(move |cx| {
+                    let (la, lb) = rd(cx, load);
+                    if la == 1 && lb == 0 {
+                        rd(cx, d)
+                    } else {
+                        let (a, b) = rd(cx, sr);
+                        ((a << 1) & 0xff, (b << 1) & 0xff)
+                    }
+                }),
+            ),
+            Op::Goto(0),
+        ],
+    );
+    tb.build()
+}
+
+/// `tests/designs/shift_register` の Icarus の期待 VCD と、差分テストの正規化 (信号の階層名 →
+/// (時刻、最終値) の列) で一致する (plan.md §9.3、B-1 の VCD の比較)。
+#[test]
+fn shift_register_matches_icarus_vcd() {
+    let r = run(shift_register());
+    assert_eq!(r.result.reason, ExitReason::Finish { verbosity: 0 });
+    assert_eq!(r.result.time, 170);
+    assert!(r.out.diags().is_empty(), "{:?}", r.out.diags());
+    let ours = r.file("dump.vcd");
+    let expected = include_str!("../../../tests/designs/shift_register/expected.vcd.icarus");
+    let e = difftest_vcd::parse_vcd(expected).expect("parse Icarus VCD");
+    let a = difftest_vcd::parse_vcd(&ours).expect("parse sv-sim VCD");
+    assert_eq!(
+        a.signals.keys().collect::<Vec<_>>(),
+        e.signals.keys().collect::<Vec<_>>()
+    );
+    if let Some(diff) = difftest_vcd::compare_vcd(&e, &a) {
+        panic!("VCD differs from Icarus: {diff}\n--- sv-sim ---\n{ours}");
+    }
+    // 逆順モード (§6.5 規則 7) でも同じ。
+    let b = shift_register();
+    let out = MemorySink::new();
+    let vcd = MemoryVcd::new();
+    let mut sim = Simulation::new(
+        b.design,
+        b.mock,
+        SimOptions {
+            sched_order: SchedOrder::Reverse,
+            ..SimOptions::default()
+        },
+        Box::new(out),
+    );
+    sim.set_interner(b.names);
+    sim.vcd_mut().set_opener(Box::new(vcd.clone()));
+    sim.run();
+    let rev = difftest_vcd::parse_vcd(&vcd.get_string("dump.vcd").unwrap()).unwrap();
+    assert_eq!(difftest_vcd::compare_vcd(&e, &rev), None);
+}
