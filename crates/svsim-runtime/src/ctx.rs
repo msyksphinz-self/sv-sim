@@ -546,7 +546,7 @@ impl RtCtx<'_> {
             }
         };
         // 見ているもの (待ち合わせ・静的な感度・VCD) が無ければ旧値と比べない (plan.md §2.6)。
-        let record = self.mode != CtxMode::Init && self.vcd.changes.is_enabled();
+        let record = self.mode != CtxMode::Init && self.vcd.changes.wants(dst.sig);
         let track = record || (wake && self.sched.has_watchers(self.design, dst.sig));
         let (changed, edge) = write_value(self.arena, dst, info.ty, src, track);
         if changed {
