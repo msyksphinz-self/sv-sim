@@ -339,6 +339,14 @@ fn recovery_missing_endtask_before_assign() {
         },
         Case {
             tc: 0,
+            name: "procedural assign with an assignment pattern stays in the block",
+            ver: SV,
+            src: "module m;\ninitial begin assign a = '{1, 2}; b = 1; end\nwire w;\nendmodule\n",
+            diags: &["UN0001 error 2:26"],
+            cst: "(ModuleDecl module Ident ';' (InitialConstruct initial (SeqBlock begin (ProcAssignStmt assign (VariableAssign $I '=' (Unsupported ''{' UnsizedDecimal ',' UnsizedDecimal '}')) ';') $B1 end)) $W endmodule)",
+        },
+        Case {
+            tc: 0,
             name: "procedural assign with a concatenation stays in the task",
             ver: V,
             src: "module m;\ntask t;\n  assign {x, y} = a;\nendtask\nendmodule\n",
@@ -456,6 +464,22 @@ fn recovery_mismatched_brackets() {
             cst: "(ModuleDecl module Ident ';' (ModuleInstantiation Ident (HierInstance Ident '(' (NamedConnection '.' Ident '(' $I ')') ',' (NamedConnection '.' Ident '(' $I ')')) ';') $W endmodule)",
         },
         Case {
+            tc: 5,
+            name: "call `)` missing before the next module item",
+            ver: V,
+            src: "module m;\ninitial f(a\nwire w;\nendmodule\n",
+            diags: &["SY0002 error 2:12"],
+            cst: "(ModuleDecl module Ident ';' (InitialConstruct initial (CallStmt (CallExpr $I (ArgList '(' $I)))) $W endmodule)",
+        },
+        Case {
+            tc: 8,
+            name: "keyword `begin` as a named connection",
+            ver: V,
+            src: "module m;\nfoo u (.begin(x), .b(y));\nfoo v (.a(x));\nendmodule\n",
+            diags: &["SY0001 error 2:9"],
+            cst: "(ModuleDecl module Ident ';' (ModuleInstantiation Ident (HierInstance Ident '(' (NamedConnection '.' (Error begin) '(' $I ')') ',' (NamedConnection '.' Ident '(' $I ')') ')') ';') (ModuleInstantiation Ident (HierInstance Ident '(' (NamedConnection '.' Ident '(' $I ')') ')') ';') endmodule)",
+        },
+        Case {
             tc: 13,
             name: "port declaration `]` missing",
             ver: V,
@@ -469,7 +493,7 @@ fn recovery_mismatched_brackets() {
             ver: V,
             src: "module m;\nfoo u (.a(x) .b(y));\nwire w;\nendmodule\n",
             diags: &["SY0001 error 2:14"],
-            cst: "(ModuleDecl module Ident ';' (ModuleInstantiation Ident (HierInstance Ident '(' (NamedConnection '.' Ident '(' $I ')') (Error '.' Ident '(' Ident ')') ')') ';') $W endmodule)",
+            cst: "(ModuleDecl module Ident ';' (ModuleInstantiation Ident (HierInstance Ident '(' (NamedConnection '.' Ident '(' $I ')') (NamedConnection '.' Ident '(' $I ')') ')') ';') $W endmodule)",
         },
     ]);
 }
@@ -585,8 +609,8 @@ fn recovery_after_lexer_errors() {
             name: "unterminated string",
             ver: V,
             src: "module m;\ninitial $display(\"abc);\nwire w;\nendmodule\nmodule n;\nwire w;\nendmodule\n",
-            diags: &["LX0002 error 2:18", "SY0001 error 3:1"],
-            cst: "(ModuleDecl module Ident ';' (InitialConstruct initial (CallStmt (SystemCallExpr SystemIdent (ArgList '(' (LiteralExpr StringLit) (Error wire Ident))) ';')) endmodule) (ModuleDecl module Ident ';' $W endmodule)",
+            diags: &["LX0002 error 2:18", "SY0002 error 2:24"],
+            cst: "(ModuleDecl module Ident ';' (InitialConstruct initial (CallStmt (SystemCallExpr SystemIdent (ArgList '(' (LiteralExpr StringLit))))) $W endmodule) (ModuleDecl module Ident ';' $W endmodule)",
         },
     ]);
 }

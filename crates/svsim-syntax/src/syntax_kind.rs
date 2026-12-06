@@ -242,8 +242,9 @@ define_syntax_kinds! {
     /// 子: `'function' ['automatic'] [DataType] Ident [TfPortList] ';' {item} Stmt 'endfunction'`。
     /// `item` は `PortDecl`・`VarDecl`・`ParamDecl` 等の宣言 (文より前。1364-2005 A.2.6)。
     /// 文は 1 つ (1364-2005)。2 つ目以降の文は 1 つずつ `Unsupported` で包み、文の無い本体は空の
-    /// `Unsupported` を置く (どちらも SystemVerilog)。文の後の宣言と、ネット・`genvar` の宣言は `Error` で
-    /// 包む。空の引数の並び `f()` (SystemVerilog) は `TfPortList` を `Unsupported` で包む。
+    /// `Unsupported` を置く (どちらも SystemVerilog)。文の後の宣言 (ネット以外) は `Error` で包む。
+    /// ネットの宣言は、最初の文より前なら `Error` で包み、文の後なら本体の終わり (`endfunction` の
+    /// 書き忘れ、`SY0002`。ネット宣言はモジュール項目として読む) とみなす。`genvar` の宣言は常に `Error`。空の引数の並び `f()` (SystemVerilog) は `TfPortList` を `Unsupported` で包む。
     /// 寿命 `static`・`void`・利用者定義の型の戻り値・終わりのラベルは `Unsupported`。
     FunctionDecl,
     /// タスクの宣言 (§13.3、A.2.7)。

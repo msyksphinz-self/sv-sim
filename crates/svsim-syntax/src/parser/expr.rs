@@ -62,6 +62,9 @@ const LIST_STOP: TokenSet = TokenSet::puncts(&[
 .union(sync::BLOCK_END)
 .union(sync::TOP_START);
 
+/// 呼び出しの引数の並びの回復で止まる位置 ([`LIST_STOP`] にモジュール項目の始まりを加えたもの)。
+const ARG_STOP: TokenSet = LIST_STOP.union(sync::ITEM_START);
+
 /// 選択 `[...]` の中の回復で止まる位置。
 const SELECT_STOP: TokenSet = TokenSet::puncts(&[Punct::RBracket, Punct::RParen, Punct::Semi])
     .union(sync::BLOCK_END)
@@ -727,13 +730,14 @@ fn arg_list(p: &mut Parser<'_>) -> u32 {
                 u.complete(p, SyntaxKind::Unsupported);
             } else if let Some(e) = expr(p) {
                 depth = depth.max(e.depth);
-                if !p.at_eof() && !p.at_set(LIST_STOP) {
-                    // `f(a b)` 等。閉じ記号・同期点・ファイルの終わりなら、下の `)` の期待に任せる
-                    // (挿入扱い、SY0002)。
-                    p.err_recover("expected `,` or `)`", LIST_STOP, TokenSet::EMPTY);
+                if !p.at_eof() && !p.at_set(ARG_STOP) {
+                    // `f(a b)` 等。閉じ記号・同期点 (モジュール項目の始まりを含む)・ファイルの終わりなら、
+                    // 下の `)` の期待に任せる (挿入扱い、SY0002。module.rs の at_list_close と同じ。
+                    // 閉じない文字列の後で次の行の項目を飲み込まないように、M1-T6c)。
+                    p.err_recover("expected `,` or `)`", ARG_STOP, TokenSet::EMPTY);
                 }
             } else {
-                p.skip_until(LIST_STOP, TokenSet::EMPTY);
+                p.skip_until(ARG_STOP, TokenSet::EMPTY);
             }
             if !p.eat_punct(Punct::Comma) {
                 break;

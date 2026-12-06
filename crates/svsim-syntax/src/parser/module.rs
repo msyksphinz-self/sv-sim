@@ -666,7 +666,7 @@ fn port(p: &mut Parser<'_>) {
     let m = p.start();
     if p.at_punct(Punct::Dot) {
         p.bump();
-        p.expect_ident();
+        p.expect_port_name();
         if p.expect_punct(Punct::LParen) {
             if !p.at_punct(Punct::RParen) && expr::expr(p).is_none() {
                 p.skip_until(LIST_STOP, TokenSet::EMPTY);
@@ -851,17 +851,7 @@ fn ident_item(p: &mut Parser<'_>, m: Marker) -> CompletedMarker {
         // `T [3:0] x;` (packed の次元付きの利用者定義の型、§6.18。Verilog のキーワード表で読んだ
         // `logic [3:0] x;` もこの形)。インスタンスの名前の前に `[` は来ない (A.4.1.1)。
         TokenKind::Punct(Punct::LBracket) if stmt::at_user_type_decl(p) => {
-            expr::unsupported_diag(p, "SystemVerilog user-defined type declaration", "M3");
-            // `;` まで (at_user_type_decl が `;`・`=`・`,` の手前までを確かめてある)。
-            while !p.at_eof() && !p.at_set(ITEM_STOP) {
-                let k = p.current();
-                p.bump_raw();
-                if k == TokenKind::Punct(Punct::Semi) {
-                    break;
-                }
-            }
-            p.end_recovery();
-            m.complete(p, S::Unsupported)
+            stmt::user_type_decl(p, m)
         }
         // `pkg::T x;`、`intf.mp x;` 等 (SystemVerilog)。
         TokenKind::Punct(Punct::ColonColon) => {
@@ -1046,6 +1036,11 @@ fn connection_list(p: &mut Parser<'_>, param: bool) {
             if p.eat_punct(Punct::Comma) {
                 continue;
             }
+            if p.at_punct(Punct::Dot) {
+                // `(.a(x) .b(y))`: `,` の書き忘れ。挿入したことにして次の接続を読む (ANSI ポートと同じ)。
+                p.expect_punct(Punct::Comma);
+                continue;
+            }
             if at_list_close(p) {
                 break;
             }
@@ -1090,7 +1085,7 @@ fn connection(p: &mut Parser<'_>, param: bool) {
             return;
         }
         p.bump(); // .
-        p.expect_ident();
+        p.expect_port_name();
         if p.expect_punct(Punct::LParen) {
             let _ = p.nested(|p| {
                 if !p.at_punct(Punct::RParen) {

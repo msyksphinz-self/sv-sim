@@ -930,7 +930,9 @@ pub(super) fn at_continuous_only_assign(p: &Parser<'_>) -> bool {
     for n in 1..=ASSIGN_LOOKAHEAD {
         match p.nth(n) {
             TokenKind::Eof | TokenKind::Punct(Punct::Semi) => return false,
-            TokenKind::Punct(Punct::LParen | Punct::LBracket | Punct::LBrace) => depth += 1,
+            TokenKind::Punct(
+                Punct::LParen | Punct::LBracket | Punct::LBrace | Punct::ApostropheLBrace,
+            ) => depth += 1,
             TokenKind::Punct(Punct::RParen | Punct::RBracket | Punct::RBrace) => {
                 if depth == 0 {
                     return false;
@@ -1025,14 +1027,16 @@ pub(super) fn at_user_type_decl(p: &Parser<'_>) -> bool {
 }
 
 /// [`at_user_type_decl`] の宣言: `UN0001` を出して `;` まで読み、`m` を `Unsupported` で閉じる。
-/// 宣言ごとに `UN0001` を出す (モジュール直下の `T x;` と同じ)。
+/// 宣言ごとに `UN0001` を出す (モジュール直下の `T x;` と同じ)。モジュール直下の `T [3:0] x;`
+/// (module.rs の `ident_item`) もこれで読む。
 #[inline(never)]
-pub(super) fn user_type_decl(p: &mut Parser<'_>, m: Marker) {
+pub(super) fn user_type_decl(p: &mut Parser<'_>, m: Marker) -> CompletedMarker {
     expr::unsupported_diag(p, "SystemVerilog user-defined type declaration", "M3");
+    // `T [3:0] x [0:1];` も `;` まで読む (先頭が開き記号でないので `[...]` の後で止まらない)。
     p.skip_balanced();
     // 宣言 1 つを読み終えたので、続く誤り・未対応は報告する (module.rs の unsupported_stmt_like と同じ)。
     p.end_recovery();
-    m.complete(p, SyntaxKind::Unsupported);
+    m.complete(p, SyntaxKind::Unsupported)
 }
 
 // ------------------------------------------------------------------------------------------------

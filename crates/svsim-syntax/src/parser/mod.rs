@@ -851,15 +851,31 @@ impl<'a> Parser<'a> {
     /// (呼び出し側は続き (範囲・`=` 等) を普通に読める。`module` が次のモジュールの始まりと
     /// 誤解されて木が割れないように。M1-T6c)。
     pub fn expect_ident(&mut self) -> bool {
+        self.expect_ident_or_misused_kw(TokenSet::puncts(&[
+            Punct::Semi,
+            Punct::Comma,
+            Punct::Eq,
+            Punct::RParen,
+        ]))
+    }
+
+    /// 名前付きの接続・ポート `.name(` の名前の位置で識別子を期待する ([`Parser::expect_ident`] の
+    /// 専用版)。キーワードの直後が `(` でも、キーワードを識別子に使った誤り (`.begin(x)`) とみなして
+    /// `Error` にし、`true` を返す (一般の `expect_ident` は `(` を見ない: `begin (` 等を誤って
+    /// 食べないため。M1-T6c)。
+    pub fn expect_port_name(&mut self) -> bool {
+        self.expect_ident_or_misused_kw(TokenSet::puncts(&[Punct::LParen]))
+    }
+
+    /// 識別子を期待する。閉じ記号でないキーワードの直後が `follow` のトークンなら、キーワードを
+    /// 識別子に使った誤りとして `Error` ノードにし `true` を返す。
+    fn expect_ident_or_misused_kw(&mut self, follow: TokenSet) -> bool {
         if self.at_ident() {
             self.bump();
             true
         } else if let TokenKind::Kw(kw) = self.current()
             && !is_closer(self.current())
-            && matches!(
-                self.nth(1),
-                TokenKind::Punct(Punct::Semi | Punct::Comma | Punct::Eq | Punct::RParen)
-            )
+            && follow.contains(self.nth(1))
         {
             self.error(format!(
                 "expected an identifier, found keyword `{}` (keywords cannot be used as identifiers)",
