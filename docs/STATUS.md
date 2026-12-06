@@ -60,7 +60,11 @@
 | M1-T16 | システムタスク (波5) | implementer | done |
 | M1-T6ab-fix | T6a/T6b のレビュー指摘の修正 | implementer | done |
 | M1-T23 | システムタスクの引数の表現の拡張 (文字列/スコープ/空/出力/メモリ引数、名前と位置の表示、codes 登録、fmt: None 禁止) + T15a/T16 レビュー指摘 | implementer | done |
-| M1-T6c〜T20 | 波6〜12 (plan.md §13.2) | implementer | todo |
+| M1-T6c | パーサの回復ゴールド・入れ子・統合テスト、syntax_kind doc (波6) | implementer | doing |
+| M1-T10 | HIR と名前解決 (波6) | implementer | doing |
+| M1-T15b | インタプリタ (2) 呼び出し・fork・run_func (波6) | implementer | doing |
+| M1-T17 | VCD (波6) | implementer | doing |
+| M1-T7〜T20 | 波7〜12 (plan.md §13.2) | implementer | todo |
 | M1-TR | テスト実行 | test-runner | todo |
 
 ## 決定事項ログ
