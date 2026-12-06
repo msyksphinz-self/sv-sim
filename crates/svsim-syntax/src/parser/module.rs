@@ -22,17 +22,10 @@
 //! | UDP (`primitive`)、`config` | §29, §33 | `Unsupported` (`UN0001`) | 未対応 |
 //! | SystemVerilog の項目 (`package`、`class`、`always_ff` 等) | — | `Unsupported` (`UN0001`) | 未対応 (M3 以降) |
 //!
-//! # 木の形の補足 (syntax_kind.rs の doc との差。T6c で doc を直す)
-//! - `ModuleDecl`・`FunctionDecl`・`TaskDecl`・`GenerateBlock`: SystemVerilog の終わりのラベル
-//!   (`endmodule : m`) と寿命 (`module automatic m`) は `UN0001` を出して `Unsupported` の子にする。
-//! - `AnsiPort`: 1364-2005 A.2.1.2 の `output reg a = 0` の初期値を `'=' Expr` として末尾に持つ。
-//! - `ModuleInstantiation`: パラメータの上書きの代わりに遅延 (`Delay`) と駆動強度 (`DriveStrength`) を
-//!   持ちうる (UDP のインスタンスと構文で区別できないため。§29.3、A.5.4 udp_instantiation)。
-//!   `HierInstance` の名前は省略できる (UDP のインスタンスの名前は省略可)。名前の要否は sema が見る。
-//! - `IfGenerate`・`LoopGenerate`・`CaseGenerateItem` の本体が空 (`;`、1364-2005 generate_block_or_null)
-//!   なら `';'` のトークンがそのまま子になる。
-//! - generate の本体の項目 (`GenerateItem`) は、モジュール項目のノード (`GenerateBlock` を含む) そのもの。
-//! - `GateInstantiation` の強度は `pullup (pull1)` のように 1 個でもよい (§28.10、A.3.1 pullup_strength)。
+//! # 木の形
+//! 子の並びは `syntax_kind.rs` の各列挙子の doc のとおり (T6b で生じた差は M1-T6c で doc に反映した:
+//! UDP の形の `ModuleInstantiation` の強度・遅延と `HierInstance` の名前の省略、`AnsiPort` の初期値、
+//! generate の空の本体の `';'`、ゲートの強度 1 個、SystemVerilog の部分の `Unsupported` 等)。
 //!
 //! # 1364-2005 の文法との差の扱い (M1-T6ab-fix)
 //! - 裸の `begin ... end` は generate の構文の本体と `generate ... endgenerate` の中 (1364-2001 互換) でだけ
@@ -159,8 +152,8 @@ fn is_gate_kw(k: TokenKind) -> bool {
     )
 }
 
-/// 強度のキーワード (§28.11、A.2.2.2 strength0 / strength1)。
-fn is_strength_kw(k: TokenKind) -> bool {
+/// 強度のキーワード (§28.11、A.2.2.2 strength0 / strength1)。stmt.rs も使う。
+pub(super) fn is_strength_kw(k: TokenKind) -> bool {
     matches!(
         k,
         TokenKind::Kw(
@@ -386,6 +379,13 @@ fn recover_in_list(p: &mut Parser<'_>, msg: &str) {
     m.complete(p, S::Error);
 }
 
+/// 並び (ポート・接続・引数) の項目の後で、閉じの `)` が抜けたとみなす位置なら `true`: `)` 自身、
+/// ファイルの終わり、`;`、モジュール項目の始まり等 ([`LIST_STOP`] のうち `,` 以外)。呼び出し側は
+/// ループを抜けて `)` を期待し、無ければ挿入したことにする (`SY0002`、plan.md §3.5 回復 1。M1-T6c)。
+fn at_list_close(p: &Parser<'_>) -> bool {
+    p.at_punct(Punct::RParen) || p.at_eof() || (p.at_set(LIST_STOP) && !p.at_punct(Punct::Comma))
+}
+
 /// 宣言子 1 つ (A.2.4): `Ident {Range} ['=' Expr]`。
 fn declarator(p: &mut Parser<'_>) {
     let m = p.start();
@@ -586,7 +586,12 @@ pub fn port_list(p: &mut Parser<'_>) -> CompletedMarker {
             if p.eat_punct(Punct::Comma) {
                 continue;
             }
-            if p.at_punct(Punct::RParen) || p.at_eof() {
+            if ansi && is_direction(p.current()) {
+                // `(input a output b)`: `,` の書き忘れ。挿入したことにして次のポートを読む。
+                p.expect_punct(Punct::Comma);
+                continue;
+            }
+            if at_list_close(p) {
                 break;
             }
             recover_in_list(p, "expected `,` or `)` in the port list");
@@ -843,6 +848,21 @@ fn ident_item(p: &mut Parser<'_>, m: Marker) -> CompletedMarker {
                 unsupported_stmt_like(p, m, "SystemVerilog user-defined type declaration", "M3")
             }
         }
+        // `T [3:0] x;` (packed の次元付きの利用者定義の型、§6.18。Verilog のキーワード表で読んだ
+        // `logic [3:0] x;` もこの形)。インスタンスの名前の前に `[` は来ない (A.4.1.1)。
+        TokenKind::Punct(Punct::LBracket) if stmt::at_user_type_decl(p) => {
+            expr::unsupported_diag(p, "SystemVerilog user-defined type declaration", "M3");
+            // `;` まで (at_user_type_decl が `;`・`=`・`,` の手前までを確かめてある)。
+            while !p.at_eof() && !p.at_set(ITEM_STOP) {
+                let k = p.current();
+                p.bump_raw();
+                if k == TokenKind::Punct(Punct::Semi) {
+                    break;
+                }
+            }
+            p.end_recovery();
+            m.complete(p, S::Unsupported)
+        }
         // `pkg::T x;`、`intf.mp x;` 等 (SystemVerilog)。
         TokenKind::Punct(Punct::ColonColon) => {
             unsupported_stmt_like(p, m, "SystemVerilog package scope", "M3")
@@ -1026,7 +1046,7 @@ fn connection_list(p: &mut Parser<'_>, param: bool) {
             if p.eat_punct(Punct::Comma) {
                 continue;
             }
-            if p.at_punct(Punct::RParen) || p.at_eof() {
+            if at_list_close(p) {
                 break;
             }
             recover_in_list(p, "expected `,` or `)`");
@@ -1467,7 +1487,12 @@ fn tf_port_list(p: &mut Parser<'_>) -> CompletedMarker {
             if p.eat_punct(Punct::Comma) {
                 continue;
             }
-            if p.at_punct(Punct::RParen) || p.at_eof() {
+            if is_direction(p.current()) {
+                // `(input a output b)`: `,` の書き忘れ。挿入したことにして次の引数を読む。
+                p.expect_punct(Punct::Comma);
+                continue;
+            }
+            if at_list_close(p) {
                 break;
             }
             recover_in_list(p, "expected `,` or `)`");
@@ -1538,6 +1563,12 @@ fn tf_body(p: &mut Parser<'_>, end_kw: K) {
             break;
         }
         if p.at_set(TF_BODY_STOP) && !(stmts == 0 && types::is_net_type(p.current())) {
+            break;
+        }
+        if stmt::at_continuous_only_assign(p) {
+            // 連続代入にしかならない `assign` (強度・遅延・複数の代入) は本体の文になれないので、
+            // 終わりのキーワードの書き忘れとみなす (普通の `assign a = b;` は手続き的連続代入として
+            // 本体の文に読む。§10.6.1。M1-T6c)。
             break;
         }
         let before = p.token_pos();

@@ -1,8 +1,10 @@
 //! モジュールのパースのテスト (IEEE 1800-2023 §23, §27〜§30, §13、M1-T6b、test-plan M1-TC26)。
 //!
 //! ゴールドは CST の S 式 (`SyntaxTree::to_sexpr`)。モジュール項目の中の文は `parser/stmt.rs` が読む
-//! (M1-T6a と並行のため、ここでは文の中身の形を固定しない。文のノードが 1 つあり、その綴りが
-//! 入力どおりで、診断が無いことだけを見る)。
+//! (M1-T6a と並行して書いたテストは文の中身の形を固定しない。文のノードが 1 つあり、その綴りが
+//! 入力どおりで、診断が無いことだけを見る)。T6a と結合した後の `initial`/`always`/関数・タスクの本体の
+//! 形は [`integrated_bodies_gold`] で固定する (M1-T6c)。エラー回復のゴールドは `tests/recovery.rs`、
+//! 深い入れ子は `tests/nesting.rs`。
 //!
 //! ゴールドの略記 ([`g`]): `$N` = `(LiteralExpr UnsizedDecimal)`、`$I` = `(NameExpr Ident)`、
 //! `$R` = `(Range '[' $N ':' $N ']')`。
@@ -1430,4 +1432,102 @@ fn nested_generate_region_is_an_error() {
     // 領域を閉じた後の領域は入れ子ではない
     let out = parse_v("module m;\ngenerate endgenerate generate endgenerate\nendmodule");
     assert!(out.diags.is_empty(), "{:?}", out.diags);
+}
+
+// ------------------------------------------------------------------------------------------------
+// T6a (文) と T6b (モジュール) の結合後の統合ゴールド (M1-T6c、STATUS「T6c への申し送り」)
+// ------------------------------------------------------------------------------------------------
+
+/// `initial`/`always`/関数・タスクの本体の CST ゴールド (本体の宣言と文、旧形式の引数、属性の後の
+/// 宣言と文の切り替え)。モジュールの子ノードの S 式を固定する (`g` の略記を使う)。
+#[test]
+fn integrated_bodies_gold() {
+    let cases: &[(&str, &str)] = &[
+        // §9.2.1 initial と名前付きブロックの宣言 (A.6.3 seq_block: 宣言の後に文)
+        (
+            "initial begin : blk\n  reg [3:0] r;\n  integer i;\n  r = 0;\n  for (i = 0; i < 4; i = i + 1) r = r + 1;\nend",
+            "(InitialConstruct initial (SeqBlock begin ':' Ident (VarDecl (DataType reg $R) \
+             (Declarator Ident) ';') (VarDecl (DataType integer) (Declarator Ident) ';') \
+             (BlockingAssignStmt $I '=' $N ';') (ForStmt for '(' (VariableAssign $I '=' $N) ';' \
+             (BinaryExpr $I '<' $N) ';' (VariableAssign $I '=' (BinaryExpr $I '+' $N)) ')' \
+             (BlockingAssignStmt $I '=' (BinaryExpr $I '+' $N) ';')) end))",
+        ),
+        // §9.2.2 always と §9.4.2 イベント制御、if/else、ノンブロッキング代入
+        (
+            "always @(posedge clk or negedge rst_n)\n  if (!rst_n) q <= 0;\n  else q <= d;",
+            "(AlwaysConstruct always (TimingControlStmt (EventControl '@' '(' (EventExpr posedge $I) \
+             or (EventExpr negedge $I) ')') (IfStmt if '(' (UnaryExpr '!' $I) ')' \
+             (NonblockingAssignStmt $I '<=' $N ';') else (NonblockingAssignStmt $I '<=' $I ';'))))",
+        ),
+        // always の @* と case
+        (
+            "always @* begin\n  case (s)\n    2'b00: y = a;\n    default: y = b;\n  endcase\nend",
+            "(AlwaysConstruct always (TimingControlStmt (ImplicitEventControl '@' '*') (SeqBlock \
+             begin (CaseStmt case '(' $I ')' (CaseItem (LiteralExpr IntSize IntBase IntDigits) ':' \
+             (BlockingAssignStmt $I '=' $I ';')) (CaseItem default ':' (BlockingAssignStmt $I '=' $I \
+             ';')) endcase) end)))",
+        ),
+        // §13.4 関数: 旧形式の引数宣言 (A.2.6 tf_item_declaration)、変数宣言、begin の本体
+        (
+            "function [7:0] f;\n  input [7:0] a;\n  input b;\n  reg [7:0] t;\n  begin\n    t = a;\n    f = b ? t : ~t;\n  end\nendfunction",
+            "(FunctionDecl function (DataType $R) Ident ';' (PortDecl input (DataType $R) (Declarator \
+             Ident) ';') (PortDecl input (Declarator Ident) ';') (VarDecl (DataType reg $R) \
+             (Declarator Ident) ';') (SeqBlock begin (BlockingAssignStmt $I '=' $I ';') \
+             (BlockingAssignStmt $I '=' (CondExpr $I '?' $I ':' (UnaryExpr '~' $I)) ';') end) \
+             endfunction)",
+        ),
+        // 関数: ANSI 形式の引数、automatic、integer の戻り値、本体の文 1 つ
+        (
+            "function automatic integer g(input integer n);\n  g = n * 2;\nendfunction",
+            "(FunctionDecl function automatic (DataType integer) Ident (TfPortList '(' (TfPortItem \
+             input (DataType integer) Ident) ')') ';' (BlockingAssignStmt $I '=' (BinaryExpr $I '*' \
+             $N) ';') endfunction)",
+        ),
+        // §13.3 タスク: 旧形式の input/output/inout、reg、タイミング制御付きの本体
+        (
+            "task t;\n  input a;\n  output [1:0] b;\n  inout c;\n  reg r;\n  begin\n    r = a;\n    #1 b = {r, c};\n  end\nendtask",
+            "(TaskDecl task Ident ';' (PortDecl input (Declarator Ident) ';') (PortDecl output \
+             (DataType $R) (Declarator Ident) ';') (PortDecl inout (Declarator Ident) ';') (VarDecl \
+             (DataType reg) (Declarator Ident) ';') (SeqBlock begin (BlockingAssignStmt $I '=' $I \
+             ';') (TimingControlStmt (Delay '#' $N) (BlockingAssignStmt $I '=' (ConcatExpr '{' $I ',' \
+             $I '}') ';')) end) endtask)",
+        ),
+        // タスク: ANSI 形式の引数と、本体の文 1 つ (イベント制御)
+        (
+            "task automatic w(input x);\n  @(posedge x) ;\nendtask",
+            "(TaskDecl task automatic Ident (TfPortList '(' (TfPortItem input Ident) ')') ';' \
+             (TimingControlStmt (EventControl '@' '(' (EventExpr posedge $I) ')') (NullStmt ';')) \
+             endtask)",
+        ),
+        // §5.12 属性の後の宣言と文の切り替え (タスクの本体、名前付きブロック)
+        (
+            "task t2;\n  (* a *) input a;\n  (* b *) reg r;\n  (* c *) r = a;\nendtask",
+            "(TaskDecl task Ident ';' (PortDecl (Attribute '(' '*' (AttrSpec Ident) '*' ')') input \
+             (Declarator Ident) ';') (VarDecl (Attribute '(' '*' (AttrSpec Ident) '*' ')') (DataType \
+             reg) (Declarator Ident) ';') (BlockingAssignStmt (Attribute '(' '*' (AttrSpec Ident) '*' \
+             ')') $I '=' $I ';') endtask)",
+        ),
+        (
+            "initial begin : b2\n  (* a *) reg r;\n  (* b *) integer i;\n  (* c *) r = 1;\nend",
+            "(InitialConstruct initial (SeqBlock begin ':' Ident (VarDecl (Attribute '(' '*' \
+             (AttrSpec Ident) '*' ')') (DataType reg) (Declarator Ident) ';') (VarDecl (Attribute '(' \
+             '*' (AttrSpec Ident) '*' ')') (DataType integer) (Declarator Ident) ';') \
+             (BlockingAssignStmt (Attribute '(' '*' (AttrSpec Ident) '*' ')') $I '=' $N ';') end))",
+        ),
+        // 関数の本体の文の後の属性付きの宣言は SY0001 になる (別のテスト) ので、ここは文の前だけ
+        (
+            "function f2;\n  (* a *) input a;\n  (* b *) f2 = a;\nendfunction",
+            "(FunctionDecl function Ident ';' (PortDecl (Attribute '(' '*' (AttrSpec Ident) '*' ')') \
+             input (Declarator Ident) ';') (BlockingAssignStmt (Attribute '(' '*' (AttrSpec Ident) \
+             '*' ')') $I '=' $I ';') endfunction)",
+        ),
+    ];
+    let mut bad = Vec::new();
+    for (item, want) in cases {
+        let got = item_gold(item);
+        if got != g(want) {
+            bad.push(format!("{item:?}\n  got:  {got}\n  want: {}", g(want)));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

@@ -657,7 +657,7 @@ fn case_body(p: &mut Parser<'_>) -> SyntaxKind {
         return SyntaxKind::Unsupported;
     }
     let mut items = 0u32;
-    while !p.at_eof() && !p.at_set(BLOCK_STOP) {
+    while !p.at_eof() && !p.at_set(BLOCK_STOP) && !at_continuous_only_assign(p) {
         let before = p.token_pos();
         case_item(p);
         items += 1;
@@ -866,6 +866,7 @@ fn block_body(p: &mut Parser<'_>, par: bool) {
             || p.at_set(BLOCK_STOP)
             || (par && p.at_kw(Keyword::JoinAny))
             || (par && p.at_kw(Keyword::JoinNone))
+            || at_continuous_only_assign(p)
         {
             break;
         }
@@ -904,6 +905,48 @@ fn block_body(p: &mut Parser<'_>, par: bool) {
         u.complete(p, SyntaxKind::Unsupported);
     }
 }
+
+/// 連続代入 (§10.3、A.6.1 continuous_assign) にしかならない `assign` で始まるなら `true`。
+///
+/// 手続き的連続代入 (§10.6.1、A.6.2 procedural_continuous_assignment ::= assign variable_assignment) は
+/// 駆動強度・遅延を持てず、代入も 1 つだけなので、次のどれかなら文ではなくモジュール項目である:
+/// - `assign (strong0, ...)` (駆動強度)、
+/// - `assign #...` (遅延)、
+/// - `assign a = b, c = d;` (`;` までの間に括弧の外の `,` がある。先読みは [`ASSIGN_LOOKAHEAD`] 個まで)。
+///
+/// 文の並び (ブロック、`case` の項目、関数・タスクの本体) を読むループが、閉じのキーワード
+/// (`end`・`endcase`・`endtask`・`endfunction`) の書き忘れとみなしてそこで止まるのに使う (M1-T6c)。
+/// 普通の `assign a = b;` は行頭であっても文として読む (手続き的連続代入として合法なので)。
+pub(super) fn at_continuous_only_assign(p: &Parser<'_>) -> bool {
+    if !p.at_kw(Keyword::Assign) {
+        return false;
+    }
+    match p.nth(1) {
+        TokenKind::Punct(Punct::Hash) => return true,
+        TokenKind::Punct(Punct::LParen) if super::module::is_strength_kw(p.nth(2)) => return true,
+        _ => {}
+    }
+    let mut depth = 0u32;
+    for n in 1..=ASSIGN_LOOKAHEAD {
+        match p.nth(n) {
+            TokenKind::Eof | TokenKind::Punct(Punct::Semi) => return false,
+            TokenKind::Punct(Punct::LParen | Punct::LBracket | Punct::LBrace) => depth += 1,
+            TokenKind::Punct(Punct::RParen | Punct::RBracket | Punct::RBrace) => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            TokenKind::Punct(Punct::Comma) if depth == 0 => return true,
+            k if BLOCK_STOP.contains(k) => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// [`at_continuous_only_assign`] の `,` を探す先読みの上限 (トークン数)。
+const ASSIGN_LOOKAHEAD: usize = 64;
 
 /// ブロック・関数・タスクの本体の宣言を始めるなら `true` (`UN` で回復するものを含む)。
 /// 関数・タスクの本体 (module.rs) からも使う。

@@ -109,9 +109,14 @@ impl ParseOptions {
     /// driver は入力の大きさに応じて増やしてよい。
     pub const DEFAULT_FUEL: u64 = 1 << 30;
     /// `max_nesting` の既定値。cargo test の既定の 2 MiB のスタックのスレッドで、上限ちょうどの
-    /// 入れ子 (括弧・`begin`・`if`) が debug ビルドで通ることを `tests/cst_parser.rs` で確かめて決めた
-    /// (R-7)。そこでの実測は debug で約 1.5〜1.7 KiB/段 (512 段で約 0.87 MiB、2 MiB に対して約 2.4 倍の
-    /// 余裕)、release で約 0.35〜0.47 KiB/段。T6c が本物の文法で再確認する。
+    /// 入れ子が debug ビルドで通ることを確かめて決めた (R-7)。
+    ///
+    /// M1-T6c の再測定 (本物の文法、モジュールの文脈、debug ビルド、`tests/nesting.rs` の `stack_probe` で
+    /// 上限ちょうどの入れ子が通る最小のスタックを二分探索): 512 段で、文 (`begin`・`if`・ループ・
+    /// タイミング制御) が約 0.60〜0.66 MiB (約 1.2〜1.3 KiB/段)、`case` と generate の構文が約 0.72〜1.07 MiB
+    /// (約 1.4〜2.1 KiB/段)、式 (括弧・連結・選択・呼び出し) とインスタンスの接続・ポートの並びが約
+    /// 1.04〜1.18 MiB (約 2.1〜2.3 KiB/段)。最悪 (呼び出し `f(f(...))`) で 2 MiB に対して約 1.7 倍の余裕が
+    /// あるので 512 のままとする。
     pub const DEFAULT_MAX_NESTING: u32 = 512;
     /// `max_expr_depth` の既定値 (N-5)。
     pub const DEFAULT_MAX_EXPR_DEPTH: u32 = 2048;
@@ -839,9 +844,30 @@ impl<'a> Parser<'a> {
     }
 
     /// 識別子 (単純・エスケープ) を期待する。無ければ `SY0001` を出して `false` (消費しない)。
+    ///
+    /// ただし、閉じ記号でないキーワードの直後が `;` `,` `=` `)` なら、キーワードを識別子に使った誤り
+    /// (`reg module;`、`input begin,` 等。§5.6.2 キーワードは識別子にできない) とみなし、`SY0001` を出して
+    /// そのキーワードを `Error` ノードにして読み、識別子があったものとして `true` を返す
+    /// (呼び出し側は続き (範囲・`=` 等) を普通に読める。`module` が次のモジュールの始まりと
+    /// 誤解されて木が割れないように。M1-T6c)。
     pub fn expect_ident(&mut self) -> bool {
         if self.at_ident() {
             self.bump();
+            true
+        } else if let TokenKind::Kw(kw) = self.current()
+            && !is_closer(self.current())
+            && matches!(
+                self.nth(1),
+                TokenKind::Punct(Punct::Semi | Punct::Comma | Punct::Eq | Punct::RParen)
+            )
+        {
+            self.error(format!(
+                "expected an identifier, found keyword `{}` (keywords cannot be used as identifiers)",
+                kw.as_str()
+            ));
+            let m = self.start();
+            self.bump_raw();
+            m.complete(self, SyntaxKind::Error);
             true
         } else {
             let found = describe_kind(self.current());

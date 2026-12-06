@@ -12,6 +12,13 @@
 //!   になる (属性を書ける位置は Annex A に従う。意味は持たない、R-6)。どの形にも暗黙に
 //!   `{Attribute}` が前置されうるものとし、個々の doc には書かない。
 //! - 構文エラーで読み飛ばしたトークンは [`SyntaxKind::Error`] の子になり、木のどこにでも現れうる。
+//!   誤った構文を途中まで読んだノード (文の後の宣言、手続きの中のネット宣言、深すぎる入れ子 等) も
+//!   `Error` で包む。キーワードを識別子に使った誤り (`reg module;`) は、識別子の位置にそのキーワード
+//!   1 個を子に持つ `Error` が入る (M1-T6c)。
+//! - 未対応の構文 (SystemVerilog の部分、`UN0001` 済み) は、その部分が [`SyntaxKind::Unsupported`]
+//!   ノードとして現れうる (個々の doc には主なものだけを書く)。構文全体が未対応なら、その構文の
+//!   ノードの代わりに `Unsupported` になる (`case ... inside`、ラベル付きの文、`always_ff` 等)。
+//! - 誤りのある木では、doc の子が欠けることがある (閉じ記号の挿入扱い `SY0002` では、そのトークンが無い)。
 //!
 //! トリビアは木の子にならない (トークンの先行トリビアとして持つ。`cst.rs`)。
 
@@ -100,11 +107,15 @@ define_syntax_kinds! {
 
     // ---------------------------------------------------------------- 範囲・遅延・強度
     /// 範囲 `[msb : lsb]` (packed/unpacked の次元、§7.4、A.2.5)。子: `'[' Expr ':' Expr ']'`。
+    /// SystemVerilog の次元 (`[size]`、`[]`、`[$]` 等、`UN0001` 済み) も `Range` のまま閉じる
+    /// (`[size]` は子が `'[' Expr ']'`)。
     Range,
     /// 遅延 (§9.4.1 delay_control、A.2.2.3 delay3/delay2/delay_value)。
     /// 子: `'#' (LiteralExpr | NameExpr | '(' MinTypMaxExpr-or-Expr {',' Expr} ')')`。
     Delay,
     /// 駆動強度 `(strong0, weak1)` (§28.11、A.2.2.2)。子: `'(' strength ',' strength ')'` (キーワード)。構文のみ (M2)。
+    /// ゲートの強度は `pullup (pull1)` のように 1 個でもよい (§28.10、A.3.1 pullup_strength):
+    /// `'(' strength [',' strength] ')'`。
     DriveStrength,
     /// 電荷強度 `(large)` (§28.11、trireg)。子: `'(' strength ')'`。構文のみ (M2)。
     ChargeStrength,
@@ -113,6 +124,8 @@ define_syntax_kinds! {
     /// 型の部分 (A.2.2.1 data_type_or_implicit の Verilog の部分)。
     /// 子: `['reg' | 'integer' | 'time' | 'real' | 'realtime' | 'event'] ['signed' | 'unsigned'] {Range}`。
     /// キーワードが無いものは暗黙の型 (`input [7:0] a` の `[7:0]`、`parameter signed P`)。
+    /// SystemVerilog の型キーワード (`logic`・`int` 等、`UN0001` 済み) は、キーワードの位置に
+    /// そのキーワード 1 個を子に持つ `Unsupported` が入る (`(DataType (Unsupported logic) Range)`)。
     DataType,
     /// ネットの宣言 `wire [3:0] w = a & b, x;` (§6.7、A.2.1.3 net_declaration)。
     /// 子: `net_type [DriveStrength | ChargeStrength] ['vectored' | 'scalared'] [DataType] [Delay]
@@ -125,6 +138,9 @@ define_syntax_kinds! {
     /// パラメータの宣言 `parameter W = 8, D = W*2;`、`localparam`、`parameter real R = 1.5;` (§6.20)。
     /// 子: `('parameter' | 'localparam') [DataType] Declarator {',' Declarator} [';']`。
     /// `;` は本体の宣言のときだけ (ヘッダの [`SyntaxKind::ParamPortList`] の中では無い)。
+    /// ヘッダの中では先頭のキーワードの無いもの (`#(W = 8)`、1800-2023 A.1.3 list_of_param_assignments) も
+    /// ある (子が `[DataType] Declarator ...` で始まる)。型パラメータ `parameter type T` は
+    /// `('parameter' | 'localparam') Unsupported`。
     ParamDecl,
     /// 宣言の 1 項目 (A.2.4 net_decl_assignment / variable_decl_assignment / param_assignment)。
     /// 子: `Ident {Range} ['=' Expr]`。
@@ -138,6 +154,8 @@ define_syntax_kinds! {
     // ---------------------------------------------------------------- モジュール (§23)
     /// モジュールの宣言 (§23.2、A.1.2 module_declaration)。
     /// 子: `('module' | 'macromodule') Ident [ParamPortList] [PortList] ';' {ModuleItem} 'endmodule'`。
+    /// SystemVerilog の寿命 (`module automatic m`) は `Ident` の前、終わりのラベル (`endmodule : m`) は
+    /// `'endmodule'` の後に `Unsupported` として入る。モジュール項目の位置には `Error`/`Unsupported` も入る。
     ModuleDecl,
     /// ヘッダのパラメータの並び `#(parameter W = 8, localparam X = 1)` (A.1.3 parameter_port_list)。
     /// 子: `'#' '(' ParamDecl {',' ParamDecl} ')'`。`parameter` を省いた続きの項目
@@ -147,7 +165,9 @@ define_syntax_kinds! {
     /// 子: `'(' [(AnsiPort | Port) {',' (AnsiPort | Port)}] ')'`。
     PortList,
     /// ANSI 形式のポート `input wire [7:0] a` (§23.2.2.2、A.1.3 ansi_port_declaration)。
-    /// 子: `[direction] [net_type] [DataType] Ident {Range}`。方向・型を省いたもの (`, b`) は前のポートを引き継ぐ。
+    /// 子: `[direction] [net_type] [DataType] Ident {Range} ['=' Expr]`。方向・型を省いたもの (`, b`) は前のポートを
+    /// 引き継ぐ。`'=' Expr` は 1364-2005 A.2.1.2 の `output reg a = 0` の初期値。SystemVerilog の形
+    /// (`ref`・`var`・インタフェースのポート・利用者定義の型・`.name(expr)`) は該当部分が `Unsupported`。
     AnsiPort,
     /// 非 ANSI 形式のポート `a`、`.a(b)`、`{a, b}` (§23.2.2.1、A.1.3 port)。
     /// 子: `[Expr]` または `'.' Ident '(' [Expr] ')'`。
@@ -165,13 +185,16 @@ define_syntax_kinds! {
     /// `always` (§9.2.2)。子: `'always' Stmt`。
     AlwaysConstruct,
     /// モジュールのインスタンス化 `foo #(4) u1 (...), u2 (...);` (§23.3、A.4.1.1)。
-    /// 子: `Ident [ParamValueAssign] HierInstance {',' HierInstance} ';'`。
+    /// 子: `Ident [DriveStrength] [ParamValueAssign | Delay] HierInstance {',' HierInstance} ';'`。
+    /// `DriveStrength` と `Delay` は UDP のインスタンス (§29.3、A.5.4 udp_instantiation) の形で、構文では
+    /// モジュールのインスタンスと区別できないので受ける (モジュールなら sema がエラーにする)。
     ModuleInstantiation,
     /// パラメータの上書き `#(4)`、`#(.W(4))` (§23.10.2、A.4.1.1 parameter_value_assignment)。
     /// 子: `'#' '(' [Connection {',' Connection}] ')'` (`Connection` は `OrderedConnection` か `NamedConnection`)。
     ParamValueAssign,
     /// 1 つのインスタンス `u1 [3:0] (a, .b(c))` (A.4.1.1 hierarchical_instance)。
-    /// 子: `Ident [InstanceArray] '(' [Connection {',' Connection}] ')'`。
+    /// 子: `[Ident [InstanceArray]] '(' [Connection {',' Connection}] ')'`。名前の省略は UDP のインスタンスの形
+    /// (A.5.4 name_of_udp_instance は省略可)。名前の要否は sema が見る。
     HierInstance,
     /// インスタンスの配列の次元 `[3:0]` (§23.3.3.5、Verilog-2001。構文のみ、M2)。
     /// [`SyntaxKind::HierInstance`]・[`SyntaxKind::GateInstance`] の名前の後に置く。子: `Range {Range}`。
@@ -180,7 +203,7 @@ define_syntax_kinds! {
     /// 子: `[Expr]` (空の接続 `u(a, , b)` は子なし)。
     OrderedConnection,
     /// 名前付きの接続 `.a(x)`、`.a()` (A.4.1.1 named_port_connection / named_parameter_assignment)。
-    /// 子: `'.' Ident '(' [Expr] ')'`。`.a` (括弧なし) と `.*` は SystemVerilog (`UN`)。
+    /// 子: `'.' Ident '(' [Expr] ')'`。`.a` (括弧なし) と `.*` は SystemVerilog (`UN`) で、子が `Unsupported` 1 個。
     NamedConnection,
     /// ゲートのインスタンス化 `and #5 g1 (y, a, b), g2 (...);` (§28、A.3.1)。構文のみ (M2)。
     /// 子: `gate_kw [DriveStrength] [Delay] GateInstance {',' GateInstance} ';'`。
@@ -196,9 +219,12 @@ define_syntax_kinds! {
 
     // ---------------------------------------------------------------- generate (§27、構文のみ M2)
     /// `generate ... endgenerate` (§27.3)。子: `'generate' {ModuleItem} 'endgenerate'`。
+    /// 以下の generate の構文の `GenerateItem` は、モジュール項目のノード (`GenerateBlock` を含む) そのもの、
+    /// または本体が空のとき (`;`、1364-2005 generate_block_or_null) の `';'` のトークン。
     GenerateRegion,
     /// ループの generate `for (i = 0; i < N; i = i + 1) ...` (§27.4)。
-    /// 子: `'for' '(' [ 'genvar' ] VariableAssign ';' Expr ';' VariableAssign ')' GenerateItem`。
+    /// 子: `'for' '(' [Unsupported] VariableAssign ';' Expr ';' VariableAssign ')' GenerateItem`
+    /// (`for (genvar i = 0; ...)` の `genvar` は SystemVerilog で、`genvar` 1 個を子に持つ `Unsupported`)。
     LoopGenerate,
     /// 条件の generate `if (c) ... [else ...]` (§27.5)。子: `'if' '(' Expr ')' GenerateItem ['else' GenerateItem]`。
     IfGenerate,
@@ -206,29 +232,41 @@ define_syntax_kinds! {
     CaseGenerate,
     /// case の generate の項目。子: `(Expr {',' Expr} | 'default') [':'] GenerateItem`。
     CaseGenerateItem,
-    /// generate の名前付き・名前なしのブロック (§27.3)。子: `'begin' [':' Ident] {ModuleItem} 'end'`。
+    /// generate の名前付き・名前なしのブロック (§27.3)。子: `'begin' [':' Ident] {ModuleItem} 'end' [Unsupported]`
+    /// (`end : name` のラベルは SystemVerilog)。generate の構文の本体と `generate ... endgenerate` の中
+    /// (1364-2001 互換) でだけ作る。モジュール直下の裸の `begin` は `Error` で包む。
     GenerateBlock,
 
     // ---------------------------------------------------------------- 関数・タスク (§13)
     /// 関数の宣言 (§13.4、A.2.6)。
-    /// 子: `'function' ['automatic'] [DataType] Ident [TfPortList] ';' {item} {Stmt} 'endfunction'`。
-    /// `item` は `PortDecl`・`VarDecl`・`ParamDecl` 等の宣言。
+    /// 子: `'function' ['automatic'] [DataType] Ident [TfPortList] ';' {item} Stmt 'endfunction'`。
+    /// `item` は `PortDecl`・`VarDecl`・`ParamDecl` 等の宣言 (文より前。1364-2005 A.2.6)。
+    /// 文は 1 つ (1364-2005)。2 つ目以降の文は 1 つずつ `Unsupported` で包み、文の無い本体は空の
+    /// `Unsupported` を置く (どちらも SystemVerilog)。文の後の宣言と、ネット・`genvar` の宣言は `Error` で
+    /// 包む。空の引数の並び `f()` (SystemVerilog) は `TfPortList` を `Unsupported` で包む。
+    /// 寿命 `static`・`void`・利用者定義の型の戻り値・終わりのラベルは `Unsupported`。
     FunctionDecl,
     /// タスクの宣言 (§13.3、A.2.7)。
-    /// 子: `'task' ['automatic'] Ident [TfPortList] ';' {item} {Stmt} 'endtask'`。
+    /// 子: `'task' ['automatic'] Ident [TfPortList] ';' {item} Stmt 'endtask'`。本体の規則は
+    /// [`SyntaxKind::FunctionDecl`] と同じ (`task t();` は 1364-2005 A.2.7 で合法なので包まない)。
     TaskDecl,
     /// 関数・タスクの ANSI 形式の引数の並び `(input a, output [7:0] b)` (A.2.7 tf_port_list)。
     /// 子: `'(' [TfPortItem {',' TfPortItem}] ')'`。
     TfPortList,
     /// 引数 1 個 (A.2.7 tf_port_item)。子: `[direction] [DataType] Ident {Range}`。
+    /// `ref`・`var`・利用者定義の型・既定値 `= expr` (SystemVerilog) は該当部分が `Unsupported`。
     TfPortItem,
 
     // ---------------------------------------------------------------- 文 (§9〜§12)
     /// 空の文 `;` (A.6.4 statement_or_null)。子: `';'`。
     NullStmt,
-    /// ブロッキング代入 `a = #5 b;` (§10.4.1)。子: `Expr '=' [Delay | EventControl | RepeatEventControl] Expr ';'`。
+    /// ブロッキング代入 `a = #5 b;` (§10.4.1)。
+    /// 子: `Expr '=' [Delay | EventControl | ImplicitEventControl | RepeatEventControl] Expr ';'`。
+    /// SystemVerilog の代入演算子 (`a += b;`) と `a++;` は文全体が `Unsupported`。
     BlockingAssignStmt,
-    /// ノンブロッキング代入 `a <= b;` (§10.4.2)。子: `Expr '<=' [Delay | EventControl | RepeatEventControl] Expr ';'`。
+    /// ノンブロッキング代入 `a <= b;` (§10.4.2)。
+    /// 子: `Expr '<=' [Delay | EventControl | ImplicitEventControl | RepeatEventControl] Expr ';'`。
+    /// 代入内のイベント制御も構文としては受ける (実行しないものの `UN` は sema/mirgen。N-11)。
     NonblockingAssignStmt,
     /// `for` の初期化・更新の代入 `i = 0` (A.6.2 variable_assignment。`;` を含まない)。子: `Expr '=' Expr`。
     VariableAssign,
@@ -240,18 +278,26 @@ define_syntax_kinds! {
     ForceStmt,
     /// `release a;` (§10.6.2)。構文のみ (M2)。子: `'release' Expr ';'`。
     ReleaseStmt,
-    /// 順次ブロック `begin [: name] {decl} {Stmt} end` (§9.3.1)。子: `'begin' [':' Ident] {item} {Stmt} 'end'`。
+    /// 順次ブロック `begin [: name] {decl} {Stmt} end` (§9.3.1)。
+    /// 子: `'begin' [':' Ident] {item} {Stmt} 'end' [Unsupported]`。
+    /// `item` と `Stmt` の位置には `Error` (文の後の宣言、ネット・`genvar` の宣言、読めないトークン) と
+    /// `Unsupported` (名前の無いブロックの中の宣言 (1364-2005 A.6.3)、`automatic` 等、利用者定義の型の宣言、
+    /// SystemVerilog の文) も入る。末尾の `Unsupported` は `end : name` のラベル (SystemVerilog)。
     SeqBlock,
-    /// 並列ブロック `fork [: name] ... join` (§9.3.2)。子: `'fork' [':' Ident] {item} {Stmt} 'join'`
-    /// (`join_any`/`join_none` は M7)。
+    /// 並列ブロック `fork [: name] ... join` (§9.3.2)。子: `'fork' [':' Ident] {item} {Stmt} ('join' | Unsupported)
+    /// [Unsupported]` (`join_any`/`join_none` は M7 で、そのキーワード 1 個の `Unsupported`)。中身は
+    /// [`SyntaxKind::SeqBlock`] と同じ。
     ParBlock,
     /// `if (c) s [else s]` (§12.4)。子: `'if' '(' Expr ')' Stmt ['else' Stmt]`。
     IfStmt,
     /// `case`/`casez`/`casex` (§12.5)。子: `('case' | 'casez' | 'casex') '(' Expr ')' {CaseItem} 'endcase'`。
+    /// `case (...) inside`/`matches` (SystemVerilog) は `CaseStmt` にせず、文全体が `Unsupported`
+    /// (子は `case '(' Expr ')' Unsupported 'endcase'`)。
     CaseStmt,
     /// case の項目 (A.6.7 case_item)。子: `(Expr {',' Expr} | 'default') [':'] Stmt` (`default` の後の `:` は省略可)。
     CaseItem,
     /// `for (init; cond; step) s` (§12.7.1)。子: `'for' '(' VariableAssign ';' Expr ';' VariableAssign ')' Stmt`。
+    /// SystemVerilog の形 (初期化での宣言、空の部分、複数の代入、`i++`) はその部分が `Unsupported`。
     ForStmt,
     /// `while (c) s` (§12.7.3)。子: `'while' '(' Expr ')' Stmt`。
     WhileStmt,
@@ -264,11 +310,14 @@ define_syntax_kinds! {
     TimingControlStmt,
     /// イベント制御 `@(posedge clk or negedge rst)`、`@(a, b)`、`@ev`、`@(a + b)` (§9.4.2)。
     /// 子: `'@' ('(' EventExpr {('or' | ',') EventExpr} ')' | NameExpr | HierNameExpr)`。
+    /// 括弧の中の項目は、辺の指定が無くても必ず `EventExpr` で包む (`@(a, b)` は `EventExpr` 2 つ)。
+    /// 括弧の無い `@ev`・`@a.b` は `EventExpr` で包まない。
     EventControl,
     /// 暗黙のイベント制御 `@*`、`@(*)`、`@( * )`、`@ (*)` (§9.4.2.2)。4 つの書き方はすべてこの種類 (属性にしない、R-6)。
     /// 子: `'@' '*'` または `'@' '(' '*' ')'`。
     ImplicitEventControl,
-    /// イベント式の 1 項目 `posedge a[i]` (§9.4.2、A.6.5 event_expression)。子: `['posedge' | 'negedge' | 'edge'] Expr`。
+    /// イベント式の 1 項目 `posedge a[i]` (§9.4.2、A.6.5 event_expression)。子: `['posedge' | 'negedge' | 'edge'] Expr
+    /// [Unsupported]` (`edge` は SystemVerilog で `UN0001` 済み。末尾の `Unsupported` は `iff expr`)。
     EventExpr,
     /// 代入内の `repeat (n) @(...)` (§9.4.5)。子: `'repeat' '(' Expr ')' EventControl`。
     RepeatEventControl,
