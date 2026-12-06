@@ -10,7 +10,11 @@
 //!   Rust の再帰を使わない (R-7。ブロックを順にたどるループ)。
 //! - 燃料 (plan.md §6.6): ブロックに入るたびに「命令の数 + 終端命令 1」を [`RtCtx::consume_fuel`] で使う。
 //!   尽きたら `Suspend::Error(Fuel)`。同じ燃料なら同じブロックで止まる (決定的)。
-//! - `Call`/`Return`/`Fork` と `run_func` は M1-T15b の担当で、ここでは「未実装」の `UN6001` を返す。
+//! - `Call`/`Return` (M1-T15b、[`crate::call`]): `Call` は呼び出し先の活性化を [`RtCtx::push_call`] で
+//!   積んで呼び出し先の entry に移り、`Return` は [`RtCtx::pop_call`] で降ろして呼び出し側の `next` に戻る。
+//!   深さの上限 (`--max-call-depth`) は `push_call` が見る。
+//! - `Fork` (M1-T15b、[`crate::fork`]): 子を `spawn` して `Suspend::Join`。
+//! - [`Backend::run_func`] (M1-T15b、[`crate::func`]): 活性化を `func_stack` に積んで最後まで実行する。
 //!
 //! # 値の受け渡し
 //! オペランドはいったん作業領域 (`buf`) に読み込み (選択と配列の添字はこの時点で評価する)、演算は
@@ -33,8 +37,8 @@ use svsim_mir::{
     SignalId, StrRange, SysArg, SysArgRange, Terminator, VType,
 };
 use svsim_runtime::{
-    Backend, FrameRef, FuncOutcome, RtCtx, RuntimeError, Suspend, SysArgValue, SysOut, SysOutcome,
-    ThreadId, ValueMut, ValueRef,
+    Activation, Backend, FrameRef, FuncOutcome, RtCtx, RuntimeError, Suspend, SysArgValue, SysOut,
+    SysOutcome, ThreadId, ValueMut, ValueRef,
 };
 
 use crate::codes;
@@ -44,7 +48,8 @@ use crate::place::{self, Act, SigWrite};
 /// MIR のインタプリタ (plan.md §6.6)。ランタイムの [`Backend`] を実装する。
 ///
 /// 持つのは作業領域だけで、実行の状態は持たない (同じ `Interp` を別のシミュレーションに使ってもよい)。
-#[derive(Debug, Default)]
+/// `func_stack` は [`Backend::run_func`] の 1 回の呼び出しの間だけ使い、戻るときに空に戻す。
+#[derive(Debug)]
 pub struct Interp {
     /// オペランドと結果の値を置く作業領域 (命令ごとに空にして使い回す)。
     pub(crate) buf: Vec<u64>,
@@ -58,6 +63,29 @@ pub struct Interp {
     pub(crate) sargs: Vec<ArgDesc>,
     /// 書き戻しの引数 (書き込み先と、作業領域の中の今の値。M1-T23)。
     pub(crate) souts: Vec<(Place, Val)>,
+    /// `run_func` の活性化の列 (plan.md §6.6。容量は使い回す。M1-T15b)。
+    pub(crate) func_stack: Vec<Activation>,
+    /// `run_func` の中の呼び出しの深さの上限 (最下段を除く。上限ちょうどまで許す)。
+    /// 既定は `--max-call-depth` の既定と同じ 10000。[`Interp::with_max_func_call_depth`] で変える。
+    pub(crate) max_func_call_depth: u32,
+}
+
+/// `run_func` の呼び出しの深さの上限の既定 (`SimOptions::max_call_depth` の既定と同じ。plan.md §5.4)。
+pub const DEFAULT_MAX_FUNC_CALL_DEPTH: u32 = 10_000;
+
+impl Default for Interp {
+    fn default() -> Self {
+        Interp {
+            buf: Vec::new(),
+            vals: Vec::new(),
+            zeros: Vec::new(),
+            scratch: Scratch::default(),
+            sargs: Vec::new(),
+            souts: Vec::new(),
+            func_stack: Vec::new(),
+            max_func_call_depth: DEFAULT_MAX_FUNC_CALL_DEPTH,
+        }
+    }
 }
 
 /// 作業領域に読み込んだシステムタスク・関数の引数 1 個 (M1-T23)。
@@ -89,16 +117,8 @@ pub(crate) enum Flow {
         /// 再開ブロック。
         resume: Option<BlockId>,
     },
-    /// `Call`/`Return`/`Fork`: 活性化の列の操作が要る (呼び出し側が処理する。M1-T15b)。
+    /// `Call`/`Return`/`Fork`: 活性化の列の操作が要る (呼び出し側 `run_proc`/`run_func` が処理する)。
     Control,
-}
-
-/// 「未実装」のエラー (M1-T15b で実装する機能)。
-pub(crate) fn unimplemented(what: &str) -> RuntimeError {
-    RuntimeError::Other {
-        code: codes::UN6001,
-        message: format!("interpreter: {what} is not implemented yet (M1-T15b)"),
-    }
 }
 
 /// MIR の不整合のエラー (検証器を通った MIR では起きない)。
@@ -296,6 +316,15 @@ impl Interp {
     /// 作る。
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// `run_func` の中の呼び出しの深さの上限を変える (driver が `--max-call-depth` と同じ値を渡す)。
+    ///
+    /// `run_proc` の深さは runtime ([`RtCtx::push_call`]) が `SimOptions::max_call_depth` で見るが、
+    /// `run_func` には `RtCtx` から上限を読む口が無いので、ここで持つ。
+    pub fn with_max_func_call_depth(mut self, limit: u32) -> Self {
+        self.max_func_call_depth = limit;
+        self
     }
 
     /// `zeros` を `n` ワード以上にする。
@@ -638,14 +667,55 @@ fn place_ty(cx: &RtCtx<'_>, act: &Act, p: &Place) -> VType {
     place::operand_ty(cx, act, &place_operand(p))
 }
 
+impl Interp {
+    /// `Call`/`Return`/`Fork` を処理する (`run_proc` 用)。`Ok(Ok(b))` はブロック `b` から続ける、
+    /// `Ok(Err(s))` は中断する。`act` は最上位の活性化 (呼び出し・戻りで置き換える)。
+    fn control_proc(
+        &mut self,
+        cx: &mut RtCtx<'_>,
+        th: ThreadId,
+        act: &mut Act,
+        b: BlockId,
+    ) -> Result<Result<BlockId, Suspend>, RuntimeError> {
+        let d = cx.design();
+        match &d.body(act.code).blocks[b].term {
+            Terminator::Call { .. } => {
+                // §13: 呼び出し側の再開位置は Call のブロック (戻りは call_block の next で決まるので
+                // 実行には使わないが、活性化の列を読みやすくする)。
+                let callee = self.enter_call(cx, act, b)?;
+                cx.set_resume(th, b);
+                let entry = callee.resume;
+                let next = Act::from(&callee);
+                if let Err(e) = cx.push_call(th, callee) {
+                    cx.release_frame(next.frame);
+                    return Err(e);
+                }
+                *act = next;
+                Ok(Ok(entry))
+            }
+            Terminator::Return => {
+                if cx.top(th).call_block.is_none() {
+                    return Err(malformed("Return from the base activation"));
+                }
+                let callee = cx.pop_call(th);
+                let caller = Act::from(cx.top(th));
+                let next = self.leave_call(cx, &callee, &caller)?;
+                *act = caller;
+                Ok(Ok(next))
+            }
+            Terminator::Fork { children, join } => {
+                // §9.3.2。
+                Ok(Err(self.exec_fork(cx, th, act, children, *join)?))
+            }
+            _ => Err(malformed("Flow::Control for a non-control terminator")),
+        }
+    }
+}
+
 impl Backend for Interp {
     fn run_proc(&mut self, th: ThreadId, cx: &mut RtCtx<'_>) -> Suspend {
         let top = cx.top(th);
-        let act = Act {
-            code: top.code,
-            inst: top.inst,
-            frame: top.frame,
-        };
+        let mut act = Act::from(top);
         let mut b = top.resume;
         loop {
             match self.exec_block(cx, &act, b) {
@@ -656,7 +726,11 @@ impl Backend for Interp {
                     }
                     return s;
                 }
-                Ok(Flow::Control) => return Suspend::Error(unimplemented("Call/Return/Fork")),
+                Ok(Flow::Control) => match self.control_proc(cx, th, &mut act, b) {
+                    Ok(Ok(next)) => b = next,
+                    Ok(Err(s)) => return s,
+                    Err(e) => return Suspend::Error(e),
+                },
                 Err(e) => return Suspend::Error(e),
             }
         }
@@ -669,7 +743,6 @@ impl Backend for Interp {
         frame: FrameRef,
         cx: &mut RtCtx<'_>,
     ) -> Result<FuncOutcome, RuntimeError> {
-        let _ = (f, inst, frame, cx);
-        Err(unimplemented("run_func"))
+        self.run_func_impl(f, inst, frame, cx)
     }
 }

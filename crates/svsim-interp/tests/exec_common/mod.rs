@@ -181,12 +181,23 @@ impl BodyB {
 /// 信号の宣言 (種類、要素の型、unpacked 配列の範囲)。
 type SigDecl = (SignalKind, VType, Option<Vec<(i64, i64)>>);
 
+/// 関数・タスクの宣言 (M1-T15b)。引数の名前は `build` が `p<番号>` で付ける。
+struct FuncDecl {
+    kind: FuncKind,
+    body: Body,
+    lifetime: Lifetime,
+    params: Vec<(ParamDir, VType, ParamPlace)>,
+    ret: Option<(VType, ParamPlace)>,
+}
+
 /// 設計の組み立て。
 pub struct DesignB {
     pub consts: ConstPool,
     sigs: Vec<SigDecl>,
     procs: Vec<(ProcKind, Body, MirScopeId)>,
-    funcs: Vec<(FuncKind, Body)>,
+    funcs: Vec<FuncDecl>,
+    /// `Fill` の後に足す初期化 (`InitAction::Run` 等。M1-T15b)。
+    pub extra_init: Vec<InitAction>,
     sens: Vec<Vec<(u32, EdgeFilter)>>,
     static_sens: Vec<(u32, u32)>,
     classes: FrameClasses,
@@ -217,6 +228,7 @@ impl DesignB {
             sigs: vec![],
             procs: vec![],
             funcs: vec![],
+            extra_init: vec![],
             sens: vec![],
             static_sens: vec![],
             classes: FrameClasses::new(),
@@ -299,11 +311,54 @@ impl DesignB {
         self.proc(ProcKind::Initial, b)
     }
 
-    /// 合成関数 (`$strobe`/`$monitor` 用) などの関数を足す。
+    /// 合成関数 (`$strobe`/`$monitor` 用) などの関数を足す (automatic、引数・戻り値なし)。
     pub fn func(&mut self, kind: FuncKind, b: BodyB) -> FuncId {
+        self.subr(kind, Lifetime::Automatic, vec![], None, b)
+    }
+
+    /// 引数・戻り値を持つ関数・タスクを足す (M1-T15b)。
+    pub fn subr(
+        &mut self,
+        kind: FuncKind,
+        lifetime: Lifetime,
+        params: Vec<(ParamDir, VType, ParamPlace)>,
+        ret: Option<(VType, ParamPlace)>,
+        b: BodyB,
+    ) -> FuncId {
         let body = b.finish(&mut self.classes);
-        self.funcs.push((kind, body));
+        self.funcs.push(FuncDecl {
+            kind,
+            body,
+            lifetime,
+            params,
+            ret,
+        });
         FuncId::new(self.funcs.len() - 1)
+    }
+
+    /// 次に足すプロセスの番号 (`Fork` の子を親より先に参照するため。M1-T15b)。
+    pub fn next_proc(&self) -> ProcId {
+        ProcId::new(self.procs.len())
+    }
+
+    /// 次に足す関数の番号 (再帰・fork の子の `parent` を本体より先に参照するため。M1-T15b)。
+    pub fn next_func(&self) -> FuncId {
+        FuncId::new(self.funcs.len())
+    }
+
+    /// サブルーチンの static 変数 (`SignalKind::SubrStatic`。M1-T15b)。
+    pub fn subr_static(&mut self, ty: VType) -> LocalSigId {
+        self.sigs.push((SignalKind::SubrStatic, ty, None));
+        LocalSigId::new(self.sigs.len() - 1)
+    }
+
+    /// fork の子 (§9.3.2) を足す。
+    pub fn fork_child(&mut self, parent: CodeRef, b: BodyB) -> ProcId {
+        self.proc(ProcKind::ForkChild { parent }, b)
+    }
+
+    pub fn always(&mut self, b: BodyB) -> ProcId {
+        self.proc(ProcKind::Always, b)
     }
 
     pub fn build(self) -> MirDesign {
@@ -370,14 +425,24 @@ impl DesignB {
         let funcs: IndexVec<FuncId, Func> = self
             .funcs
             .into_iter()
-            .map(|(kind, body)| Func {
-                kind,
+            .map(|fd| Func {
+                kind: fd.kind,
                 spec: MirSpecId::new(0),
                 scope: MirScopeId::new(0),
-                body,
-                lifetime: Lifetime::Automatic,
-                params: vec![],
-                ret: None,
+                body: fd.body,
+                lifetime: fd.lifetime,
+                params: fd
+                    .params
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &(dir, ty, place))| ParamInfo {
+                        name: names.intern(&format!("p{k}")),
+                        dir,
+                        ty,
+                        place,
+                    })
+                    .collect(),
+                ret: fd.ret,
                 span,
             })
             .collect();
@@ -440,7 +505,7 @@ impl DesignB {
             refs: 0..0,
         });
         // §5.3: 4 値の変数は X、それ以外は 0 (アリーナは 0 で始まる)。
-        let init: Vec<InitAction> = signals
+        let mut init: Vec<InitAction> = signals
             .iter_enumerated()
             .filter(|(_, s): &(SignalId, &SignalInfo)| s.ty.is_four_state())
             .map(|(sg, _)| InitAction::Fill {
@@ -448,6 +513,7 @@ impl DesignB {
                 value: InitFill::X,
             })
             .collect();
+        init.extend(self.extra_init);
         let d = MirDesign {
             layout: lb.finish(),
             static_sens: StaticSensTable::from_lists(&lists),
@@ -547,8 +613,13 @@ pub fn run(d: MirDesign) -> Run {
 }
 
 pub fn run_with(d: MirDesign, opts: SimOptions) -> Run {
+    run_with_interp(d, opts, Interp::new())
+}
+
+/// 設定済みの `Interp` で実行する (`run_func` の深さの上限等。M1-T15b)。
+pub fn run_with_interp(d: MirDesign, opts: SimOptions, interp: Interp) -> Run {
     let out = MemorySink::new();
-    let mut sim = Simulation::new(Arc::new(d), Interp::new(), opts, Box::new(out.clone()));
+    let mut sim = Simulation::new(Arc::new(d), interp, opts, Box::new(out.clone()));
     let result = sim.run();
     Run { sim, result, out }
 }

@@ -510,36 +510,6 @@ fn fuel_exhaustion_stops_infinite_loop() {
     assert_eq!(r1.words(a), r2.words(a), "same fuel, same state");
 }
 
-/// `Call`/`Return`/`Fork` は M1-T15b の担当: いまは `UN6001` のエラーで止まる。
-#[test]
-fn call_is_reported_unimplemented() {
-    let mut d = DesignB::new();
-    let f = d.func(FuncKind::Function, {
-        let mut fb = BodyB::new();
-        fb.term(bb(0), Terminator::Return);
-        fb
-    });
-    let mut b = BodyB::new();
-    let next = b.block();
-    b.term(
-        bb(0),
-        Terminator::Call {
-            func: f,
-            target: CallTarget::Same,
-            args: ArgRange::EMPTY,
-            ret: None,
-            outs: vec![],
-            next,
-        },
-    );
-    d.initial(b);
-    let run = run(d.build());
-    match &run.result.reason {
-        ExitReason::Error(e) => assert_eq!(e.code(), svsim_interp::codes::UN6001),
-        other => panic!("unexpected {other:?}"),
-    }
-}
-
 /// 実数の演算 (§6.12、§11.4.3): 加算・比較、整数 → 実数 (X は 0)、実数 → 整数 (四捨五入、
 /// ちょうど半分は 0 から遠い方。§6.12.1)、`?:` の条件が X なら 0.0 (§11.4.11)。
 #[test]
