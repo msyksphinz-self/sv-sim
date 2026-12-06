@@ -37,6 +37,11 @@ pub const RT0104: DiagCode = DiagCode("RT0104");
 pub const RT0105: DiagCode = DiagCode("RT0105");
 /// (警告) システムタスクの引数の誤り (`$timeformat` の範囲外の単位、実行時の書式の誤り等)。
 pub const RT0106: DiagCode = DiagCode("RT0106");
+/// (警告) VCD のファイルを開けない・書けない。VCD の書き出しを止める (§21.7、M1-T17)。
+pub const RT0107: DiagCode = DiagCode("RT0107");
+/// (警告) VCD のタスクの使い方の誤り (ヘッダの後の `$dumpfile`/`$dumpvars`、スコープの引数が複数の
+/// インスタンスに当たる・当たらない等)。その呼び出しは無視するか、注記どおりに扱う (§21.7.1、M1-T17)。
+pub const RT0108: DiagCode = DiagCode("RT0108");
 
 /// 実行時に未対応のシステムタスク・関数 (sema を通ったが runtime がまだ実装していないもの)。
 pub const UN5001: DiagCode = DiagCode("UN5001");
@@ -46,7 +51,7 @@ pub const UN5001: DiagCode = DiagCode("UN5001");
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
     RT0001, RT0002, RT0003, RT0004, RT0005, RT0006, RT0007, RT0008, RT0009, RT0101, RT0102, RT0103,
-    RT0104, RT0105, RT0106, UN5001,
+    RT0104, RT0105, RT0106, RT0107, RT0108, UN5001,
 ];
 
 #[cfg(test)]

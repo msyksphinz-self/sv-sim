@@ -890,7 +890,8 @@ fn readmem_file_address_outside_task_range() {
 // ---------------------------------------------------------------------------------------------
 
 /// VCS/Verdi 固有のタスクは no-op で、タスクごとに初回だけ注記を出す (PLAN §10.4)。
-/// VCD のタスクは今は何もしない (中身は M1-T17)。
+/// VCD のタスク (`$dumpvars`/`$dumpfile`) は書き出し先 (`VcdOpener`) が無ければ何も書かず、診断も出さない
+/// (中身と出力のテストは `tests/vcd_output.rs`。M1-T17)。
 #[test]
 fn vendor_tasks_are_noops() {
     let (d, _) = Tb::default().build();

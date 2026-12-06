@@ -639,8 +639,10 @@ name = "svsim-runtime"
 version = "0.1.0"
 dependencies = [
  "svsim-common",
+ "svsim-difftest",
  "svsim-logic",
  "svsim-mir",
+ "tempfile",
 ]
 
 [[package]]

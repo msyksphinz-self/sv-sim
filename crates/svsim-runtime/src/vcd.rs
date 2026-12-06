@@ -18,12 +18,16 @@
 //! タスクは状態だけを更新し、何も書かない (ライブラリとしての runtime はファイルシステムに勝手に書かない。
 //! driver (M1-T18) が [`FileVcdOpener`] を与える。テスト・差分テストは [`MemoryVcd`])。
 //! ファイルは最初の `$dumpvars` のスロットの終わりに開く (同じ時刻の `$dumpfile` の順に依らない)。
-//! 開けない・書けないときは書き出しを止め、[`VcdState::io_error`] に記録し、次の VCD のタスクで警告を出す。
+//! 開けない・書けないときは書き出しを止め、[`VcdState::io_error`] に記録する。runtime はそのスロットの
+//! 終わり (`Simulation` の Postponed の後) か、シミュレーションの終了時、または次の VCD のタスクで、
+//! 1 回だけ `RT0107` の警告 (時刻つき) を出す ([`VcdState::take_unreported_error`])。
+//! VCD のタスクの使い方の誤り (ヘッダの後の `$dumpfile` 等) は `RT0108`、引数の誤りは `RT0106`。
 //!
 //! # 決定性
 //! - 識別子コードは信号の番号 ([`SignalId`]) から作る ([`id_code`])。ポートコラプスの別名は同じコード。
 //! - `$scope` の並びはインスタンスの前順 (`InstId` 順)、その中の名前付きブロック等は `MirScopeId` 順、
-//!   `$var` は `SignalId` 順。値の変化はそのスロットで最初に変化した順 ([`ChangeLog`])。
+//!   `$var` は `SignalId` 順。同じスロットの値の行も `SignalId` 順 (スケジューラの実行順に依らないので、
+//!   `--sched-order` を変えても競合の無い設計ならバイト単位で同じ VCD になる)。
 //! - `$date` は既定で固定の文字列 ([`FIXED_DATE`])。[`VcdState::set_date`] で変えられる (`--vcd-date`)。
 //!
 //! # 未検証・制限 (報告済み)
@@ -37,6 +41,14 @@
 //!   ([`VcdState::dumpvars`])。
 //! - unpacked 配列 (メモリ) は出さない (§21.7 の 4 状態 VCD は配列を扱わない。Icarus も出さない)。
 //! - `$dumpoff` の間の値 (§21.7.1.3): オフにした時刻に全変数 `x` を出す (実数・イベントは出さない)。
+//! - 名前の無いスコープ (SV の名前の無い `begin` の中の宣言) は `$scope` を作らず、中の変数は名前のある
+//!   外側のスコープに出す (要 VCS 確認)。
+//! - `$dumplimit` (§21.7.1.5) はヘッダ (`$enddefinitions` まで) を数えず、値の部分 (初期値のダンプを含む)
+//!   の大きさに適用する。
+//!
+//! # 費用
+//! VCD が有効でも、[`ChangeLog`] は出す信号のマスクを持ち、それ以外の信号の変化を記録しない。
+//! 書き込む側 (`RtCtx::store`) が [`ChangeLog::wants`] を見れば旧値との比較も省ける。
 //!
 //! VCD の書き出し状態はスナップショットに入れない (R-25)。
 
@@ -62,12 +74,18 @@ pub const DEFAULT_FILE: &str = "dump.vcd";
 // 変化の記録 (N-10、M1-T13)
 // ---------------------------------------------------------------------------------------------
 
-/// このスロットで変化した信号の記録 (N-10)。記録の順は最初に変化した順 (決定的)。
+/// このスロットで変化した信号の記録 (N-10)。記録の順は最初に変化した順 (VCD は書くときに `SignalId` 順に
+/// 並べ替える)。
+///
+/// 見る信号のマスク ([`set_watch`](Self::set_watch)) を持ち、マスクの外の信号は記録しない。書き込む側は
+/// [`wants`](Self::wants) が偽なら旧値との比較も省ける。
 #[derive(Clone, Debug, Default)]
 pub struct ChangeLog {
     enabled: bool,
     mark: Vec<bool>,
     list: Vec<SignalId>,
+    /// 見る信号 (空は全部)。
+    watch: Vec<bool>,
 }
 
 impl ChangeLog {
@@ -77,6 +95,7 @@ impl ChangeLog {
             enabled: false,
             mark: vec![false; n_signals],
             list: Vec::new(),
+            watch: Vec::new(),
         }
     }
 
@@ -93,10 +112,27 @@ impl ChangeLog {
         self.enabled
     }
 
-    /// 信号 `sig` が変化した。
+    /// 見る信号を決める (`watch[i]` が真の信号だけを記録する。空は全部)。
+    pub fn set_watch(&mut self, watch: Vec<bool>) {
+        self.watch = watch;
+    }
+
+    /// 信号 `sig` の変化を記録するか (有効で、マスクの中)。偽なら書き込む側は旧値と比べなくてよい。
+    #[inline]
+    pub fn wants(&self, sig: SignalId) -> bool {
+        self.enabled
+            && (self.watch.is_empty()
+                || self
+                    .watch
+                    .get(sig.as_u32() as usize)
+                    .copied()
+                    .unwrap_or(false))
+    }
+
+    /// 信号 `sig` が変化した (無効、またはマスクの外なら何もしない)。
     #[inline]
     pub fn record(&mut self, sig: SignalId) {
-        if !self.enabled {
+        if !self.wants(sig) {
             return;
         }
         let i = sig.as_u32() as usize;
@@ -256,23 +292,35 @@ fn bit_char(a: &[u64], b: Option<&[u64]>, i: u32) -> char {
     }
 }
 
-/// ベクタの値の左側を縮める (§21.7.2.3: 値は左を 0 (先頭が 0/1 のとき)・x・z で伸ばして読まれる)。
-/// 先頭が 0 の並びは、次が 1 なら全部、x/z なら 1 個を残して除く。先頭が x/z の並びは 1 個を残す。
-fn compress_bits(bits: &str) -> &str {
-    let bytes = bits.as_bytes();
-    let first = bytes[0];
-    if first == b'1' {
-        return bits;
+/// ベクタの値の左側を縮めたときに残す最上位のビットの位置 (§21.7.2.3: 値は左を 0 (先頭が 0/1 のとき)・
+/// x・z で伸ばして読まれる)。先頭が 0 の並びは、次が 1 なら全部、x/z なら 1 個を残して除く。
+/// 先頭が x/z の並びは 1 個を残す。`bit(i)` はビット `i` の文字、`width` ≥ 1。
+fn compressed_top(width: u32, bit: impl Fn(u32) -> char) -> u32 {
+    let first = bit(width - 1);
+    if first == '1' {
+        return width - 1;
     }
-    let k = bytes.iter().take_while(|&&c| c == first).count();
-    if k == bytes.len() {
-        return &bits[k - 1..];
+    let mut k = 1; // 先頭と同じ文字の並びの長さ
+    while k < width && bit(width - 1 - k) == first {
+        k += 1;
     }
-    if first == b'0' && bytes[k] == b'1' {
-        &bits[k..]
+    if k == width {
+        return 0;
+    }
+    if first == '0' && bit(width - 1 - k) == '1' {
+        width - 1 - k
     } else {
-        &bits[k - 1..]
+        width - k
     }
+}
+
+/// 文字列のビット列 (MSB が先) を縮める (テスト用の補助。[`compressed_top`] と同じ規則)。
+#[cfg(test)]
+fn compress_bits(bits: &str) -> &str {
+    let b = bits.as_bytes();
+    let w = b.len() as u32;
+    let top = compressed_top(w, |i| char::from(b[(w - 1 - i) as usize]));
+    &bits[(w - 1 - top) as usize..]
 }
 
 /// 値 1 個の行 (改行付き) を `out` に足す。`x_all` なら値の代わりに全ビット x。
@@ -291,16 +339,15 @@ fn push_value(out: &mut String, ty: VType, words: &[u64], sig: SignalId, x_all: 
             if width == 1 {
                 out.push(if x_all { 'x' } else { bit_char(a, b, 0) });
             } else {
-                let mut bits = String::with_capacity(width as usize);
+                out.push('b');
                 if x_all {
-                    bits.push('x');
+                    out.push('x');
                 } else {
-                    for i in (0..width).rev() {
-                        bits.push(bit_char(a, b, i));
+                    let top = compressed_top(width, |i| bit_char(a, b, i));
+                    for i in (0..=top).rev() {
+                        out.push(bit_char(a, b, i));
                     }
                 }
-                out.push('b');
-                out.push_str(compress_bits(&bits));
                 out.push(' ');
             }
         }
@@ -442,11 +489,16 @@ impl Hier {
         if let Some(&n) = self.index.get(&(inst.as_u32(), scope.as_u32())) {
             return n;
         }
-        // 外側の鎖 (内側から)。
+        // 外側の鎖 (内側から)。スコープの親の鎖は検証器が見ないので、回数に上限を置く (環があっても止まる)。
         let mut chain = Vec::new();
         let mut cur = Some(scope);
         let mut parent_node = self.module_node(design, inst);
+        let mut budget = design.scopes.len() + 1;
         while let Some(s) = cur {
+            if budget == 0 {
+                break;
+            }
+            budget -= 1;
             if let Some(&n) = self.index.get(&(inst.as_u32(), s.as_u32())) {
                 parent_node = n;
                 break;
@@ -463,15 +515,19 @@ impl Hier {
         }
         for s in chain.into_iter().rev() {
             let si = &design.scopes[s];
+            // 名前の無いスコープ (SV の名前の無い begin の中の宣言) はノードを作らず、中の変数は名前の
+            // ある外側のスコープに出す [要VCS確認]。
+            let Some(sym) = si.name else {
+                self.index.insert((inst.as_u32(), s.as_u32()), parent_node);
+                continue;
+            };
             let kind = match si.kind {
                 ScopeKind::Module => "module",
                 ScopeKind::Block => "begin",
                 ScopeKind::Function => "function",
                 ScopeKind::Task => "task",
             };
-            let name = si
-                .name
-                .map_or_else(|| format!("scope#{}", s.as_u32()), |n| sym_name(names, n));
+            let name = sym_name(names, sym);
             let id = self.push(
                 Node {
                     kind,
@@ -503,15 +559,25 @@ impl Hier {
         }
     }
 
-    /// 部分木に選ばれたノード (変数があるもの) があるか。
-    fn subtree_has_vars(&self, n: u32) -> bool {
-        let node = &self.nodes[n as usize];
-        (node.selected && !node.vars.is_empty())
-            || node.children.iter().any(|&c| self.subtree_has_vars(c))
+    /// ノードごとに、部分木に選ばれた変数があるか。子のノードの番号は親より大きい (親を先に作る) ので、
+    /// 後ろから 1 回なめれば決まる。
+    fn subtree_has_vars(&self) -> Vec<bool> {
+        let mut has: Vec<bool> = self
+            .nodes
+            .iter()
+            .map(|n| n.selected && !n.vars.is_empty())
+            .collect();
+        for i in (0..self.nodes.len()).rev() {
+            debug_assert!(self.nodes[i].children.iter().all(|&c| c as usize > i));
+            if self.nodes[i].children.iter().any(|&c| has[c as usize]) {
+                has[i] = true;
+            }
+        }
+        has
     }
 
-    fn write_scope(&self, design: &MirDesign, n: u32, out: &mut String) {
-        if !self.subtree_has_vars(n) {
+    fn write_scope(&self, design: &MirDesign, has: &[bool], n: u32, out: &mut String) {
+        if !has[n as usize] {
             return;
         }
         let node = &self.nodes[n as usize];
@@ -526,7 +592,7 @@ impl Hier {
             }
         }
         for &c in &node.children {
-            self.write_scope(design, c, out);
+            self.write_scope(design, has, c, out);
         }
         out.push_str("$upscope $end\n");
     }
@@ -671,8 +737,9 @@ impl VcdState {
         self.dead
     }
 
-    /// まだ報告していない入出力の誤り (一度だけ返す。`vcd_task` が警告にする)。
-    pub(crate) fn take_unreported_error(&mut self) -> Option<String> {
+    /// まだ報告していない入出力の誤り (一度だけ返す)。runtime がスロットの終わり・終了時・VCD のタスクで
+    /// 見て `RT0107` の警告にする。
+    pub fn take_unreported_error(&mut self) -> Option<String> {
         if self.io_error_reported {
             return None;
         }
@@ -781,8 +848,8 @@ impl VcdState {
         }
     }
 
-    /// `$dumplimit(bytes)` (§21.7.1.5)。ファイルの大きさが `bytes` を超える書き出しをせず、
-    /// 注記 (`$comment`) を書いて止める。
+    /// `$dumplimit(bytes)` (§21.7.1.5)。値の部分 (ヘッダの後。初期値のダンプを含む) の大きさが `bytes` を
+    /// 超える書き出しをせず、注記 (`$comment`) を書いて止める。ヘッダは数えない。
     pub fn dumplimit(&mut self, bytes: u64) {
         self.limit = Some(bytes);
     }
@@ -838,7 +905,10 @@ impl VcdState {
                 return;
             }
             self.header_done = true;
+            // ヘッダ (`$enddefinitions` まで) は `$dumplimit` に数えない (完全に書く)。
             self.write_header(design, &mut buf);
+            self.emit(&buf, false);
+            buf.clear();
             self.init_prev(design);
             let _ = writeln!(buf, "#{now}");
             buf.push_str("$dumpvars\n");
@@ -848,6 +918,8 @@ impl VcdState {
             let mut changed = std::mem::take(&mut self.scratch);
             changed.clear();
             changed.extend_from_slice(self.changes.changed());
+            // 実行の順 (スケジューラの順) に依らないよう、SignalId の順に書く (決定性)。
+            changed.sort_unstable();
             let mut time_written = false;
             for &sig in &changed {
                 let Some(off) = self.prev_slot(sig) else {
@@ -905,7 +977,7 @@ impl VcdState {
         }
         self.pending = pending;
         self.pending.clear();
-        self.emit(&buf);
+        self.emit(&buf, true);
         self.buf = buf;
     }
 
@@ -944,8 +1016,9 @@ impl VcdState {
             design.time_precision.to_unit_string()
         );
         if let Some(h) = &self.hier {
+            let has = h.subtree_has_vars();
             for &r in &h.roots {
-                h.write_scope(design, r, out);
+                h.write_scope(design, &has, r, out);
             }
         }
         out.push_str("$enddefinitions $end\n");
@@ -976,6 +1049,8 @@ impl VcdState {
             }
         }
         self.prev = vec![0; total as usize];
+        // 出さない信号の書き込みは記録しない (m-3)。
+        self.changes.set_watch(want);
     }
 
     /// 出す全信号の今の値 (`x_all` なら x) を書き、前回の値を更新する。イベントは書かない
@@ -1000,7 +1075,8 @@ impl VcdState {
     }
 
     /// `text` を書く。`$dumplimit` を超えるなら注記を書いて止める。
-    fn emit(&mut self, text: &str) {
+    /// `counted` が偽 (ヘッダ) なら `$dumplimit` に数えない。
+    fn emit(&mut self, text: &str, counted: bool) {
         if text.is_empty() || self.dead {
             return;
         }
@@ -1009,7 +1085,7 @@ impl VcdState {
         };
         let len = text.len() as u64;
         let r = match self.limit {
-            Some(lim) if self.written + len > lim => {
+            Some(lim) if counted && self.written + len > lim => {
                 let r = w.write_all(b"$comment\n\tdump limit reached\n$end\n");
                 if r.is_ok() {
                     let _ = w.flush();
@@ -1023,7 +1099,11 @@ impl VcdState {
             _ => w.write_all(text.as_bytes()),
         };
         match r {
-            Ok(()) => self.written += len,
+            Ok(()) => {
+                if counted {
+                    self.written += len;
+                }
+            }
             Err(e) => self.fail(format!(
                 "cannot write the VCD file \"{}\": {e}",
                 self.file_name
@@ -1090,6 +1170,23 @@ mod tests {
         assert!(c.changed().is_empty());
         c.record(SignalId::new(2));
         assert_eq!(c.changed(), &[SignalId::new(2)]);
+    }
+
+    /// 見る信号のマスクの外は記録しない (m-3)。
+    #[test]
+    fn change_log_watch_mask() {
+        let mut c = ChangeLog::new(4);
+        c.set_enabled(true);
+        assert!(c.wants(SignalId::new(3)));
+        c.set_watch(vec![true, false, true, false]);
+        assert!(!c.wants(SignalId::new(1)));
+        assert!(!c.wants(SignalId::new(7)));
+        c.record(SignalId::new(1));
+        c.record(SignalId::new(2));
+        c.record(SignalId::new(0));
+        assert_eq!(c.changed(), &[SignalId::new(2), SignalId::new(0)]);
+        c.set_enabled(false);
+        assert!(!c.wants(SignalId::new(0)));
     }
 
     /// §21.7.2.1: 識別子コードは `!`〜`~` の列で、番号ごとに一意。

@@ -347,6 +347,7 @@ impl<B: Backend> Simulation<B> {
         let r = SimResult::new(reason, self.sched.now);
         self.vcd
             .on_finish(&self.design, &self.arena, self.sched.now);
+        self.report_vcd_error();
         self.out.flush();
         self.finished = Some(r.clone());
         r
@@ -502,7 +503,21 @@ impl<B: Backend> Simulation<B> {
         }
         self.vcd
             .end_of_slot(&self.design, &self.arena, self.sched.now);
+        self.report_vcd_error();
         Ok(None)
+    }
+
+    /// VCD の入出力の誤り (開けない・書けない) を、まだ報告していなければ `RT0107` の警告にする
+    /// (§21.7、M1-T17)。シミュレーションは続ける。
+    fn report_vcd_error(&mut self) {
+        if let Some(message) = self.vcd.take_unreported_error() {
+            self.out.diag(&RtDiag {
+                code: crate::codes::RT0107,
+                severity: Severity::Warning,
+                time: self.sched.now,
+                message,
+            });
+        }
     }
 
     /// NBA の更新を予約順に全部反映する (§4.6、規則 4。起きたスレッドは Active の末尾へ)。

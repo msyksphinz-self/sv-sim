@@ -11,5 +11,11 @@ svsim-common.workspace = true
 svsim-logic.workspace = true
 svsim-mir.workspace = true
 
+[dev-dependencies]
+# VCD のテストで差分テストの VCD の解析・比較を使う (M1-T17。difftest は runtime に依存しないので循環しない)。
+svsim-difftest.workspace = true
+# FileVcdOpener のテストで一時ディレクトリに書く。
+tempfile.workspace = true
+
 [lints]
 workspace = true

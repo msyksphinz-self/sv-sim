@@ -268,25 +268,28 @@ fn verbosity(args: &[SysArgValue<'_>]) -> u8 {
         .map_or(1, |v| v.clamp(0, 255) as u8)
 }
 
-/// VCD のタスク (§21.7)。中身は `vcd.rs` (M1-T17)。ここでは引数を解釈して呼び、警告を `RT0106` にする。
+/// VCD のタスク (§21.7)。中身は `vcd.rs` (M1-T17)。ここでは引数を解釈して呼び、警告を出す:
+/// 引数の誤りは `RT0106`、使い方の誤り (ヘッダの後の `$dumpfile` 等) は `RT0108`、まだ報告していない
+/// VCD の入出力の誤りは `RT0107`。
 fn vcd_task(
     cx: &mut RtCtx<'_>,
     id: SysTaskId,
     inst: InstId,
     args: &[SysArgValue<'_>],
 ) -> SysOutcome {
-    let mut warns: Vec<String> = Vec::new();
-    if let Some(e) = cx.vcd.take_unreported_error() {
-        warns.push(e);
-    }
+    use crate::codes::{RT0106, RT0107, RT0108};
+    let mut warns: Vec<(svsim_common::diag::DiagCode, String)> = Vec::new();
     match id {
         // §21.7.1.1
         SysTaskId::DumpFile => match args.first().and_then(arg_string) {
             Some(name) => {
                 let name = String::from_utf8_lossy(&name).into_owned();
-                warns.extend(cx.vcd.dumpfile(&name));
+                warns.extend(cx.vcd.dumpfile(&name).map(|w| (RT0108, w)));
             }
-            None => warns.push("$dumpfile: the file name is not a string; ignored".into()),
+            None => warns.push((
+                RT0106,
+                "$dumpfile: the file name is not a string; ignored".into(),
+            )),
         },
         // §21.7.1.2
         SysTaskId::DumpVars => {
@@ -294,16 +297,20 @@ fn vcd_task(
             if let Some(a) = args.first() {
                 match arg_i128(a) {
                     Some(v) if v >= 0 => levels = v.min(i128::from(u32::MAX)) as u32,
-                    _ => warns
-                        .push("$dumpvars: levels must be a non-negative integer; 0 is used".into()),
+                    _ => warns.push((
+                        RT0106,
+                        "$dumpvars: levels must be a non-negative integer; 0 is used".into(),
+                    )),
                 }
             }
             let mut scopes = Vec::new();
             for a in args.iter().skip(1) {
                 match a {
                     SysArgValue::Scope(s) => scopes.push(*s),
-                    _ => warns
-                        .push("$dumpvars: signal arguments are not supported yet; ignored".into()),
+                    _ => warns.push((
+                        RT0106,
+                        "$dumpvars: signal arguments are not supported yet; ignored".into(),
+                    )),
                 }
             }
             let design = cx.design;
@@ -311,7 +318,8 @@ fn vcd_task(
             if args.len() > 1 && scopes.is_empty() {
                 // 引数が全部無視されたら何も選ばない。
             } else {
-                warns.extend(cx.vcd.dumpvars(design, names, Some(inst), levels, &scopes));
+                let w = cx.vcd.dumpvars(design, names, Some(inst), levels, &scopes);
+                warns.extend(w.into_iter().map(|w| (RT0108, w)));
             }
         }
         // §21.7.1.3
@@ -322,14 +330,20 @@ fn vcd_task(
         // §21.7.1.5
         SysTaskId::DumpLimit => match args.first().and_then(arg_i128) {
             Some(n) if n >= 0 => cx.vcd.dumplimit(n.min(i128::from(u64::MAX)) as u64),
-            _ => warns.push("$dumplimit: the size must be a non-negative integer; ignored".into()),
+            _ => warns.push((
+                RT0106,
+                "$dumplimit: the size must be a non-negative integer; ignored".into(),
+            )),
         },
         // §21.7.1.6
         SysTaskId::DumpFlush => cx.vcd.dumpflush(),
         _ => {}
     }
-    for w in warns {
-        diag(cx, codes::RT0106, Severity::Warning, w);
+    if let Some(e) = cx.vcd.take_unreported_error() {
+        warns.push((RT0107, e));
+    }
+    for (code, w) in warns {
+        diag(cx, code, Severity::Warning, w);
     }
     SysOutcome::Continue
 }

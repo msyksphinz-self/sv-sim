@@ -14,13 +14,11 @@ use svsim_common::diag::Severity;
 use svsim_common::source::{FileOrigin, SourceMap, Span};
 use svsim_common::{ArenaLayoutBuilder, Idx, IndexVec, Interner};
 use svsim_mir::*;
-use svsim_runtime::vcd::{MemoryVcd, id_code};
+use svsim_runtime::vcd::{FileVcdOpener, MemoryVcd, id_code};
 use svsim_runtime::*;
 
-/// 差分テストの VCD の解析と比較 (svsim-difftest の同じソース。依存を足さずに使う)。
-#[allow(dead_code, clippy::all)]
-#[path = "../../svsim-difftest/src/vcd.rs"]
-mod difftest_vcd;
+/// 差分テストの VCD の解析と比較 (plan.md §9.3)。
+use svsim_difftest::vcd as difftest_vcd;
 
 const L1: VType = VType::LOGIC1;
 const L4: VType = VType::int(4, false, true);
@@ -59,7 +57,10 @@ enum Op {
     Goto(usize),
     Sys(SysTaskId, Vec<Arg>),
     Trig(u32),
+    /// 信号全体にワード列をそのまま書く (幅 > 64 用)。
+    SetWords(u32, Vec<u64>),
     Finish,
+    Stop,
     Done,
 }
 
@@ -175,7 +176,16 @@ impl Backend for Mock {
                         return Suspend::Error(e);
                     }
                 }
+                Op::SetWords(sig, w) => {
+                    let s = SignalId::new(sig as usize);
+                    let ty = cx.design().signals[s].ty;
+                    let p = ResolvedPlace::whole(cx.design(), s);
+                    if let Err(e) = cx.store(p, ValueRef::new(ty, &w)) {
+                        return Suspend::Error(e);
+                    }
+                }
                 Op::Finish => return Suspend::Finish { verbosity: 0 },
+                Op::Stop => return Suspend::Stop,
                 Op::Done => return Suspend::Done,
             }
         }
@@ -228,6 +238,8 @@ struct Tb {
     static_sens: Vec<(u32, u32)>,
     /// (信号, 値) の定数の初期化子。
     consts: Vec<(u32, u64)>,
+    /// 名前の無いスコープ (`scopes` の番号)。
+    unnamed: Vec<u32>,
 }
 
 impl Tb {
@@ -318,7 +330,7 @@ impl Tb {
         };
         // 名前付きスコープ。
         let mut named: Vec<MirScopeId> = Vec::new();
-        for &(inst, parent, name, kind) in &self.scopes {
+        for (si, &(inst, parent, name, kind)) in self.scopes.iter().enumerate() {
             let sp = inst_spec[inst as usize];
             let par = match parent {
                 Some(p) => named[p as usize],
@@ -327,7 +339,11 @@ impl Tb {
             named.push(scopes.push(ScopeInfo {
                 spec: sp,
                 parent: Some(par),
-                name: Some(names.intern(name)),
+                name: if self.unnamed.contains(&(si as u32)) {
+                    None
+                } else {
+                    Some(names.intern(name))
+                },
                 kind,
             }));
         }
@@ -651,9 +667,9 @@ r1.5 #\n\
 b11111111111111111111111111111111 %\n\
 b0zz &\n\
 #10\n\
+b0xx \"\n\
 1'\n\
-b11 (\n\
-b0xx \"\n",
+b11 (\n",
         env!("CARGO_PKG_VERSION")
     );
     assert_eq!(r.file("a.vcd"), expected);
@@ -828,7 +844,7 @@ fn dumpvars_scope_of_shared_module_resolves_from_caller() {
     assert!(f.contains("u1") && f.contains("u2"));
     let d = r.out.diags();
     assert_eq!(d.len(), 1);
-    assert_eq!(d[0].code.0, "RT0106");
+    assert_eq!(d[0].code.0, "RT0108");
 }
 
 /// `$dumpoff`/`$dumpon` (§21.7.1.3): オフの時刻に全変数 x (実数・イベントは出さない)、オフの間の変化は
@@ -866,11 +882,12 @@ fn dumpoff_dumpon_dumpall() {
     );
 }
 
-/// `$dumplimit` (§21.7.1.5): 大きさを超える書き出しをせず、注記を書いて止める。
+/// `$dumplimit` (§21.7.1.5): 値の部分の大きさを超える書き出しをせず、注記を書いて止める。
+/// ヘッダ (`$enddefinitions` まで) は数えない。
 #[test]
 fn dumplimit_stops_output() {
     let mut prog = vec![
-        Op::Sys(SysTaskId::DumpLimit, vec![Arg::Int(1000)]),
+        Op::Sys(SysTaskId::DumpLimit, vec![Arg::Int(300)]),
         dumpvars(vec![]),
     ];
     for i in 0..200u64 {
@@ -881,12 +898,32 @@ fn dumplimit_stops_output() {
     prog.push(Op::Done);
     let r = run(small(prog));
     let f = r.file("dump.vcd");
-    assert!(f.len() <= 1000 + 40, "{}", f.len());
-    assert!(f.ends_with("$comment\n\tdump limit reached\n$end\n"), "{f}");
-    // 制限の前の部分は完全な行で終わる。
-    let before = &f[..f.len() - "$comment\n\tdump limit reached\n$end\n".len()];
-    assert!(before.ends_with('\n'));
-    assert!(before.len() <= 1000);
+    let comment = "$comment\n\tdump limit reached\n$end\n";
+    assert!(f.ends_with(comment), "{f}");
+    // 値の部分 (ヘッダの後、注記の前) は完全な行で、制限以下。
+    let body = r.body("dump.vcd");
+    let values = &body[..body.len() - comment.len()];
+    assert!(values.ends_with('\n'));
+    assert!(values.len() <= 300, "{}", values.len());
+    assert!(values.len() > 200, "{}", values.len());
+}
+
+/// ヘッダより小さい制限でも、ヘッダは完全に書き、その後に注記が来る (初期値のダンプも数える)。
+#[test]
+fn dumplimit_does_not_cut_the_header() {
+    let r = run(small(vec![
+        Op::Sys(SysTaskId::DumpLimit, vec![Arg::Int(10)]),
+        dumpvars(vec![]),
+        Op::Delay(1),
+        Op::Set(0, k(1)),
+        Op::Done,
+    ]));
+    let f = r.file("dump.vcd");
+    assert!(
+        f.ends_with("$enddefinitions $end\n$comment\n\tdump limit reached\n$end\n"),
+        "{f}"
+    );
+    assert!(f.contains("$scope module top $end"));
 }
 
 /// `$finish` のスロットは Postponed を実行しないが、そのスロットのそれまでの変化は出す (Icarus と同じ)。
@@ -941,7 +978,7 @@ fn late_dumpfile_and_dumpvars_warn() {
     assert_eq!(d.len(), 2, "{d:?}");
     assert!(
         d.iter()
-            .all(|x| x.code.0 == "RT0106" && x.severity == Severity::Warning)
+            .all(|x| x.code.0 == "RT0108" && x.severity == Severity::Warning)
     );
     assert_eq!(r.vcd.names(), ["dump.vcd"]);
     // level 1 の top: 子 u と名前付きブロックは出ない。
@@ -969,15 +1006,40 @@ fn cli_dump_all() {
     assert!(r.out.diags().is_empty());
 }
 
-/// 開けないファイルは書き出しを止めて、次の VCD のタスクで警告する。
-#[test]
-fn open_failure_is_reported() {
-    struct Fail;
-    impl svsim_runtime::vcd::VcdOpener for Fail {
-        fn open(&mut self, _: &str) -> std::io::Result<Box<dyn std::io::Write>> {
-            Err(std::io::Error::other("denied"))
-        }
+struct FailOpen;
+impl svsim_runtime::vcd::VcdOpener for FailOpen {
+    fn open(&mut self, _: &str) -> std::io::Result<Box<dyn std::io::Write>> {
+        Err(std::io::Error::other("denied"))
     }
+}
+
+/// 開けないファイルは書き出しを止め、他の VCD のタスクが無くても、そのスロットの終わりに `RT0107` の
+/// 警告を時刻つきで 1 回出す (`$dumpvars; #1; $finish`)。
+#[test]
+fn open_failure_is_reported_without_further_vcd_tasks() {
+    let b = small(vec![dumpvars(vec![]), Op::Delay(1), Op::Finish]);
+    let out = MemorySink::new();
+    let mut sim = Simulation::new(
+        b.design,
+        b.mock,
+        SimOptions::default(),
+        Box::new(out.clone()),
+    );
+    sim.vcd_mut().set_opener(Box::new(FailOpen));
+    let r = sim.run();
+    assert_eq!(r.reason, ExitReason::Finish { verbosity: 0 });
+    let d = out.diags();
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].code.0, "RT0107");
+    assert_eq!(d[0].severity, Severity::Warning);
+    assert_eq!(d[0].time, 0);
+    assert!(d[0].message.contains("denied"));
+    assert!(sim.vcd_mut().io_error().is_some());
+}
+
+/// 後の VCD のタスクでは同じ誤りを再び報告しない。
+#[test]
+fn open_failure_is_reported_once() {
     let b = small(vec![
         dumpvars(vec![]),
         Op::Delay(1),
@@ -992,12 +1054,260 @@ fn open_failure_is_reported() {
         SimOptions::default(),
         Box::new(out.clone()),
     );
-    sim.vcd_mut().set_opener(Box::new(Fail));
+    sim.vcd_mut().set_opener(Box::new(FailOpen));
     sim.run();
     let d = out.diags();
     assert_eq!(d.len(), 1, "{d:?}");
-    assert!(d[0].message.contains("denied"));
-    assert!(sim.vcd_mut().io_error().is_some());
+    assert_eq!(d[0].code.0, "RT0107");
+}
+
+/// [`FileVcdOpener`] は実際のファイルに書く (相対パスは与えたディレクトリから)。
+#[test]
+fn file_opener_writes_a_real_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = small(vec![
+        Op::Sys(SysTaskId::DumpFile, vec![Arg::Str("w.vcd")]),
+        dumpvars(vec![]),
+        Op::Delay(2),
+        Op::Set(0, k(1)),
+        Op::Done,
+    ]);
+    let out = MemorySink::new();
+    let mut sim = Simulation::new(
+        b.design,
+        b.mock,
+        SimOptions::default(),
+        Box::new(out.clone()),
+    );
+    sim.set_interner(b.names);
+    sim.vcd_mut()
+        .set_opener(Box::new(FileVcdOpener::new(Some(dir.path().to_path_buf()))));
+    sim.run();
+    assert!(out.diags().is_empty(), "{:?}", out.diags());
+    let text = std::fs::read_to_string(dir.path().join("w.vcd")).unwrap();
+    assert!(text.starts_with("$date\n"));
+    assert!(text.contains("$var reg 1 ! clk $end"));
+    assert!(text.ends_with("#2\n1!\n"), "{text}");
+}
+
+/// 同じスロットの値の行は SignalId の順 (実行順に依らない)。fifo と reverse でバイト単位で同じ。
+#[test]
+fn same_bytes_for_fifo_and_reverse() {
+    let mk = || {
+        let mut tb = Tb::default();
+        let top = tb.inst("top", None);
+        for name in ["a", "b", "c", "d"] {
+            tb.var(name, top, L4);
+        }
+        tb.proc(top, ProcKind::Initial, vec![dumpvars(vec![]), Op::Done]);
+        // 4 つのプロセスが同じ時刻に別の信号を書く (書く順はスケジューラの順で変わる)。
+        for (sig, v) in [(3u32, 1u64), (1, 2), (2, 3), (0, 4)] {
+            tb.proc(
+                top,
+                ProcKind::Initial,
+                vec![
+                    Op::Delay(1),
+                    Op::Set(sig, k(v)),
+                    Op::Delay(1),
+                    Op::Set(sig, k(v + 5)),
+                    Op::Done,
+                ],
+            );
+        }
+        tb.build()
+    };
+    let run_order = |order: SchedOrder| {
+        let b = mk();
+        let vcd = MemoryVcd::new();
+        let mut sim = Simulation::new(
+            b.design,
+            b.mock,
+            SimOptions {
+                sched_order: order,
+                ..SimOptions::default()
+            },
+            Box::new(MemorySink::new()),
+        );
+        sim.set_interner(b.names);
+        sim.vcd_mut().set_opener(Box::new(vcd.clone()));
+        sim.run();
+        vcd.get_string("dump.vcd").unwrap()
+    };
+    let fifo = run_order(SchedOrder::Fifo);
+    let rev = run_order(SchedOrder::Reverse);
+    assert_eq!(fifo, rev);
+    let body = &fifo[fifo.find("#1\n").unwrap()..];
+    assert_eq!(
+        body,
+        "#1\nb100 !\nb10 \"\nb11 #\nb1 $\n#2\nb1001 !\nb111 \"\nb1000 #\nb110 $\n"
+    );
+}
+
+/// 同じスロットで `$dumpvars` を複数回呼ぶと、選んだものの和集合 (§21.7.1.2)。
+#[test]
+fn multiple_dumpvars_in_one_slot_are_unioned() {
+    let mut tb = Tb::default();
+    let top = tb.inst("top", None);
+    let u = tb.inst("top.u", Some(top));
+    let v = tb.inst("top.v", Some(top));
+    tb.var("a", top, L1);
+    tb.var("x", u, L1);
+    tb.var("y", v, L1);
+    // top: MirScopeId 0、u: 1、v: 2。
+    tb.proc(
+        top,
+        ProcKind::Initial,
+        vec![
+            dumpvars(vec![Arg::Int(1), Arg::Scope(1)]),
+            dumpvars(vec![Arg::Int(1), Arg::Scope(0)]),
+            Op::Done,
+        ],
+    );
+    let r = run(tb.build());
+    let f = r.file("dump.vcd");
+    let vars: Vec<&str> = f.lines().filter(|l| l.starts_with("$var")).collect();
+    assert_eq!(vars, ["$var reg 1 ! a $end", "$var reg 1 \" x $end"]);
+    assert!(!f.contains(" y "));
+}
+
+/// ヘッダより前 (同じスロット) の `$dumpoff`: 初期値を書いた後、同じ時刻に x にして止める。
+#[test]
+fn dumpoff_in_the_dumpvars_slot() {
+    let r = run(small(vec![
+        dumpvars(vec![]),
+        Op::Set(0, k(1)),
+        sys(SysTaskId::DumpOff),
+        Op::Delay(1),
+        Op::Set(0, k(0)),
+        Op::Done,
+    ]));
+    let body = r.body("dump.vcd");
+    assert!(body.starts_with("#0\n$dumpvars\n1!\n"), "{body}");
+    assert!(
+        body.ends_with("$end\n$dumpoff\nx!\nbx \"\nbx %\nbx &\nx'\nbx (\n$end\n"),
+        "{body}"
+    );
+    assert!(!body.contains("#1"));
+}
+
+/// 2 値の型 (`bit [7:0]`、`int`) と 65 ビット以上の型 (§21.7.2.3)。
+#[test]
+fn two_state_and_wide_types() {
+    let mut tb = Tb::default();
+    let top = tb.inst("top", None);
+    tb.var("b8", top, VType::int(8, false, false)); // 0
+    tb.var("i", top, VType::INT); // 1
+    tb.var("w", top, VType::int(70, false, true)); // 2 (4 ワード)
+    tb.proc(
+        top,
+        ProcKind::Initial,
+        vec![
+            dumpvars(vec![]),
+            Op::Delay(1),
+            Op::Set(0, k(0)), // 同じ時刻に一度 0 にしてから 0x81 (最終値だけが出る)
+            Op::Set(0, k(0x81)),
+            Op::Set(1, k(5)),
+            Op::Done,
+        ],
+    );
+    let b = tb.build();
+    let r = run_with(b, |_, _, _| {});
+    let f = r.file("dump.vcd");
+    assert!(f.contains("$var reg 8 ! b8 $end"));
+    assert!(f.contains("$var reg 32 \" i $end"));
+    assert!(f.contains("$var reg 70 # w $end"));
+    let body = r.body("dump.vcd");
+    // 2 値の初期値は 0、4 値は x。
+    assert_eq!(
+        body,
+        "#0\n$dumpvars\nb0 !\nb0 \"\nbx #\n$end\n#1\nb10000001 !\nb101 \"\n"
+    );
+}
+
+/// 65 ビット以上の値の行 (上位のワードのビットを含む)。
+#[test]
+fn wide_value_line() {
+    let mut tb = Tb::default();
+    let top = tb.inst("top", None);
+    let w = tb.var("w", top, VType::int(70, false, true));
+    tb.proc(
+        top,
+        ProcKind::Initial,
+        vec![dumpvars(vec![]), Op::Delay(1), Op::Done],
+    );
+    let mut b = tb.build();
+    // aval = 2^69 + 1、bval = 2^64 (ビット 64 が z)。
+    b.mock.progs[0].insert(2, Op::SetWords(w, vec![1u64, 1 << 5, 0, 1]));
+    let r = run(b);
+    let body = r.body("dump.vcd");
+    let expect = format!("#1\nb10000z{}1 !\n", "0".repeat(63));
+    assert!(body.ends_with(&expect), "{body}");
+}
+
+/// `$stop` で終わっても、そのスロットの変化を書いて flush する。
+#[test]
+fn stop_flushes_the_dump() {
+    let r = run(small(vec![
+        dumpvars(vec![]),
+        Op::Delay(4),
+        Op::Set(0, k(1)),
+        Op::Stop,
+    ]));
+    assert_eq!(r.result.reason, ExitReason::Stop);
+    assert!(r.body("dump.vcd").ends_with("#4\n1!\n"));
+}
+
+/// `$dumpvars` を時刻 0 以外で初めて呼ぶと、その時刻にヘッダと初期値を書く。
+#[test]
+fn first_dumpvars_at_nonzero_time() {
+    let r = run(small(vec![
+        Op::Set(0, k(0)),
+        Op::Delay(7),
+        Op::Set(0, k(1)),
+        dumpvars(vec![]),
+        Op::Set(1, k(3)),
+        Op::Delay(1),
+        Op::Set(0, k(0)),
+        Op::Done,
+    ]));
+    let body = r.body("dump.vcd");
+    assert!(body.starts_with("#7\n$dumpvars\n1!\nb11 \""), "{body}");
+    assert!(body.ends_with("$end\n#8\n0!\n"), "{body}");
+}
+
+/// `$dumpvars(1, top)` は関数・タスクのスコープ (の static 変数) を出さない (Icarus と同じ。2 段目)。
+/// `$dumpvars(0, top)` では出る。名前の無いスコープの変数は外側のスコープに出る。
+#[test]
+fn function_scopes_are_a_level() {
+    let mk = |levels: i64| {
+        let mut tb = Tb::default();
+        let top = tb.inst("top", None);
+        let f = tb.scope(top, None, "f", ScopeKind::Function);
+        let anon = tb.scope(top, None, "", ScopeKind::Block);
+        tb.var("a", top, L1); // 0
+        let fv = tb.sig("i", top, SignalKind::SubrStatic, VType::INTEGER); // 1
+        tb.sigs[fv as usize].scope = Some(f);
+        let av = tb.var("n", top, L1); // 2
+        tb.sigs[av as usize].scope = Some(anon);
+        tb.unnamed.push(anon);
+        tb.proc(
+            top,
+            ProcKind::Initial,
+            vec![dumpvars(vec![Arg::Int(levels), Arg::Scope(0)]), Op::Done],
+        );
+        tb.build()
+    };
+    let f1 = run(mk(1)).file("dump.vcd");
+    assert!(!f1.contains("$scope function"), "{f1}");
+    assert!(f1.contains("$var reg 1 ! a $end"));
+    // 名前の無いスコープの変数はモジュールのスコープに (level 1 でも出る)。
+    assert!(f1.contains("$var reg 1 # n $end"));
+    assert!(!f1.contains("scope#"));
+    let f0 = run(mk(0)).file("dump.vcd");
+    assert!(
+        f0.contains("$scope function f $end\n$var integer 32 \" i $end\n$upscope $end"),
+        "{f0}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
