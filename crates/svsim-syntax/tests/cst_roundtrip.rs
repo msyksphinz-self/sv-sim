@@ -92,14 +92,15 @@ fn parse_file_is_lossless_on_samples() {
     }
 }
 
-/// M1-T4 の段階の `module::description` はスタブなので SY0001 が 1 件。全トークンは Error の下に残る。
+/// `module::description` (M1-T6b) が空のモジュールを `ModuleDecl` にする (M1-T4 の段階ではスタブで
+/// SY0001 と `Error` だった)。モジュールの文法の詳細は `tests/parse_module.rs`。
 #[test]
-fn stub_description_keeps_everything() {
+fn description_parses_empty_module() {
     let (_sm, tree, n) = parse_src(b"module m; endmodule");
-    assert_eq!(n, 1);
+    assert_eq!(n, 0);
     assert_eq!(
         tree.to_sexpr(tree.root_id()),
-        "(SourceText (Error module Ident ';' endmodule) Eof)"
+        "(SourceText (ModuleDecl module Ident ';' endmodule) Eof)"
     );
 }
 

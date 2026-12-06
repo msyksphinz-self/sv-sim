@@ -21,6 +21,7 @@
 //!   (`if`・`case`・ループ・タイミング制御付きの文 等)、generate のブロック。単純な文 (代入・呼び出し) と、
 //!   Pratt のループで作る演算子の連鎖では数えない (連鎖の深さは `max_expr_depth` が見る)。
 //!   こうすると「括弧・`begin`・`if` を `max_nesting` 段ちょうど」が上限内に収まる (test-plan TC32)。
+//!   `else if` の連鎖 (§12.4) はループで読み、連鎖全体で 1 段に数える (stmt.rs の `if_body`)。
 //! - 1 段あたりの Rust のスタックの使用量は、debug ビルドで 3 KiB 程度までに抑えること
 //!   (2 MiB のスタックで 512 段 + 余裕。`tests/cst_parser.rs` の小さな文法の実測は約 1.7 KiB/段)。
 //! - 期待したトークンは [`Parser::expect_punct`] 等で読む。閉じ記号なら「挿入したことにして」続く。
@@ -574,6 +575,9 @@ pub struct Parser<'a> {
     errors: u32,
     /// 回復の後、トークンを 1 つ正常に消費するまで `true` (新しい構文エラーを出さない。回復 3)。
     recovering: bool,
+    /// `generate ... endgenerate` の領域の中なら `true` (module.rs が使う。領域の入れ子の検出と、
+    /// 領域の中の裸の `begin` の受理。1364-2005 §12.4、1364-2001 互換)。
+    in_generate_region: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -599,6 +603,7 @@ impl<'a> Parser<'a> {
             nesting: 0,
             errors: 0,
             recovering: false,
+            in_generate_region: false,
         }
     }
 
@@ -637,6 +642,22 @@ impl<'a> Parser<'a> {
     /// 回復中 (新しい構文エラーを出さない状態) なら `true`。
     pub fn is_recovering(&self) -> bool {
         self.recovering
+    }
+
+    /// 回復中の状態を解く (次の構文エラーを報告する)。未対応の構文 1 つを読み飛ばし終えた後など、
+    /// 読み飛ばしたトークンが「正常な消費」に当たる場合に使う (回復 3 の「回復」ではないとき)。
+    pub fn end_recovery(&mut self) {
+        self.recovering = false;
+    }
+
+    /// `generate ... endgenerate` の領域の中なら `true`。
+    pub fn in_generate_region(&self) -> bool {
+        self.in_generate_region
+    }
+
+    /// 領域の中かどうかを設定し、前の値を返す (領域を読み終えたら前の値に戻すこと)。
+    pub fn set_in_generate_region(&mut self, v: bool) -> bool {
+        std::mem::replace(&mut self.in_generate_region, v)
     }
 
     // -------------------------------------------------------------------- 先読み
@@ -892,6 +913,8 @@ impl<'a> Parser<'a> {
     ///
     /// 上限に達していたら `SY0003` を出し、次の構文を閉じ記号まで読み飛ばして ([`Parser::skip_balanced`])
     /// `Error` ノードにし、`Err` でそのノードを返す (`f` は呼ばない。Rust のスタックを溢れさせない)。
+    /// 構文が `if` で始まるなら (`if` 文、if の generate)、続く `else` の枝も同じ `Error` に読み込む
+    /// (§12.4、§27.5。`else` が外側に残って誤りが連鎖しないように)。
     pub fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> Result<T, CompletedMarker> {
         if self.nesting >= self.opts.max_nesting {
             let max = self.opts.max_nesting;
@@ -899,8 +922,13 @@ impl<'a> Parser<'a> {
                 .with_code(SY0003)
                 .with_label(Label::primary(self.current_span(), ""));
             self.emit_error(d);
+            let is_if = self.at_kw(Keyword::If);
             let m = self.start();
             self.skip_balanced();
+            while is_if && self.at_kw(Keyword::Else) {
+                self.bump_raw();
+                self.skip_balanced();
+            }
             return Err(m.complete(self, SyntaxKind::Error));
         }
         self.nesting += 1;
@@ -1168,6 +1196,50 @@ pub fn is_closer(k: TokenKind) -> bool {
         ),
         _ => false,
     }
+}
+
+/// `n` 番目のトークンから始まる `[...]` の組 (0 個以上) を先読みで飛ばした後の位置。
+pub fn skip_brackets_ahead(p: &Parser<'_>, mut n: usize) -> usize {
+    while p.nth_at(n, TokenKind::Punct(Punct::LBracket)) {
+        let mut depth = 0u32;
+        loop {
+            match p.nth(n) {
+                TokenKind::Eof | TokenKind::Punct(Punct::Semi) => return n,
+                TokenKind::Punct(Punct::LBracket) => depth += 1,
+                TokenKind::Punct(Punct::RBracket) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        n += 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            n += 1;
+        }
+    }
+    n
+}
+
+/// SystemVerilog の代入演算子 `+=` `-=` 等 (§11.4.1) なら `true`。stmt.rs と module.rs が使う。
+pub fn is_assign_op(k: TokenKind) -> bool {
+    matches!(
+        k,
+        TokenKind::Punct(
+            Punct::PlusEq
+                | Punct::MinusEq
+                | Punct::StarEq
+                | Punct::SlashEq
+                | Punct::PercentEq
+                | Punct::AmpEq
+                | Punct::PipeEq
+                | Punct::CaretEq
+                | Punct::ShlEq
+                | Punct::ShrEq
+                | Punct::AShlEq
+                | Punct::AShrEq
+        )
+    )
 }
 
 /// 開き記号 ([`Parser::skip_balanced`] の深さの数え方)。
