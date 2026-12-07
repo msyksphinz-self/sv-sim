@@ -61,7 +61,7 @@
 | M1-T6ab-fix | T6a/T6b のレビュー指摘の修正 | implementer | done |
 | M1-T23 | システムタスクの引数の表現の拡張 (文字列/スコープ/空/出力/メモリ引数、名前と位置の表示、codes 登録、fmt: None 禁止) + T15a/T16 レビュー指摘 | implementer | done |
 | M1-T6c | パーサの回復ゴールド・入れ子・統合テスト、syntax_kind doc (波6) | implementer | done |
-| M1-T10 | HIR と名前解決 (波6) — レビュー修正待ち (M1-T10-fix) | implementer | review |
+| M1-T10 | HIR と名前解決 (波6) — レビュー修正待ち (M1-T10-fix、worktree w8-t10fix、未着手) | implementer | review |
 | M1-T15b | インタプリタ (2) 呼び出し・fork・run_func (波6) | implementer | done |
 | M1-T17 | VCD (波6) | implementer | done |
 | M1-T7 | driver/cli/コーパス runner (M1a 部分)、段階判定 (波7) — レート制限で中断、worktree w7-t7 に途中成果 | implementer | doing |
@@ -198,6 +198,7 @@
 | 2026-12-07 | T10 レビュー | 修正後承認。major: (1) automatic サブルーチンの項目を階層名で参照してもエラーにならない → SM エラー、(2) `$fsdbDumpvars(0, tb)` 等の no-op タスクのスコープ引数が SM0001 → 名前を解決しない/スコープ引数として下ろす、(3) default_nettype が wand/tri0 等のとき M2 のネットを黙って作る → UN0201、(4) lowering のスタック必要量が上限の式で約 3.2 MiB (debug) → 式の match の腕を分けてフレームを小さくし、driver のスタックは T11 を含めた実測で決める (T18 申し送りの「2 MiB 以上」は撤回)。minor 3〜7・9 も T10-fix で直す | マネージャ |
 | 2026-12-07 | V-47 前方参照 | 関数・タスクの本体からモジュールの変数を宣言より前に参照、暗黙のネットより前の使用は、M1 では SM0002 (R-5 の文言どおり)。VCS/Icarus は通す可能性があるので VCS 確認に追加し、sv-tests/ivtest で件数を測る | マネージャ |
 | 2026-12-07 | 関数の中の NBA と `->` | M1 では UN (M3) にする。$strobe/$monitor から呼んだ関数が Postponed で書き込みを起こす経路 (N-7) を作らないため。1364-2005 §10.4.4 は禁止、1800 は要確認 (VCS 確認) | マネージャ |
+| 2026-12-08 | 作業日の空振り | 02:37 に T7/T24 再開と T10-fix を指示したが、3 体とも直後にレート制限 (解除 04:30) で止まり進捗なし。以後は解除時刻に 1 回だけの再開を予約する | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
