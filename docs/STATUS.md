@@ -61,12 +61,14 @@
 | M1-T6ab-fix | T6a/T6b のレビュー指摘の修正 | implementer | done |
 | M1-T23 | システムタスクの引数の表現の拡張 (文字列/スコープ/空/出力/メモリ引数、名前と位置の表示、codes 登録、fmt: None 禁止) + T15a/T16 レビュー指摘 | implementer | done |
 | M1-T6c | パーサの回復ゴールド・入れ子・統合テスト、syntax_kind doc (波6) | implementer | done |
-| M1-T10 | HIR と名前解決 (波6) — レビュー修正待ち (M1-T10-fix、worktree w8-t10fix、未着手) | implementer | review |
+| M1-T10 | HIR と名前解決 (波6、M1-T10-fix 済み) | implementer | done |
 | M1-T15b | インタプリタ (2) 呼び出し・fork・run_func (波6) | implementer | done |
 | M1-T17 | VCD (波6) | implementer | done |
-| M1-T7 | driver/cli/コーパス runner (M1a 部分)、段階判定 (波7) — レート制限で中断、worktree w7-t7 に途中成果 | implementer | doing |
-| M1-T11〜T20 | 波7〜12 (plan.md §13.2) | implementer | todo |
-| M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類) — レート制限で中断、worktree w7-t24 に途中成果 | implementer | doing |
+| M1-T7 | driver/cli/コーパス runner (M1a 部分)、段階判定 (波7) | implementer | review |
+| M1-T6d | 空の `;` 項目の受理 (S-1 の Unexpected 2 件) | implementer | doing |
+| M1-T11 | 型検査・定数評価 (波7) | implementer | doing |
+| M1-T12〜T20 | 波8〜12 (plan.md §13.2) | implementer | todo |
+| M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類) | implementer | review |
 | M1-TR | テスト実行 | test-runner | todo |
 
 ## 決定事項ログ
@@ -199,6 +201,9 @@
 | 2026-12-07 | V-47 前方参照 | 関数・タスクの本体からモジュールの変数を宣言より前に参照、暗黙のネットより前の使用は、M1 では SM0002 (R-5 の文言どおり)。VCS/Icarus は通す可能性があるので VCS 確認に追加し、sv-tests/ivtest で件数を測る | マネージャ |
 | 2026-12-07 | 関数の中の NBA と `->` | M1 では UN (M3) にする。$strobe/$monitor から呼んだ関数が Postponed で書き込みを起こす経路 (N-7) を作らないため。1364-2005 §10.4.4 は禁止、1800 は要確認 (VCS 確認) | マネージャ |
 | 2026-12-08 | 作業日の空振り | 02:37 に T7/T24 再開と T10-fix を指示したが、3 体とも直後にレート制限 (解除 04:30) で止まり進捗なし。以後は解除時刻に 1 回だけの再開を予約する | マネージャ |
+| 2026-12-09 | M1a の計測 (T7) | sv-tests 全 1028 件: Preprocess panic 0・Timeout 0、P-2 = 918/924 (99.4%) 合格。S-1 = 127/154 (82.5%) で目標 90% 未達 (Undetermined 23: SV 構文の UN0001 17 件 + Q-1 の chapter-22 6 件、Unexpected 2: 空の `;`、EarlyFail 2: Q-2)。S-5 変異 1 万件 panic 0、S-6 10 万行 0.31 秒。S-1 の扱いはユーザ確認待ち | マネージャ |
+| 2026-12-09 | 空の `;` 項目 | SV では コンパイル単位・モジュール項目・generate 項目の空の `;` を受理 (1800 の文法)。Verilog では警告で受理 (V-48 VCS 確認)。M1-T6d | マネージャ |
+| 2026-12-09 | T10-fix | 取り込み済み。lowering のスタックは上限の式で最大 952 KiB (debug)。driver のスタック (現在 256 MiB の定数) は T11 の実測後に見直す | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
