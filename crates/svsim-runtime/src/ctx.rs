@@ -216,8 +216,22 @@ pub enum SysArgValue<'a> {
     Value(ValueRef<'a>),
     /// 文字列リテラル (エスケープ処理済みのバイト列)。
     Str(&'a [u8]),
-    /// スコープ (`%m`、`$printtimescale`、`$dumpvars` の対象)。
-    Scope(MirScopeId),
+    /// スコープ (`$display(top.u)`、`$printtimescale`、`$dumpvars` の対象)。backend が MIR の
+    /// [`svsim_mir::ScopeRef`] のインスタンスの参照を解決して渡す (M1-T24)。
+    Scope {
+        /// インスタンス。
+        inst: InstId,
+        /// `inst` の特殊化の中のスコープ。
+        scope: MirScopeId,
+    },
+    /// 信号そのもの (`$dumpvars(1, top.clk)`。値を読まない)。backend が MIR の [`svsim_mir::SigRef`] を
+    /// 解決して渡す (M1-T24)。`inst` は名前を引くインスタンス (ポートコラプスの別名なら子のインスタンス)。
+    Sig {
+        /// 参照したインスタンス。
+        inst: InstId,
+        /// 実体の信号 (`inst_slots` を `inst` で引いたもの)。
+        sig: SignalId,
+    },
     /// 空の引数 (`$display(a,,b)`)。
     Empty,
     /// 書き戻しの引数 (`outs` の番号。値は `outs[k].value` にある。M1-T23)。

@@ -138,6 +138,7 @@ pub fn base() -> Fx {
             span,
             aliases: vec![],
             drivers: vec![],
+            decl: None,
         });
     }
     let inst_slots: Vec<SlotEntry> = signals

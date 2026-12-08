@@ -19,9 +19,9 @@ use svsim_common::{Interner, Symbol};
 
 use crate::fmt::{FmtItem, FormatSpec};
 use crate::ir::{
-    AutoPlace, BitSel, Body, CallTarget, Func, FuncKind, InitAction, Inst, MirDesign, Operand,
-    Place, Proc, ProcKind, Sel, SigPlace, SmallArgs, StrRange, SysArg, SysArgRange, SysArgSlot,
-    Terminator,
+    AutoPlace, BitSel, Body, CallTarget, Func, FuncKind, InitAction, Inst, InstTarget, MirDesign,
+    Operand, Place, Proc, ProcKind, ScopeRef, Sel, SigPlace, SmallArgs, StrRange, SysArg,
+    SysArgRange, SysArgSlot, Terminator,
 };
 
 /// 表示の文脈。
@@ -107,9 +107,20 @@ pub fn print_design(d: &MirDesign, names: Option<&Interner>) -> String {
             }
             None => String::new(),
         };
+        // 宣言の情報と別名は、あるときだけ (M1-T24)。
+        let mut extra = String::new();
+        if let Some(dc) = &s.decl {
+            extra.push_str(&format!(" decl={}", decl_text(dc)));
+        }
+        for a in &s.aliases {
+            extra.push_str(&format!(" alias=inst{}.{}", a.inst.as_u32(), p.sym(a.name)));
+            if let Some(dc) = &a.decl {
+                extra.push_str(&format!(":{}", decl_text(dc)));
+            }
+        }
         let _ = writeln!(
             p.out,
-            "sig{} {name} {:?} {}{arr} @{} inst{}",
+            "sig{} {name} {:?} {}{arr} @{} inst{}{extra}",
             i.as_u32(),
             s.kind,
             s.ty,
@@ -248,7 +259,7 @@ fn print_func(p: &mut P<'_>, i: u32, f: &Func) {
                         format!("t{}{}", temp.as_u32(), if compare { "" } else { " nocmp" })
                     }
                     SysArgSlot::Str(r) => str_text(&f.body, r),
-                    SysArgSlot::Scope(sc) => format!("scope{}", sc.as_u32()),
+                    SysArgSlot::Scope(sc) => scope_ref_text(sc),
                     SysArgSlot::Empty => "<empty>".into(),
                 })
                 .collect();
@@ -378,6 +389,14 @@ fn range_text(b: &Body, r: crate::ir::ArgRange) -> String {
     }
 }
 
+/// 宣言の情報 (`reg[7:0]`、範囲が無ければ `reg`)。
+fn decl_text(dc: &crate::ir::VarDecl) -> String {
+    match dc.range {
+        Some((m, l)) => format!("{}[{m}:{l}]", dc.var_type.name()),
+        None => dc.var_type.name().to_string(),
+    }
+}
+
 /// 文字列リテラル (`"..."`。表示できない文字は `\xhh`)。
 fn str_text(b: &Body, r: StrRange) -> String {
     match r.get(&b.strs) {
@@ -386,11 +405,25 @@ fn str_text(b: &Body, r: StrRange) -> String {
     }
 }
 
+/// インスタンスの参照の前置き (`Same` は空、`Hier(r)` は `r<番号>.`)。
+fn target_prefix(t: InstTarget) -> String {
+    match t {
+        InstTarget::Same => String::new(),
+        InstTarget::Hier(r) => format!("r{}.", r.as_u32()),
+    }
+}
+
+/// スコープの引数 (`scope<番号>`、他のインスタンスなら `r<番号>.scope<番号>`)。
+fn scope_ref_text(r: ScopeRef) -> String {
+    format!("{}scope{}", target_prefix(r.inst), r.scope.as_u32())
+}
+
 fn sys_arg_text(b: &Body, a: &SysArg) -> String {
     match a {
         SysArg::Val(o) => operand_text(b, o),
         SysArg::Str(r) => str_text(b, *r),
-        SysArg::Scope(sc) => format!("scope{}", sc.as_u32()),
+        SysArg::Scope(sc) => scope_ref_text(*sc),
+        SysArg::Sig(r) => format!("sig {}s{}", target_prefix(r.inst), r.slot.as_u32()),
         SysArg::Empty => "<empty>".into(),
         SysArg::Out(p) => format!("out {}", place_text(b, p)),
         SysArg::Mem(s) => format!("mem s{}", s.as_u32()),

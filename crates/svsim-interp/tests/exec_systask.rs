@@ -278,13 +278,13 @@ fn module_path_and_scope_argument_use_names() {
         bb(0),
         SysTaskId::PrintTimescale,
         None,
-        &[SysArg::Scope(MirScopeId::new(0))],
+        &[SysArg::Scope(ScopeRef::same(MirScopeId::new(0)))],
     );
     d.proc_in(ProcKind::Initial, b, 1);
     let run = run_full(d, SimOptions::default());
     assert_eq!(
         run.out.stdout_string(),
-        "[tb.u1.blk]\nTime scale of (top) is 1ns / 1ns\n"
+        "[tb.u1.blk]\nTime scale of (tb.u1) is 1ns / 1ns\n"
     );
 }
 

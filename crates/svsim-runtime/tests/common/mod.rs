@@ -139,6 +139,7 @@ pub fn build(spec: &Spec) -> MirDesign {
             span,
             aliases: vec![],
             drivers: vec![],
+            decl: None,
         });
     }
     let inst_slots: Vec<SlotEntry> = signals

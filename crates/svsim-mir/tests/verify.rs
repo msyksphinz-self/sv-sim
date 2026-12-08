@@ -651,7 +651,7 @@ fn scope_string_and_empty_positions() {
     let fx = with_sys_task(
         SysTaskId::PrintTimescale,
         None,
-        vec![SysArg::Scope(MirScopeId::new(0))],
+        vec![SysArg::Scope(ScopeRef::same(MirScopeId::new(0)))],
         b"",
     );
     assert_eq!(kinds(&fx.d), vec![]);
@@ -659,13 +659,13 @@ fn scope_string_and_empty_positions() {
     let fx = with_sys_task(
         SysTaskId::PrintTimescale,
         None,
-        vec![SysArg::Scope(MirScopeId::new(9))],
+        vec![SysArg::Scope(ScopeRef::same(MirScopeId::new(9)))],
         b"",
     );
     expect(&fx.d, VerifyErrorKind::OutOfRange);
     // $finish の引数にスコープ・文字列・空は置けない。
     for a in [
-        SysArg::Scope(MirScopeId::new(0)),
+        SysArg::Scope(ScopeRef::same(MirScopeId::new(0))),
         SysArg::Str(StrRange::new(0, 1)),
         SysArg::Empty,
     ] {
@@ -680,7 +680,7 @@ fn scope_string_and_empty_positions() {
             SysArg::Str(StrRange::new(0, 2)),
             SysArg::Str(StrRange::new(2, 1)),
             SysArg::Empty,
-            SysArg::Scope(MirScopeId::new(0)),
+            SysArg::Scope(ScopeRef::same(MirScopeId::new(0))),
         ],
         b"%sx",
     );
@@ -697,14 +697,216 @@ fn scope_string_and_empty_positions() {
         .unwrap(),
     );
     assert_eq!(kinds(&fx.d), vec![]);
-    // 配列全体の値は $dumpvars の信号の位置だけ。
+    // 配列全体の値は $dumpvars の信号の位置でも置けない (信号は SysArg::Sig。M1-T24)。
     let fx = with_sys_task(
         SysTaskId::DumpVars,
         None,
         vec![SysArg::Val(c(2)), SysArg::Val(sig(4))],
         b"",
     );
+    expect(&fx.d, VerifyErrorKind::SysArgKind);
+    let fx = with_sys_task(
+        SysTaskId::DumpVars,
+        None,
+        vec![SysArg::Val(c(2)), SysArg::Sig(SigRef::same(s(4)))],
+        b"",
+    );
     assert_eq!(kinds(&fx.d), vec![]);
+}
+
+/// 子のインスタンス (特殊化 1、信号 1 個 `x`、スコープ 2 と名前付きブロックのスコープ 3) を足し、
+/// 特殊化 0 から `InstRefId(0)` で指す。
+fn with_child(fx: &mut Fx) {
+    let d = &mut fx.d;
+    let sp1 = MirSpecId::new(1);
+    let root = d.scopes.push(ScopeInfo {
+        spec: sp1,
+        parent: None,
+        name: None,
+        kind: ScopeKind::Module,
+    });
+    d.scopes.push(ScopeInfo {
+        spec: sp1,
+        parent: Some(root),
+        name: None,
+        kind: ScopeKind::Block,
+    });
+    let name = d.specs[MirSpecId::new(0)].name;
+    d.specs.push(SpecInfo {
+        name,
+        n_slots: 1,
+        n_refs: 0,
+        procs: vec![],
+        funcs: vec![],
+        timescale: d.specs[MirSpecId::new(0)].timescale,
+        root_scope: root,
+    });
+    let start = d.inst_slots.len() as u32;
+    // 子の局所番号 0 は親の信号 0 (ポートコラプス相当)。
+    d.inst_slots.push(d.inst_slots[0]);
+    let child = d.insts.push(InstInfo {
+        spec: sp1,
+        parent: Some(InstId::new(0)),
+        hier_name: name,
+        slots: start..start + 1,
+        refs: 0..0,
+    });
+    d.specs[MirSpecId::new(0)].n_refs = 1;
+    d.insts[InstId::new(0)].refs = 0..1;
+    d.inst_refs = vec![child];
+}
+
+fn rref(i: u32) -> InstTarget {
+    InstTarget::Hier(InstRefId::from_u32(i))
+}
+
+/// M1-T24: スコープ・信号の引数 (§21.7.1.2、§20.4.1) の参照の検査。
+#[test]
+fn scope_and_signal_references() {
+    let dv = |args: Vec<SysArg>, child: bool| {
+        let mut a = vec![SysArg::Val(c(2))];
+        a.extend(args);
+        let mut fx = with_sys_task(SysTaskId::DumpVars, None, a, b"");
+        if child {
+            with_child(&mut fx);
+        }
+        fx
+    };
+    let scope = |inst: InstTarget, sc: usize| {
+        SysArg::Scope(ScopeRef {
+            inst,
+            scope: MirScopeId::new(sc),
+        })
+    };
+    let sigr = |inst: InstTarget, sl: u32| SysArg::Sig(SigRef { inst, slot: s(sl) });
+    // 子のスコープ・信号を参照で指す。
+    let fx = dv(
+        vec![
+            scope(rref(0), 2),
+            scope(rref(0), 3),
+            sigr(rref(0), 0),
+            scope(InstTarget::Same, 0),
+            sigr(InstTarget::Same, 5),
+        ],
+        true,
+    );
+    assert_eq!(kinds(&fx.d), vec![]);
+    // 自分の特殊化のスコープを子の参照で指す (相手の特殊化のスコープでない)。
+    expect(
+        &dv(vec![scope(rref(0), 0)], true).d,
+        VerifyErrorKind::Structure,
+    );
+    // 子のスコープを自分のインスタンスとして指す。
+    expect(
+        &dv(vec![scope(InstTarget::Same, 2)], true).d,
+        VerifyErrorKind::Structure,
+    );
+    // 参照の番号が n_refs の外。
+    expect(
+        &dv(vec![scope(rref(1), 2)], true).d,
+        VerifyErrorKind::OutOfRange,
+    );
+    expect(
+        &dv(vec![sigr(rref(0), 0)], false).d,
+        VerifyErrorKind::OutOfRange,
+    );
+    // 子の特殊化の n_slots (1) の外。
+    expect(
+        &dv(vec![sigr(rref(0), 1)], true).d,
+        VerifyErrorKind::OutOfRange,
+    );
+    expect(
+        &dv(vec![sigr(InstTarget::Same, 99)], false).d,
+        VerifyErrorKind::OutOfRange,
+    );
+    // 参照の位置に値・文字列・空は置けない。
+    for a in [
+        SysArg::Val(sig(0)),
+        SysArg::Str(StrRange::new(0, 0)),
+        SysArg::Empty,
+    ] {
+        expect(&dv(vec![a], false).d, VerifyErrorKind::SysArgKind);
+    }
+    // 信号の参照は参照の位置だけ ($display、$finish には置けない)。
+    let fx = with_sys_task(
+        SysTaskId::Finish,
+        None,
+        vec![SysArg::Sig(SigRef::same(s(0)))],
+        b"",
+    );
+    expect(&fx.d, VerifyErrorKind::SysArgKind);
+    // $printtimescale の引数も参照 (§20.4.1)。
+    let fx = with_sys_task(
+        SysTaskId::PrintTimescale,
+        None,
+        vec![SysArg::Val(sig(0))],
+        b"",
+    );
+    expect(&fx.d, VerifyErrorKind::SysArgKind);
+    // no-op のタスク ($fsdbDumpvars) は何でも置ける。
+    let fx = with_sys_task(
+        SysTaskId::FsdbDumpvars,
+        None,
+        vec![SysArg::Val(sig(4)), SysArg::Sig(SigRef::same(s(0)))],
+        b"",
+    );
+    assert_eq!(kinds(&fx.d), vec![]);
+    // 合成関数のスコープも参照付き。
+    let mut fx = base();
+    with_child(&mut fx);
+    if let FuncKind::SysArgs { args, .. } = &mut fx.d.funcs[FuncId::new(2)].kind {
+        args[0] = SysArgSlot::Scope(ScopeRef {
+            inst: rref(0),
+            scope: MirScopeId::new(2),
+        });
+    }
+    let ok = kinds(&fx.d);
+    if let FuncKind::SysArgs { args, .. } = &mut fx.d.funcs[FuncId::new(2)].kind {
+        args[0] = SysArgSlot::Scope(ScopeRef::same(MirScopeId::new(2)));
+    }
+    assert!(!ok.contains(&VerifyErrorKind::Structure), "{ok:?}");
+    expect(&fx.d, VerifyErrorKind::Structure);
+}
+
+/// M1-T24: 宣言の情報 (§21.7.2.1) が型と合うこと。
+#[test]
+fn decl_info_matches_type() {
+    let decl = |t: VcdVarType, r: Option<(i64, i64)>| VarDecl {
+        var_type: t,
+        range: r,
+    };
+    // a は 8 ビット。
+    let mut fx = base();
+    fx.d.signals[SignalId::new(0)].decl = Some(decl(VcdVarType::Reg, Some((7, 0))));
+    fx.d.signals[SignalId::new(2)].decl = Some(decl(VcdVarType::Event, None));
+    fx.d.signals[SignalId::new(1)].decl = Some(decl(VcdVarType::Wire, Some((0, 7))));
+    assert_eq!(kinds(&fx.d), vec![]);
+    for (sg, dc) in [
+        (0, decl(VcdVarType::Reg, Some((8, 0)))),
+        (0, decl(VcdVarType::Event, None)),
+        (0, decl(VcdVarType::Real, None)),
+        (2, decl(VcdVarType::Reg, None)),
+    ] {
+        let mut fx = base();
+        fx.d.signals[SignalId::new(sg)].decl = Some(dc);
+        expect(&fx.d, VerifyErrorKind::Structure);
+    }
+    // 別名の宣言とインスタンス。
+    let mut fx = base();
+    let nm = fx.d.signals[SignalId::new(0)].name;
+    fx.d.signals[SignalId::new(0)].aliases.push(SignalAlias {
+        inst: InstId::new(0),
+        name: nm,
+        decl: Some(decl(VcdVarType::Wire, Some((3, 0)))),
+    });
+    expect(&fx.d, VerifyErrorKind::Structure);
+    let mut fx = base();
+    fx.d.signals[SignalId::new(0)].aliases.push(SignalAlias {
+        inst: InstId::new(5),
+        name: nm,
+        decl: None,
+    });
+    expect(&fx.d, VerifyErrorKind::OutOfRange);
 }
 
 #[test]
@@ -752,7 +954,7 @@ fn sys_arg_range_out_of_body() {
     expect(&fx.d, VerifyErrorKind::OutOfRange);
     let mut fx = base();
     if let FuncKind::SysArgs { args, .. } = &mut fx.d.funcs[FuncId::new(2)].kind {
-        args[0] = SysArgSlot::Scope(MirScopeId::new(7));
+        args[0] = SysArgSlot::Scope(ScopeRef::same(MirScopeId::new(7)));
     }
     expect(&fx.d, VerifyErrorKind::OutOfRange);
 }

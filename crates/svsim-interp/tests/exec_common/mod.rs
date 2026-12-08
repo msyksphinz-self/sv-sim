@@ -225,6 +225,9 @@ pub struct DesignB {
     pub source: Vec<u8>,
     /// 命令 → ソースの位置 (ファイルは `t.v`。バイト位置の範囲)。
     pub spans: Vec<(InstLoc, u32, u32)>,
+    /// (インスタンス k, 特殊化 s): インスタンス k を特殊化 s のインスタンスにする (同じモジュールの
+    /// 2 つ目のインスタンス。特殊化 k の信号の形は s と同じにしておく。M1-T24)。
+    pub shared_specs: Vec<(u32, u32)>,
 }
 
 impl Default for DesignB {
@@ -258,6 +261,7 @@ impl DesignB {
             inst_name: "top",
             source: b"module top; endmodule\n".to_vec(),
             spans: vec![],
+            shared_specs: vec![],
         }
     }
 
@@ -469,6 +473,7 @@ impl DesignB {
                 span,
                 aliases: vec![],
                 drivers: vec![],
+                decl: None,
             });
         }
         // インスタンス k (= 特殊化 k) の信号表。
@@ -633,6 +638,15 @@ impl DesignB {
             })
             .collect();
         init.extend(self.extra_init);
+        for &(k, sp) in &self.shared_specs {
+            let i = InstId::new(k as usize);
+            insts[i].spec = MirSpecId::new(sp as usize);
+            for s in signals.iter_mut() {
+                if s.inst == i {
+                    s.scope = root_of(sp);
+                }
+            }
+        }
         let d = MirDesign {
             layout: lb.finish(),
             static_sens: StaticSensTable::from_lists(&lists),

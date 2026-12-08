@@ -148,6 +148,15 @@ impl MirDesign {
         self.inst_refs[(rr.start + r.as_u32()) as usize]
     }
 
+    /// インスタンス `inst` から見た参照 `t` の相手のインスタンス ([`InstTarget::Same`] なら `inst`)。
+    #[inline]
+    pub fn resolve_inst(&self, inst: InstId, t: InstTarget) -> InstId {
+        match t {
+            InstTarget::Same => inst,
+            InstTarget::Hier(r) => self.inst_ref(inst, r),
+        }
+    }
+
     /// コードの本体。
     pub fn body(&self, c: CodeRef) -> &Body {
         match c {
@@ -247,10 +256,110 @@ pub struct SignalInfo {
     pub storage: Storage,
     /// 宣言の位置。
     pub span: Span,
-    /// ポートコラプスで統合した名前 (子のインスタンスと名前)。
-    pub aliases: Vec<(InstId, Symbol)>,
+    /// ポートコラプスで統合した名前 (子のインスタンスと名前、子の宣言。§5.6)。
+    pub aliases: Vec<SignalAlias>,
     /// この信号のドライバ。
     pub drivers: Vec<DriverId>,
+    /// 宣言の情報 (VCD の `$var` の種類と範囲。§21.7.2.1、M1-T24)。`None` なら VCD は種類を
+    /// [`SignalKind`] と型から推測し、範囲を出さない (手で組んだ MIR 用)。
+    pub decl: Option<VarDecl>,
+}
+
+/// ポートコラプスで統合した子の側の名前 (plan.md §5.6)。VCD は子のスコープにこの名前で出す。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SignalAlias {
+    /// 子のインスタンス。
+    pub inst: InstId,
+    /// 子の宣言の名前。
+    pub name: Symbol,
+    /// 子の宣言の情報 (VCD は子の宣言どおりに `$var` を出す。Icarus と同じ。M1-T24)。`None` は推測。
+    pub decl: Option<VarDecl>,
+}
+
+/// 宣言の情報 (VCD の `$var` に出すもの。IEEE 1800-2023 §21.7.2.1、M1-T24)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct VarDecl {
+    /// VCD の変数の種類 (`var_type`)。
+    pub var_type: VcdVarType,
+    /// packed の宣言の範囲 `[msb:lsb]` (宣言に書いたとおりの値。`reg [0:7]` なら `(0, 7)`)。スカラ・実数・
+    /// イベントは `None` (`$var` に範囲を出さない)。`Some` なら `|msb - lsb| + 1` は型の幅と同じ
+    /// (検証器が確かめる)。
+    pub range: Option<(i64, i64)>,
+}
+
+/// VCD の変数の種類 (§21.7.2.1 の `var_type`)。SystemVerilog の型 (`logic`、`bit`、`int` 等) をどれに
+/// 写すかは mirgen が決める (VCD の規格の種類だけを出す)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum VcdVarType {
+    /// `event`。
+    Event,
+    /// `integer`。
+    Integer,
+    /// `parameter`。
+    Parameter,
+    /// `real`。
+    Real,
+    /// `realtime`。
+    Realtime,
+    /// `reg`。
+    Reg,
+    /// `supply0`。
+    Supply0,
+    /// `supply1`。
+    Supply1,
+    /// `time`。
+    Time,
+    /// `tri`。
+    Tri,
+    /// `triand`。
+    Triand,
+    /// `trior`。
+    Trior,
+    /// `trireg`。
+    Trireg,
+    /// `tri0`。
+    Tri0,
+    /// `tri1`。
+    Tri1,
+    /// `wand`。
+    Wand,
+    /// `wire`。
+    Wire,
+    /// `wor`。
+    Wor,
+}
+
+impl VcdVarType {
+    /// `$var` に書く名前 (§21.7.2.1)。
+    pub const fn name(self) -> &'static str {
+        match self {
+            VcdVarType::Event => "event",
+            VcdVarType::Integer => "integer",
+            VcdVarType::Parameter => "parameter",
+            VcdVarType::Real => "real",
+            VcdVarType::Realtime => "realtime",
+            VcdVarType::Reg => "reg",
+            VcdVarType::Supply0 => "supply0",
+            VcdVarType::Supply1 => "supply1",
+            VcdVarType::Time => "time",
+            VcdVarType::Tri => "tri",
+            VcdVarType::Triand => "triand",
+            VcdVarType::Trior => "trior",
+            VcdVarType::Trireg => "trireg",
+            VcdVarType::Tri0 => "tri0",
+            VcdVarType::Tri1 => "tri1",
+            VcdVarType::Wand => "wand",
+            VcdVarType::Wire => "wire",
+            VcdVarType::Wor => "wor",
+        }
+    }
+}
+
+impl VarDecl {
+    /// 範囲の幅 (`|msb - lsb| + 1`)。範囲が無ければ `None`。
+    pub fn range_width(&self) -> Option<u64> {
+        self.range.map(|(m, l)| m.abs_diff(l).saturating_add(1))
+    }
 }
 
 /// 信号の置き場所 (plan.md §5.3)。
@@ -577,7 +686,8 @@ pub enum SysArgSlot {
     /// 文字列リテラル (合成関数の本体の [`Body::strs`] の範囲。エスケープ処理済み)。
     Str(StrRange),
     /// スコープ (`$strobe(m)` の `m` がモジュールのインスタンスの名前のとき等。§21.2.1.6)。
-    Scope(MirScopeId),
+    /// インスタンスは合成関数を実行するインスタンス (`$strobe` を呼んだインスタンス) から引く。
+    Scope(ScopeRef),
     /// 空の引数 (`$strobe(a,,b)`。§21.2.1)。
     Empty,
 }
@@ -743,17 +853,21 @@ impl StrRange {
 /// 引数の位置ごとの種類はシステムタスクの表 ([`crate::systask::ArgRule::dir_of`]) で決まり、検証器が
 /// 確かめる: [`SysArg::Out`] は書き戻しの引数 ([`crate::systask::ArgDir::Out`]) の位置にだけ、
 /// [`SysArg::Mem`] はメモリの引数 ([`crate::systask::ArgDir::Mem`]) の位置にだけ置き、その位置には
-/// 必ずそれを置く。
+/// 必ずそれを置く。スコープまたは信号の引数 ([`crate::systask::ArgDir::Ref`]) の位置には
+/// [`SysArg::Scope`] か [`SysArg::Sig`] を置く (M1-T24)。
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SysArg {
-    /// 式の値 (入力の引数)。unpacked 配列全体の参照は、スコープまたは信号の階層名の引数
-    /// (`$dumpvars`) と no-op のタスクの引数だけに許す。
+    /// 式の値 (入力の引数)。unpacked 配列全体の参照は no-op のタスクの引数だけに許す。
     Val(Operand),
     /// 文字列リテラル ([`Body::strs`] の範囲。エスケープ処理済み)。書式として解析したものも、値として
     /// 使うもの (`$display("%s", "abc")`、`$readmemh` のファイル名) も同じ。
     Str(StrRange),
     /// スコープ (`%m` 以外でスコープを指す引数: `$printtimescale(top.u)`、`$dumpvars(1, top)` 等)。
-    Scope(MirScopeId),
+    /// インスタンスの参照付き (M1-T24)。
+    Scope(ScopeRef),
+    /// 信号そのもの (`$dumpvars(1, top.clk)` の信号の引数。§21.7.1.2、M1-T24)。値を読まない。
+    /// スコープまたは信号の引数 ([`crate::systask::ArgDir::Ref`]) の位置と no-op のタスクにだけ置く。
+    Sig(SigRef),
     /// 空の引数 (`$display(a,,b)`。§21.2.1)。
     Empty,
     /// 書き戻しの引数 (`$swrite`/`$sformat` の出力先 (§21.3.3)、`$random(seed)` の seed (§20.15.1。inout)、
@@ -762,6 +876,49 @@ pub enum SysArg {
     Out(Place),
     /// メモリ (unpacked 配列の信号) 全体 (`$readmemh`/`$readmemb` の第 2 引数。§21.4)。runtime が要素を書く。
     Mem(LocalSigId),
+}
+
+/// スコープの引数 (M1-T24): インスタンス `inst` (本体を実行しているインスタンスからの相対) の中の、
+/// 特殊化の中のスコープ `scope`。`scope` は相手のインスタンスの特殊化のスコープ (検証器が確かめる)。
+/// モジュールのインスタンスそのものは、その特殊化の最上位のスコープ ([`SpecInfo::root_scope`])。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ScopeRef {
+    /// インスタンス。
+    pub inst: InstTarget,
+    /// 相手の特殊化の中のスコープ。
+    pub scope: MirScopeId,
+}
+
+impl ScopeRef {
+    /// 自分のインスタンスの中のスコープ。
+    pub const fn same(scope: MirScopeId) -> Self {
+        ScopeRef {
+            inst: InstTarget::Same,
+            scope,
+        }
+    }
+}
+
+/// 信号の引数 (M1-T24): インスタンス `inst` (本体を実行しているインスタンスからの相対) の局所番号
+/// `slot` の信号。`slot` は**相手のインスタンスの特殊化の**局所番号 (`inst_slots` を相手のインスタンスで
+/// 引く)。選択は持たない (信号全体)。VCD はこの (インスタンス, 信号) から、相手のインスタンスでの名前
+/// (宣言またはポートコラプスの別名) を決める。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SigRef {
+    /// インスタンス。
+    pub inst: InstTarget,
+    /// 相手の特殊化の中の局所番号。
+    pub slot: LocalSigId,
+}
+
+impl SigRef {
+    /// 自分のインスタンスの信号。
+    pub const fn same(slot: LocalSigId) -> Self {
+        SigRef {
+            inst: InstTarget::Same,
+            slot,
+        }
+    }
 }
 
 /// 演算 ([`Inst::Op`]) の引数。3 個までは命令の中に、それより多ければ `Body::args` の範囲で持つ。
@@ -1126,14 +1283,22 @@ pub enum CaseKind {
     Casex,
 }
 
-/// 呼び出し先のインスタンス。
+/// 本体を実行しているインスタンスから見た、別の (または同じ) インスタンスへの参照 (§5.1)。
+///
+/// 呼び出し先 ([`Terminator::Call`]、[`CallTarget`]) と、システムタスクのスコープ・信号の引数
+/// ([`ScopeRef`]、[`SigRef`]。M1-T24) が使う。`Hier(r)` はインスタンスごとの表 `inst_refs` を
+/// [`MirDesign::inst_ref`] で引いて相手を決める (相手は下向きに限らない: elab が階層名を解決した結果の
+/// インスタンスを入れる)。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum CallTarget {
+pub enum InstTarget {
     /// 自分と同じインスタンス。
     Same,
-    /// 下向き階層の参照 (`tb.dut.drive(...)`、§5.1)。
+    /// 階層の参照 (`tb.dut.drive(...)`、`$dumpvars(1, top.u1)`。§5.1)。
     Hier(InstRefId),
 }
+
+/// 呼び出し先のインスタンス ([`InstTarget`] と同じ。M1-T24 で共通にした)。
+pub type CallTarget = InstTarget;
 
 /// 終端命令 (§5.2)。
 #[derive(Clone, Debug, PartialEq)]
@@ -1310,7 +1475,10 @@ mod tests {
 
     #[test]
     fn sys_arg_and_str_ranges() {
-        let a = [SysArg::Empty, SysArg::Scope(MirScopeId::new(0))];
+        let a = [
+            SysArg::Empty,
+            SysArg::Scope(ScopeRef::same(MirScopeId::new(0))),
+        ];
         assert_eq!(SysArgRange::new(1, 1).get(&a), Some(&a[1..]));
         assert!(SysArgRange::new(1, 2).get(&a).is_none());
         assert_eq!(SysArgRange::new(0, 2).slice(&a).len(), 2);

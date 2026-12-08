@@ -53,6 +53,7 @@ use crate::ctx::{
 use crate::frame::FrameRef;
 use crate::output::RtDiag;
 use crate::sched::MonitorState;
+use crate::vcd::DumpTarget;
 use format::{FmtEnv, format_spec, module_unit, scope_path};
 use time::TimeFormat;
 use value::{
@@ -271,12 +272,7 @@ fn verbosity(args: &[SysArgValue<'_>]) -> u8 {
 /// VCD のタスク (§21.7)。中身は `vcd.rs` (M1-T17)。ここでは引数を解釈して呼び、警告を出す:
 /// 引数の誤りは `RT0106`、使い方の誤り (ヘッダの後の `$dumpfile` 等) は `RT0108`、まだ報告していない
 /// VCD の入出力の誤りは `RT0107`。
-fn vcd_task(
-    cx: &mut RtCtx<'_>,
-    id: SysTaskId,
-    inst: InstId,
-    args: &[SysArgValue<'_>],
-) -> SysOutcome {
+fn vcd_task(cx: &mut RtCtx<'_>, id: SysTaskId, args: &[SysArgValue<'_>]) -> SysOutcome {
     use crate::codes::{RT0106, RT0107, RT0108};
     let mut warns: Vec<(svsim_common::diag::DiagCode, String)> = Vec::new();
     match id {
@@ -303,22 +299,28 @@ fn vcd_task(
                     )),
                 }
             }
-            let mut scopes = Vec::new();
+            // スコープ・信号の引数は backend がインスタンスを解決して渡す (M1-T24)。
+            let mut targets = Vec::new();
             for a in args.iter().skip(1) {
-                match a {
-                    SysArgValue::Scope(s) => scopes.push(*s),
+                match *a {
+                    SysArgValue::Scope { inst, scope } => {
+                        targets.push(DumpTarget::Scope { inst, scope })
+                    }
+                    SysArgValue::Sig { inst, sig } => {
+                        targets.push(DumpTarget::Signal { inst, sig })
+                    }
                     _ => warns.push((
                         RT0106,
-                        "$dumpvars: signal arguments are not supported yet; ignored".into(),
+                        "$dumpvars: an argument is neither a scope nor a signal; ignored".into(),
                     )),
                 }
             }
             let design = cx.design;
             let names = cx.names;
-            if args.len() > 1 && scopes.is_empty() {
+            if args.len() > 1 && targets.is_empty() {
                 // 引数が全部無視されたら何も選ばない。
             } else {
-                let w = cx.vcd.dumpvars(design, names, Some(inst), levels, &scopes);
+                let w = cx.vcd.dumpvars(design, names, levels, &targets);
                 warns.extend(w.into_iter().map(|w| (RT0108, w)));
             }
         }
@@ -379,8 +381,9 @@ fn set_timeformat(cx: &mut RtCtx<'_>, args: &[SysArgValue<'_>]) -> SysOutcome {
 
 /// `$printtimescale[(path)]` (§20.4.1)。引数が無ければ呼んだモジュール。
 ///
-/// 名前: 引数が無ければ `%m` と同じ階層名、引数 (スコープ) があればそのモジュールの名前
-/// (`SysArgValue::Scope` はインスタンスを持たないため)。[要VCS確認]
+/// 名前: 引数が無ければ `%m` と同じ階層名 (呼んだスコープ)、引数 (スコープ) があればそのスコープの
+/// 階層名 (`top.u1`。M1-T24 でスコープの引数がインスタンスを持つようになった)。[要VCS確認]
+/// 時間の単位はそのインスタンスのモジュールのもの。
 fn printtimescale(
     cx: &mut RtCtx<'_>,
     inst: InstId,
@@ -388,19 +391,12 @@ fn printtimescale(
     args: &[SysArgValue<'_>],
 ) -> SysOutcome {
     let design = cx.design;
-    let (name, spec) = match args.first() {
-        Some(SysArgValue::Scope(s)) => {
-            let spec = design.scopes.get(*s).map(|si| si.spec);
-            let name = spec
-                .and_then(|sp| design.specs.get(sp))
-                .map_or_else(|| "?".to_string(), |si| format::sym_name(cx.names, si.name));
-            (name, spec)
-        }
-        _ => (
-            scope_path(design, inst, scope, cx.names),
-            design.insts.get(inst).map(|i| i.spec),
-        ),
+    let (inst, scope) = match args.first() {
+        Some(&SysArgValue::Scope { inst, scope }) => (inst, scope),
+        _ => (inst, scope),
     };
+    let name = scope_path(design, inst, scope, cx.names);
+    let spec = design.insts.get(inst).map(|i| i.spec);
     let Some(ts) = spec
         .and_then(|sp| design.specs.get(sp))
         .map(|s| s.timescale)
@@ -500,7 +496,7 @@ pub fn sys_task(
         | SysTaskId::DumpOn
         | SysTaskId::DumpAll
         | SysTaskId::DumpLimit
-        | SysTaskId::DumpFlush => vcd_task(cx, id, inst, args),
+        | SysTaskId::DumpFlush => vcd_task(cx, id, args),
         SysTaskId::SWrite
         | SysTaskId::SWriteB
         | SysTaskId::SWriteO
@@ -834,7 +830,11 @@ fn eval_and_emit<B: Backend + ?Sized>(
                 })
             }
             SysArgSlot::Str(r) => SysArgValue::Str(r.get(&func.body.strs).unwrap_or(&[])),
-            SysArgSlot::Scope(sc) => SysArgValue::Scope(sc),
+            // インスタンスの参照は合成関数を実行するインスタンスから解決する (M1-T24)。
+            SysArgSlot::Scope(sc) => SysArgValue::Scope {
+                inst: cx.design.resolve_inst(inst, sc.inst),
+                scope: sc.scope,
+            },
             SysArgSlot::Empty => SysArgValue::Empty,
         })
         .collect();

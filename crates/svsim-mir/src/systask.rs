@@ -60,14 +60,19 @@ pub enum ArgDir {
     Out,
     /// メモリ全体 (`SysArg::Mem`)。runtime が要素を書く。
     Mem,
+    /// スコープまたは信号そのものの参照 (`SysArg::Scope` か `SysArg::Sig`。値を読まない)。
+    /// `$dumpvars` のスコープ・信号の引数 (§21.7.1.2)、`$printtimescale` の引数 (§20.4.1)。M1-T24。
+    Ref,
 }
 
 impl ArgKind {
-    /// 受け渡しの向き: [`ArgKind::Lvalue`] は書き戻し、[`ArgKind::Memory`] はメモリ、それ以外は入力。
+    /// 受け渡しの向き: [`ArgKind::Lvalue`] は書き戻し、[`ArgKind::Memory`] はメモリ、
+    /// [`ArgKind::ScopeOrSignal`] は参照、それ以外は入力。
     pub const fn dir(self) -> ArgDir {
         match self {
             ArgKind::Lvalue => ArgDir::Out,
             ArgKind::Memory => ArgDir::Mem,
+            ArgKind::ScopeOrSignal => ArgDir::Ref,
             _ => ArgDir::In,
         }
     }
@@ -491,5 +496,14 @@ mod tests {
             (Some(ArgDir::In), Some(ArgDir::Out))
         );
         assert_eq!(SysTaskId::Display.info().args.dir_of(7), Some(ArgDir::In));
+        // M1-T24: スコープ・信号の引数は参照。
+        let dv = SysTaskId::DumpVars.info().args;
+        assert_eq!(dv.dir_of(0), Some(ArgDir::In));
+        assert_eq!(dv.dir_of(1), Some(ArgDir::Ref));
+        assert_eq!(dv.dir_of(9), Some(ArgDir::Ref));
+        assert_eq!(
+            SysTaskId::PrintTimescale.info().args.dir_of(0),
+            Some(ArgDir::Ref)
+        );
     }
 }

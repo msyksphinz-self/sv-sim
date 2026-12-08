@@ -80,7 +80,7 @@ fn print_sys_args() {
         SysArg::Mem(s(4)),
         SysArg::Out(Place::Sig(SigPlace::whole(s(1)))),
         SysArg::Empty,
-        SysArg::Scope(MirScopeId::new(0)),
+        SysArg::Scope(ScopeRef::same(MirScopeId::new(0))),
     ];
     proc_block(&mut fx.d, 0, 4).insts[0] = Inst::SysTask {
         id: SysTaskId::ReadMemH,
@@ -98,4 +98,48 @@ fn print_sys_args() {
         s.contains("systask $swrite (out s1, <empty>, scope0)"),
         "{s}"
     );
+}
+
+#[test]
+fn print_scope_signal_refs_and_decls() {
+    // M1-T24: スコープ・信号の参照 (他のインスタンスは r<番号>.)、宣言の情報、別名。
+    let mut fx = base();
+    let body = &mut fx.d.procs[ProcId::new(0)].body;
+    body.sys_args = vec![
+        SysArg::Val(c(2)),
+        SysArg::Scope(ScopeRef {
+            inst: InstTarget::Hier(InstRefId::from_u32(1)),
+            scope: MirScopeId::new(3),
+        }),
+        SysArg::Sig(SigRef::same(s(5))),
+        SysArg::Sig(SigRef {
+            inst: InstTarget::Hier(InstRefId::from_u32(0)),
+            slot: s(2),
+        }),
+    ];
+    proc_block(&mut fx.d, 0, 4).insts[0] = Inst::SysTask {
+        id: SysTaskId::DumpVars,
+        fmt: None,
+        args: SysArgRange::new(0, 4),
+    };
+    let a = &mut fx.d.signals[SignalId::new(0)];
+    a.decl = Some(VarDecl {
+        var_type: VcdVarType::Reg,
+        range: Some((7, 0)),
+    });
+    let nm = a.name;
+    a.aliases.push(SignalAlias {
+        inst: InstId::new(0),
+        name: nm,
+        decl: Some(VarDecl {
+            var_type: VcdVarType::Wire,
+            range: Some((0, 7)),
+        }),
+    });
+    let s = print_design(&fx.d, Some(&fx.names));
+    assert!(
+        s.contains("systask $dumpvars (c2, r1.scope3, sig s5, sig r0.s2)"),
+        "{s}"
+    );
+    assert!(s.contains("decl=reg[7:0] alias=inst0.a:wire[0:7]"), "{s}");
 }

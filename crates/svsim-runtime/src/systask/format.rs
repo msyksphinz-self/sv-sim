@@ -230,8 +230,8 @@ fn push_conv(
             out.push(b' ');
             return Ok(());
         }
-        SysArgValue::Scope(s) => {
-            let p = scope_path(env.design, env.inst, *s, env.names);
+        SysArgValue::Scope { inst, scope } => {
+            let p = scope_path(env.design, *inst, *scope, env.names);
             pad(out, p.as_bytes(), spec.width, spec.left);
             return Ok(());
         }
@@ -312,12 +312,12 @@ fn push_default(env: &FmtEnv<'_>, out: &mut Vec<u8>, radix: FmtRadix, arg: &SysA
             }
         }
         SysArgValue::Str(s) => out.extend_from_slice(s),
-        SysArgValue::Scope(s) => {
-            out.extend_from_slice(scope_path(env.design, env.inst, *s, env.names).as_bytes())
+        SysArgValue::Scope { inst, scope } => {
+            out.extend_from_slice(scope_path(env.design, *inst, *scope, env.names).as_bytes())
         }
         SysArgValue::Empty => out.push(b' '),
-        // 書き戻し・メモリの引数は書式の対象にならない (検証器の規則)。
-        SysArgValue::Out(_) | SysArgValue::Mem(_) => {}
+        // 書き戻し・メモリ・信号の参照の引数は書式の対象にならない (検証器の規則)。
+        SysArgValue::Out(_) | SysArgValue::Mem(_) | SysArgValue::Sig { .. } => {}
     }
 }
 

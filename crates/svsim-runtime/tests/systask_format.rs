@@ -9,7 +9,7 @@ mod harness;
 use harness::*;
 use svsim_common::Idx;
 use svsim_logic::fmt::FmtRadix;
-use svsim_mir::{InstId, MirScopeId, ScopeKind, SysTaskId, TimeExp, VType};
+use svsim_mir::{InstId, MirScopeId, ScopeKind, ScopeRef, SysTaskId, TimeExp, VType};
 use svsim_runtime::systask::format::scope_path;
 use svsim_runtime::{FuncOutcome, Suspend};
 
@@ -478,7 +478,7 @@ fn strobe_with_string_empty_and_scope_slots() {
         v,
         SysArgSlot::Str(StrRange::new(9, 3)),
         SysArgSlot::Empty,
-        SysArgSlot::Scope(MirScopeId::new(0)),
+        SysArgSlot::Scope(ScopeRef::same(MirScopeId::new(0))),
     ];
     let r = run_named(
         d,

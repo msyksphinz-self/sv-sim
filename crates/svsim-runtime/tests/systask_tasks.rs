@@ -161,7 +161,10 @@ fn printtimescale_steps() -> Vec<Step> {
                 MirScopeId::new(0),
                 loc(),
                 None,
-                &[SysArgValue::Scope(MirScopeId::new(0))],
+                &[SysArgValue::Scope {
+                    inst: InstId::new(0),
+                    scope: MirScopeId::new(0),
+                }],
                 &mut [],
             );
             None
@@ -170,24 +173,24 @@ fn printtimescale_steps() -> Vec<Step> {
 }
 
 /// `$printtimescale` (§20.4.1)。書式は `Time scale of (<名前>) is <単位> / <精度>` (暫定。TC70 で記録)。
-/// 名前の表を与えれば名前 (M1-T23)、与えなければ `sym#<番号>`。
+/// 名前の表を与えれば名前 (M1-T23)、与えなければ `sym#<番号>`。スコープの引数はインスタンス付きなので
+/// (M1-T24)、引数ありでもインスタンスの階層名を出す。
 #[test]
 fn printtimescale_output() {
     let (d, names) = Tb::default().timescale(TimeExp(-8), TimeExp::PS).build();
     let top = names.get("top").unwrap().as_u32();
-    let module = names.get("top_mod").unwrap().as_u32();
     let r = run(d, printtimescale_steps(), vec![], &[]);
     assert_eq!(
         r.stdout(),
         format!(
-            "Time scale of (sym#{top}) is 10ns / 1ps\nTime scale of (sym#{module}) is 10ns / 1ps\n"
+            "Time scale of (sym#{top}) is 10ns / 1ps\nTime scale of (sym#{top}) is 10ns / 1ps\n"
         )
     );
     let (d, names) = Tb::default().timescale(TimeExp(-8), TimeExp::PS).build();
     let r = run_named(d, printtimescale_steps(), vec![], &[], names);
     assert_eq!(
         r.stdout(),
-        "Time scale of (top) is 10ns / 1ps\nTime scale of (top_mod) is 10ns / 1ps\n"
+        "Time scale of (top) is 10ns / 1ps\nTime scale of (top) is 10ns / 1ps\n"
     );
 }
 

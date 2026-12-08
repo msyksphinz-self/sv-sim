@@ -34,11 +34,14 @@
 //! - `$dumpvars` の階層の数え方: 名前付きブロック・タスク・関数のスコープも 1 段に数える
 //!   (Icarus の `$dumpvars(1, top)` が関数のスコープを出さないことに合わせた。§21.7.1.2 はモジュールの
 //!   インスタンスで説明しているので要 VCS 確認)。
-//! - `$var` の範囲 (`[7:0]`) と `time` 型は出さない (MIR が宣言の範囲・型の名前を持たない)。
-//!   4 値・符号付き・32 ビットの変数は `integer`、それ以外の変数は `reg`、ネットは `wire`。
-//! - `$dumpvars` の信号の引数 (`$dumpvars(1, top.clk)`) は MIR が信号を特定できないので警告して無視する。
-//!   スコープの引数は特殊化の中のスコープ (`MirScopeId`) で来るので、呼び出したインスタンスから探す
-//!   ([`VcdState::dumpvars`])。
+//! - `$var` の種類と範囲 (§21.7.2.1) は MIR の宣言の情報 ([`svsim_mir::VarDecl`]。M1-T24) から出す
+//!   (`$var reg 8 ! q [7:0] $end`)。ポートコラプスの別名は子の宣言 ([`svsim_mir::SignalAlias::decl`]) で出す
+//!   (Icarus と同じ)。宣言の情報が無い MIR (手で組んだテスト) では推測する: 4 値・符号付き・32 ビットの
+//!   変数は `integer`、それ以外の変数は `reg`、ネットは `wire`、範囲は出さない。
+//! - `$dumpvars` のスコープ・信号の引数は、backend が MIR の参照 ([`svsim_mir::ScopeRef`]・
+//!   [`svsim_mir::SigRef`]) をインスタンスまで解決して渡す ([`DumpTarget`]。M1-T24)。信号の引数は、その
+//!   インスタンスでの名前 (宣言、またはポートコラプスの別名) の変数だけを出す。同じ子のインスタンスの
+//!   2 つのポートが同じ信号にコラプスしている場合は、両方の名前を出す (どちらの名前かを MIR が持たない)。
 //! - unpacked 配列 (メモリ) は出さない (§21.7 の 4 状態 VCD は配列を扱わない。Icarus も出さない)。
 //! - `$dumpoff` の間の値 (§21.7.1.3): オフにした時刻に全変数 `x` を出す (実数・イベントは出さない)。
 //! - 名前の無いスコープ (SV の名前の無い `begin` の中の宣言) は `$scope` を作らず、中の変数は名前のある
@@ -59,7 +62,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use svsim_common::{Idx, Interner, WordArena};
-use svsim_mir::{InstId, MirDesign, MirScopeId, ScopeKind, SignalId, SignalKind, VType};
+use svsim_mir::{InstId, MirDesign, MirScopeId, ScopeKind, SignalId, SignalKind, VType, VarDecl};
 
 use crate::sched::SimTime;
 use crate::systask::format::sym_name;
@@ -362,8 +365,16 @@ fn push_value(out: &mut String, ty: VType, words: &[u64], sig: SignalId, x_all: 
     out.push('\n');
 }
 
-/// `$var` の型の名前とサイズ (§21.7.2.1)。
-fn var_type(kind: SignalKind, ty: VType) -> (&'static str, u32) {
+/// `$var` の型の名前とサイズ (§21.7.2.1)。宣言の情報があればその種類、無ければ推測する。
+fn var_type(decl: Option<&VarDecl>, kind: SignalKind, ty: VType) -> (&'static str, u32) {
+    if let Some(dc) = decl {
+        let size = match ty {
+            VType::Real => 64,
+            VType::Event => 1,
+            t => t.width().unwrap_or(1),
+        };
+        return (dc.var_type.name(), size);
+    }
     match (kind, ty) {
         (_, VType::Event) | (SignalKind::Event, _) => ("event", 1),
         (_, VType::Real) => ("real", 64),
@@ -391,7 +402,13 @@ fn dumpable(design: &MirDesign, sig: SignalId) -> bool {
 #[derive(Clone, Debug)]
 struct VarEntry {
     sig: SignalId,
+    /// この名前が見えるインスタンス (宣言したインスタンス、または別名の子のインスタンス)。
+    inst: InstId,
     name: String,
+    /// 宣言の情報 (別名は子の宣言)。
+    decl: Option<VarDecl>,
+    /// `$dumpvars` が選んだ。
+    selected: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -401,7 +418,6 @@ struct Node {
     name: String,
     vars: Vec<VarEntry>,
     children: Vec<u32>,
-    selected: bool,
 }
 
 /// VCD のスコープの木 (インスタンス + 特殊化の中のスコープ)。
@@ -436,7 +452,6 @@ impl Hier {
                     name,
                     vars: Vec::new(),
                     children: Vec::new(),
-                    selected: false,
                 },
                 info.parent.map(|p| h.module_node(design, p)),
             );
@@ -450,13 +465,19 @@ impl Hier {
             let n = h.scope_node(design, names, info.inst, info.scope);
             h.nodes[n as usize].vars.push(VarEntry {
                 sig,
+                inst: info.inst,
                 name: sym_name(names, info.name),
+                decl: info.decl,
+                selected: false,
             });
-            for &(ai, an) in &info.aliases {
-                let n = h.module_node(design, ai);
+            for a in &info.aliases {
+                let n = h.module_node(design, a.inst);
                 h.nodes[n as usize].vars.push(VarEntry {
                     sig,
-                    name: sym_name(names, an),
+                    inst: a.inst,
+                    name: sym_name(names, a.name),
+                    decl: a.decl,
+                    selected: false,
                 });
             }
         }
@@ -534,7 +555,6 @@ impl Hier {
                     name,
                     vars: Vec::new(),
                     children: Vec::new(),
-                    selected: false,
                 },
                 Some(parent_node),
             );
@@ -548,7 +568,9 @@ impl Hier {
     fn select(&mut self, n: u32, levels: u32) {
         let mut stack = vec![(n, levels)];
         while let Some((n, lv)) = stack.pop() {
-            self.nodes[n as usize].selected = true;
+            for v in &mut self.nodes[n as usize].vars {
+                v.selected = true;
+            }
             if lv == 1 {
                 continue;
             }
@@ -559,13 +581,44 @@ impl Hier {
         }
     }
 
+    /// インスタンス `inst` で見える信号 `sig` の変数を選ぶ (§21.7.1.2 の信号の引数)。宣言した
+    /// インスタンスならその宣言のスコープ、そうでなければ `inst` のモジュールのスコープの別名。
+    /// 選べる変数が無ければ (メモリ・`inst` に見えない信号) 偽。
+    fn select_signal(
+        &mut self,
+        design: &MirDesign,
+        names: Option<&Interner>,
+        inst: InstId,
+        sig: SignalId,
+    ) -> bool {
+        let Some(info) = design.signals.get(sig) else {
+            return false;
+        };
+        if design.insts.get(inst).is_none() {
+            return false;
+        }
+        let n = if info.inst == inst {
+            self.scope_node(design, names, inst, info.scope)
+        } else {
+            self.module_node(design, inst)
+        };
+        let mut found = false;
+        for v in &mut self.nodes[n as usize].vars {
+            if v.sig == sig && v.inst == inst {
+                v.selected = true;
+                found = true;
+            }
+        }
+        found
+    }
+
     /// ノードごとに、部分木に選ばれた変数があるか。子のノードの番号は親より大きい (親を先に作る) ので、
     /// 後ろから 1 回なめれば決まる。
     fn subtree_has_vars(&self) -> Vec<bool> {
         let mut has: Vec<bool> = self
             .nodes
             .iter()
-            .map(|n| n.selected && !n.vars.is_empty())
+            .map(|n| n.vars.iter().any(|v| v.selected))
             .collect();
         for i in (0..self.nodes.len()).rev() {
             debug_assert!(self.nodes[i].children.iter().all(|&c| c as usize > i));
@@ -582,13 +635,19 @@ impl Hier {
         }
         let node = &self.nodes[n as usize];
         let _ = writeln!(out, "$scope {} {} $end", node.kind, node.name);
-        if node.selected {
-            for v in &node.vars {
-                let info = &design.signals[v.sig];
-                let (ty, size) = var_type(info.kind, info.ty);
-                let _ = write!(out, "$var {ty} {size} ");
-                push_code(out, v.sig);
-                let _ = writeln!(out, " {} $end", v.name);
+        for v in node.vars.iter().filter(|v| v.selected) {
+            let info = &design.signals[v.sig];
+            let (ty, size) = var_type(v.decl.as_ref(), info.kind, info.ty);
+            let _ = write!(out, "$var {ty} {size} ");
+            push_code(out, v.sig);
+            // §21.7.2.1: reference ::= identifier | identifier [ msb_index : lsb_index ]
+            match v.decl.and_then(|d| d.range) {
+                Some((m, l)) => {
+                    let _ = writeln!(out, " {} [{m}:{l}] $end", v.name);
+                }
+                None => {
+                    let _ = writeln!(out, " {} $end", v.name);
+                }
             }
         }
         for &c in &node.children {
@@ -601,6 +660,26 @@ impl Hier {
 // ---------------------------------------------------------------------------------------------
 // 状態
 // ---------------------------------------------------------------------------------------------
+
+/// `$dumpvars` の対象 1 個 (§21.7.1.2。backend が MIR の参照を解決したもの。M1-T24)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum DumpTarget {
+    /// インスタンス `inst` の中のスコープ `scope` (`inst` の特殊化のスコープ。モジュールそのものは
+    /// 特殊化の最上位のスコープ)。
+    Scope {
+        /// インスタンス。
+        inst: InstId,
+        /// スコープ。
+        scope: MirScopeId,
+    },
+    /// インスタンス `inst` で見える信号 `sig` (宣言、またはポートコラプスの別名)。
+    Signal {
+        /// インスタンス。
+        inst: InstId,
+        /// 実体の信号。
+        sig: SignalId,
+    },
+}
 
 /// スロットの終わりに処理する `$dumpoff`/`$dumpon`/`$dumpall` (呼んだ順)。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -714,7 +793,7 @@ impl VcdState {
     pub fn dump_all(&mut self, design: &MirDesign, names: Option<&Interner>, file: &str) {
         self.file_name = file.to_string();
         self.file_locked = true;
-        let _ = self.dumpvars(design, names, None, 0, &[]);
+        let _ = self.dumpvars(design, names, 0, &[]);
     }
 
     /// 書き出すファイルの名前 (`$dumpfile` の値、既定は `dump.vcd`)。
@@ -765,22 +844,18 @@ impl VcdState {
         None
     }
 
-    /// `$dumpvars(levels, scopes…)` (§21.7.1.2)。`scopes` が空なら全体 (最上位の全インスタンス)。
-    /// `levels` は 0 が全部、1 がそのスコープの変数だけ。名前付きブロック・タスク・関数のスコープも 1 段に
-    /// 数える (モジュールの説明の §21.7.1.2 と違いうる。Icarus に合わせた。要 VCS 確認)。
-    ///
-    /// スコープは特殊化の中のスコープ (`MirScopeId`) で来るので、インスタンスは次の順で探す:
-    /// 呼び出したインスタンス `caller` の特殊化と同じならそのインスタンス、`caller` の子孫に同じ特殊化の
-    /// インスタンスがあればそれ (複数ならすべて + 警告)、無ければ設計全体から (複数ならすべて + 警告)。
+    /// `$dumpvars(levels, targets…)` (§21.7.1.2)。`targets` が空なら全体 (最上位の全インスタンス)。
+    /// スコープの対象は `levels` 段 (0 が全部、1 がそのスコープの変数だけ)。名前付きブロック・タスク・
+    /// 関数のスコープも 1 段に数える (モジュールの説明の §21.7.1.2 と違いうる。Icarus に合わせた。
+    /// 要 VCS 確認)。信号の対象は `levels` に関係なくその変数だけ。
     ///
     /// 戻り値は警告の文の列 (呼ぶ側が `RT` の警告にする)。
     pub fn dumpvars(
         &mut self,
         design: &MirDesign,
         names: Option<&Interner>,
-        caller: Option<InstId>,
         levels: u32,
-        scopes: &[MirScopeId],
+        targets: &[DumpTarget],
     ) -> Vec<String> {
         let mut warns = Vec::new();
         if self.header_done {
@@ -792,31 +867,41 @@ impl VcdState {
             return warns;
         }
         let hier = self.hier.get_or_insert_with(|| Hier::build(design, names));
-        if scopes.is_empty() {
+        if targets.is_empty() {
             let roots = hier.roots.clone();
             for r in roots {
                 hier.select(r, levels);
             }
         } else {
-            for &s in scopes {
-                let Some(si) = design.scopes.get(s) else {
-                    warns.push(format!("$dumpvars: unknown scope #{}; ignored", s.as_u32()));
-                    continue;
-                };
-                let insts = resolve_insts(design, caller, si.spec);
-                if insts.len() > 1 {
-                    warns.push(format!(
-                        "$dumpvars: scope argument matches {} instances of the same module; \
-                         dumping all of them",
-                        insts.len()
-                    ));
-                }
-                if insts.is_empty() {
-                    warns.push("$dumpvars: scope has no instance; ignored".to_string());
-                }
-                for inst in insts {
-                    let n = hier.scope_node(design, names, inst, s);
-                    hier.select(n, levels);
+            for &t in targets {
+                match t {
+                    DumpTarget::Scope { inst, scope } => {
+                        let ok = design.insts.get(inst).is_some_and(|i| {
+                            design.scopes.get(scope).is_some_and(|s| s.spec == i.spec)
+                        });
+                        if !ok {
+                            warns.push(format!(
+                                "$dumpvars: unknown scope #{} of instance #{}; ignored",
+                                scope.as_u32(),
+                                inst.as_u32()
+                            ));
+                            continue;
+                        }
+                        let n = hier.scope_node(design, names, inst, scope);
+                        hier.select(n, levels);
+                    }
+                    DumpTarget::Signal { inst, sig } => {
+                        if !hier.select_signal(design, names, inst, sig) {
+                            let what = design.signals.get(sig).map_or_else(
+                                || format!("#{}", sig.as_u32()),
+                                |si| sym_name(names, si.name),
+                            );
+                            warns.push(format!(
+                                "$dumpvars: signal {what} cannot be dumped (memory or not visible \
+                                 in the instance); ignored"
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -1030,10 +1115,8 @@ impl VcdState {
         let mut want = vec![false; n];
         if let Some(h) = &self.hier {
             for node in &h.nodes {
-                if node.selected {
-                    for v in &node.vars {
-                        want[v.sig.index()] = true;
-                    }
+                for v in node.vars.iter().filter(|v| v.selected) {
+                    want[v.sig.index()] = true;
                 }
             }
         }
@@ -1110,46 +1193,6 @@ impl VcdState {
             )),
         }
     }
-}
-
-/// `$dumpvars` のスコープの引数の特殊化 `spec` のインスタンス ([`VcdState::dumpvars`] の規則)。
-fn resolve_insts(
-    design: &MirDesign,
-    caller: Option<InstId>,
-    spec: svsim_mir::MirSpecId,
-) -> Vec<InstId> {
-    if let Some(c) = caller {
-        if design.insts.get(c).is_some_and(|i| i.spec == spec) {
-            return vec![c];
-        }
-        let below: Vec<InstId> = design
-            .insts
-            .iter_enumerated()
-            .filter(|(i, info)| info.spec == spec && is_below(design, *i, c))
-            .map(|(i, _)| i)
-            .collect();
-        if !below.is_empty() {
-            return below;
-        }
-    }
-    design
-        .insts
-        .iter_enumerated()
-        .filter(|(_, info)| info.spec == spec)
-        .map(|(i, _)| i)
-        .collect()
-}
-
-/// `inst` が `anc` の (真の) 子孫か。
-fn is_below(design: &MirDesign, inst: InstId, anc: InstId) -> bool {
-    let mut cur = design.insts[inst].parent;
-    while let Some(p) = cur {
-        if p == anc {
-            return true;
-        }
-        cur = design.insts[p].parent;
-    }
-    false
 }
 
 #[cfg(test)]

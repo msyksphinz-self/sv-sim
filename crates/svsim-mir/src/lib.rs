@@ -29,10 +29,11 @@ pub use ids::{
 pub use ir::{
     ArgRange, AutoInfo, AutoPlace, BitSel, Block, Body, CallTarget, CaseKind, CodeRef, DebugInfo,
     DriverInfo, DriverKind, EdgeFilter, Func, FuncKind, InitAction, InitFill, Inst, InstInfo,
-    InstLoc, Lifetime, MirDesign, MirOp, Operand, ParamDir, ParamInfo, ParamPlace, Place, Proc,
-    ProcInst, ProcKind, ReduceOp, ScopeInfo, ScopeKind, Sel, SensItem, SensList, SigPlace,
-    SignalInfo, SignalKind, SlotEntry, SmallArgs, SpecInfo, StaticSensTable, Storage, StrRange,
-    SysArg, SysArgRange, SysArgSlot, TempInfo, Terminator, TimeExp, Timescale,
+    InstLoc, InstTarget, Lifetime, MirDesign, MirOp, Operand, ParamDir, ParamInfo, ParamPlace,
+    Place, Proc, ProcInst, ProcKind, ReduceOp, ScopeInfo, ScopeKind, ScopeRef, Sel, SensItem,
+    SensList, SigPlace, SigRef, SignalAlias, SignalInfo, SignalKind, SlotEntry, SmallArgs,
+    SpecInfo, StaticSensTable, Storage, StrRange, SysArg, SysArgRange, SysArgSlot, TempInfo,
+    Terminator, TimeExp, Timescale, VarDecl, VcdVarType,
 };
 pub use layout::{
     ArrayLayout, ConstEntry, ConstPool, ElemPacking, FRAME_HEADER_WORDS, FrameBuilder,

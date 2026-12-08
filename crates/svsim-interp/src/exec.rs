@@ -77,8 +77,10 @@ pub(crate) enum ArgDesc {
     Val(Val),
     /// 文字列リテラル (本体の `strs` の範囲)。
     Str(StrRange),
-    /// スコープ。
-    Scope(MirScopeId),
+    /// スコープ (インスタンスは解決済み。M1-T24)。
+    Scope(InstId, MirScopeId),
+    /// 信号そのもの (インスタンスと実体は解決済み。M1-T24)。
+    Sig(InstId, SignalId),
     /// 空の引数 (配列全体の値も)。
     Empty,
     /// 書き戻しの引数 (`souts` の番号)。
@@ -222,7 +224,8 @@ fn sys_arg<'a>(ins: &'a [u64], strs: &'a [u8], a: ArgDesc) -> SysArgValue<'a> {
         }),
         // 範囲は検証器が確かめる。
         ArgDesc::Str(r) => SysArgValue::Str(r.get(strs).unwrap_or(&[])),
-        ArgDesc::Scope(s) => SysArgValue::Scope(s),
+        ArgDesc::Scope(inst, scope) => SysArgValue::Scope { inst, scope },
+        ArgDesc::Sig(inst, sig) => SysArgValue::Sig { inst, sig },
         ArgDesc::Empty => SysArgValue::Empty,
         ArgDesc::Out(k) => SysArgValue::Out(k),
         ArgDesc::Mem(sig) => SysArgValue::Mem(sig),
@@ -314,8 +317,9 @@ impl Interp {
         v
     }
 
-    /// システムタスクの値の引数を 1 個読み込む。unpacked 配列全体 (`$dumpvars` の信号等。
-    /// `Sel.elem` が `None` の配列) は値として渡せないので `Empty` にする。
+    /// システムタスクの値の引数を 1 個読み込む。unpacked 配列全体 (no-op のタスクの引数だけ。
+    /// `Sel.elem` が `None` の配列) は値として渡せないので `Empty` にする。信号そのものの引数
+    /// (`$dumpvars(1, top.mem)`) は `SysArg::Sig` で来る (M1-T24)。
     fn sys_operand(&mut self, cx: &RtCtx<'_>, act: &Act, op: &Operand) -> ArgDesc {
         let d = cx.design();
         let whole_array = match op {
@@ -363,7 +367,12 @@ impl Interp {
             let desc = match a {
                 SysArg::Val(op) => self.sys_operand(cx, act, op),
                 SysArg::Str(r) => ArgDesc::Str(*r),
-                SysArg::Scope(sc) => ArgDesc::Scope(*sc),
+                // スコープ・信号の参照は実行しているインスタンスから解決する (`inst_refs`。M1-T24)。
+                SysArg::Scope(sc) => ArgDesc::Scope(d.resolve_inst(act.inst, sc.inst), sc.scope),
+                SysArg::Sig(r) => {
+                    let inst = d.resolve_inst(act.inst, r.inst);
+                    ArgDesc::Sig(inst, d.slot(inst, r.slot).sig)
+                }
                 SysArg::Empty => ArgDesc::Empty,
                 SysArg::Mem(slot) => ArgDesc::Mem(cx.slot(act.inst, *slot).sig),
                 SysArg::Out(p) => {

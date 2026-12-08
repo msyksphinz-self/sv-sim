@@ -575,13 +575,17 @@ pub struct SlotEntry { pub sig: SignalId, pub off: WordOffset }  // off は sign
 pub struct ProcInst { pub proc: ProcId, pub inst: InstId }
 pub struct SignalInfo { pub name: Symbol, pub inst: InstId, pub scope: MirScopeId,
                         pub kind: SignalKind /* Var | Net | Event | SubrStatic */, pub ty: VType, pub storage: Storage,
-                        pub span: Span, pub aliases: Vec<(InstId, Symbol)> /* ポートコラプスで統合した名前 */, pub drivers: Vec<DriverId> }
+                        pub span: Span, pub aliases: Vec<SignalAlias> /* ポートコラプスで統合した名前 */, pub drivers: Vec<DriverId>,
+                        pub decl: Option<VarDecl> /* VCD の $var の種類と範囲 (M1-T24)。None は推測 */ }
+pub struct SignalAlias { pub inst: InstId, pub name: Symbol, pub decl: Option<VarDecl> /* 子の宣言 */ }
+pub struct VarDecl { pub var_type: VcdVarType /* §21.7.2.1 の var_type: Reg, Wire, Integer, Time, Real, Realtime, Event, … */,
+                     pub range: Option<(i64, i64)> /* 宣言の [msb:lsb]。スカラ・実数・イベントは None */ }
 pub struct Storage { pub off: WordOffset, pub array: Option<ArrayLayout> }
 ```
 - **引き方**: `inst_slots[insts[inst].slots.start + slot]`。interp はスレッドの活性化 (§6.3) が持つ `inst` で引く。
 - **`LocalSigId` の番号付け規則** (mirgen が決める。決定的): (1) モジュールの信号の宣言 (変数、ネット、event、ポート) を HIR の宣言順、(2) static なサブルーチンの引数・戻り値・局所変数を `SubrId` 順 × 宣言順、(3) 下向きの階層参照を本体の出現順 (前順) に 1 つずつ。
 - **下向きの階層参照** (`tb.dut.cnt`) も `LocalSigId` を 1 つ使い、インスタンスごとに参照先の実体を `inst_slots` に入れる (ELAB の `Instance.hier_refs` から)。**ポートコラプス**で統合した信号は、子の `LocalSigId` が親の `SignalId` を指すだけで表せる (§5.6)。
-- **下向き階層のサブルーチン呼び出し** (`tb.dut.drive(...)`) は `InstRefId` を `inst_refs` で相手のインスタンスに変え、相手の特殊化の `FuncId` を呼ぶ。
+- **下向き階層のサブルーチン呼び出し** (`tb.dut.drive(...)`) は `InstRefId` を `inst_refs` で相手のインスタンスに変え、相手の特殊化の `FuncId` を呼ぶ。システムタスクのスコープ・信号の引数 (`$dumpvars(1, top.u1)`、`$printtimescale(top.u1)`) も同じ `InstRefId` で相手のインスタンスを指す (`InstTarget`。M1-T24。§5.2)。
 - **規模**: 表の大きさは Σ(インスタンスごとの信号数) 個の `SlotEntry` (8 バイト)。信号 1000 万の設計で約 80 MB。コードは特殊化の数だけ。
 - **`%m` とスコープ**: `ScopeInfo` は特殊化の中の相対スコープ (名前付きブロック、サブルーチン)。`%m` の表示は `insts[inst].hier_name` + 相対スコープの名前 (§6.4)。
 
@@ -610,7 +614,7 @@ pub enum FuncKind {
     SysArgs { sys: SysTaskId, fmt: Option<FmtId>, args: Vec<SysArgSlot> },
 }
 /// M1-T23: 値の引数は一時値に評価し、文字列リテラル・スコープ・空の引数は合成関数の情報として持つ。
-pub enum SysArgSlot { Val { temp: TempId, ty: VType, compare: bool }, Str(StrRange), Scope(MirScopeId), Empty }
+pub enum SysArgSlot { Val { temp: TempId, ty: VType, compare: bool }, Str(StrRange), Scope(ScopeRef), Empty }
 pub struct Body {
     pub blocks: IndexVec<BlockId, Block>, pub entry: BlockId,
     pub temps: IndexVec<TempId, TempInfo>,   // フレームの中のオフセットと型
@@ -620,17 +624,23 @@ pub struct Body {
     pub sys_args: Vec<SysArg>,               // SysTask・SysFunc の引数の列 (SysArgRange で指す。M1-T23)
     pub strs: Vec<u8>,                       // 文字列リテラル (エスケープ処理済み。StrRange で指す。M1-T23)
 }
-/// システムタスク・関数の引数 (M1-T23)。位置ごとの種類はシステムタスクの表 (ArgRule::dir_of → ArgDir::{In, Out, Mem})
+/// システムタスク・関数の引数 (M1-T23)。位置ごとの種類はシステムタスクの表 (ArgRule::dir_of → ArgDir::{In, Out, Mem, Ref})
 /// で決まり、検証器が確かめる (Out は書き戻しの位置にだけ、Mem はメモリの位置にだけ、その位置には必ずそれ。
-/// Mem の信号は unpacked 配列。配列全体の Val は $dumpvars の信号の位置と no-op のタスクだけ)。
+/// Mem の信号は unpacked 配列。Ref (スコープまたは信号の引数: $dumpvars の 2 番目以降、$printtimescale。M1-T24) の
+/// 位置には Scope か Sig、Sig はその位置だけ。配列全体の Val は no-op のタスクだけ)。
 pub enum SysArg {
     Val(Operand),          // 式の値
     Str(StrRange),         // 文字列リテラル (Body.strs)
-    Scope(MirScopeId),     // スコープ ($printtimescale(top.u) 等)
+    Scope(ScopeRef),       // スコープ ($printtimescale(top.u)、$dumpvars(1, top.u) 等。インスタンスの参照付き。M1-T24)
+    Sig(SigRef),           // 信号そのもの ($dumpvars(1, top.clk)。値を読まない。M1-T24)
     Empty,                 // 空の引数 ($display(a,,b))
     Out(Place),            // 書き戻し: $swrite/$sformat の出力先、$random(seed) の seed (inout)、$value$plusargs の変数
     Mem(LocalSigId),       // メモリ全体: $readmemh/b の第 2 引数 (runtime が要素を store で書く)
 }
+/// M1-T24: インスタンスの参照は実行しているインスタンスからの相対 (CallTarget と共通。type CallTarget = InstTarget)。
+pub enum InstTarget { Same, Hier(InstRefId) }       // Hier は inst_refs を引く (MirDesign::resolve_inst)
+pub struct ScopeRef { pub inst: InstTarget, pub scope: MirScopeId }  // scope は相手の特殊化のスコープ
+pub struct SigRef { pub inst: InstTarget, pub slot: LocalSigId }     // slot は相手の特殊化の局所番号 (選択なし)
 pub struct Block { pub insts: Vec<Inst>, pub term: Terminator }
 pub enum Operand { Const(ConstRef), Sig(SigPlace), Temp(TempId), Auto(AutoPlace) }
 pub enum Place { Sig(SigPlace), Temp(TempId), Auto(AutoPlace) }
@@ -904,7 +914,7 @@ impl<B: Backend> Simulation<B> {
 pub struct SimOptions { pub sched_order: SchedOrder /* Fifo | Reverse、§6.5 */, pub fuel: u64, pub max_delta: u64,
                         pub max_call_depth: u32, pub max_frame_words: u64, pub max_time: Option<SimTime> }
 ```
-- **値の型** (N-19。中身は T13 が決めて §6.2 の API とともに固定する): `ValueRef<'a> { ty: VType, words: &'a [u64] }`、`ValueMut<'a> { ty: VType, words: &'a mut [u64] }` は M0 のプレーン分離の配置のまま (4 値は aval/bval の 2 プレーン、2 値は 1 プレーン、実数は 1 ワード)。アリーナ上かフレーム上かは区別しない (呼ぶ側がスライスを渡す)。`SysArgValue<'a>` は `Value(ValueRef)` / `Str(&[u8])` (文字列リテラル) / `Scope(MirScopeId)` (`%m` 用) / `Empty` (`$display(a,,b)` の空の引数) / `Out(usize)` (書き戻しの引数。`outs` の番号) / `Mem(SignalId)` (メモリ全体)。**書き戻しの引数** (M1-T23): backend は書き込み先の今の値を作業領域に読み、`SysOut { value: ValueMut, written: bool }` にして `outs` で渡す。runtime は書いたら `written = true` にし、backend は呼び出しの後で `written` のものだけを書き込み先に書き戻す (信号なら `store` と同じ意味。結果の `dst` より先)。メモリの引数は runtime が `store` で要素を書く。**名前とソースの表** (M1-T23): `Simulation::set_interner(Arc<Interner>)`/`set_source_map(Arc<SourceMap>)` で与える (表示にだけ使い、スナップショット・内容ハッシュに入らない)。与えなければ `sym#<番号>`、`file#<番号>@<バイト位置>`。`SysOutcome` は `Continue` / `Finish { verbosity }` / `Stop` / `Error(RuntimeError)`。
+- **値の型** (N-19。中身は T13 が決めて §6.2 の API とともに固定する): `ValueRef<'a> { ty: VType, words: &'a [u64] }`、`ValueMut<'a> { ty: VType, words: &'a mut [u64] }` は M0 のプレーン分離の配置のまま (4 値は aval/bval の 2 プレーン、2 値は 1 プレーン、実数は 1 ワード)。アリーナ上かフレーム上かは区別しない (呼ぶ側がスライスを渡す)。`SysArgValue<'a>` は `Value(ValueRef)` / `Str(&[u8])` (文字列リテラル) / `Scope { inst: InstId, scope: MirScopeId }` (スコープの引数。backend がインスタンスの参照を解決する。M1-T24) / `Sig { inst: InstId, sig: SignalId }` (信号の引数。`inst` は名前を引くインスタンス。M1-T24) / `Empty` (`$display(a,,b)` の空の引数) / `Out(usize)` (書き戻しの引数。`outs` の番号) / `Mem(SignalId)` (メモリ全体)。**書き戻しの引数** (M1-T23): backend は書き込み先の今の値を作業領域に読み、`SysOut { value: ValueMut, written: bool }` にして `outs` で渡す。runtime は書いたら `written = true` にし、backend は呼び出しの後で `written` のものだけを書き込み先に書き戻す (信号なら `store` と同じ意味。結果の `dst` より先)。メモリの引数は runtime が `store` で要素を書く。**名前とソースの表** (M1-T23): `Simulation::set_interner(Arc<Interner>)`/`set_source_map(Arc<SourceMap>)` で与える (表示にだけ使い、スナップショット・内容ハッシュに入らない)。与えなければ `sym#<番号>`、`file#<番号>@<バイト位置>`。`SysOutcome` は `Continue` / `Finish { verbosity }` / `Stop` / `Error(RuntimeError)`。
 - **Postponed での利用者関数の副作用** (N-7): 合成関数 (`SysArgs`) の本体の禁止事項は検証器 (§5.7) が見るが、そこから呼んだ利用者関数の中の NBA・`->ev` は実行時に到達しうる。上記のとおり `schedule_nba`/`trigger` は Postponed で `RT` エラーを返し、`$finish`/`$stop` は `FuncOutcome` で runtime に伝わる (runtime はそのスロットの残りの Postponed の処理をせずに終える。V-22 と同じ扱い)。
 - **システムタスクの委譲先** (N-9): `RtCtx::sys_task`/`sys_func`/`strobe`/`monitor` と Postponed の手順は、`svsim-runtime::systask` (T16 の担当) の関数に委譲する。委譲先のシグネチャ (`systask::run_postponed` 等) は `RtCtx`・`MirDesign` の型が決まった後でないと書けないので、T1 ではなく **T13 が `systask/mod.rs` にスタブとして確定**させ、T16 が中身を書く。
 - **VCD のフック** (N-10): `store` と NBA の反映で変化した信号を記録する dirty リスト (VCD が有効なときだけ記録し、無効なら費用 0) と、Postponed の最後に VCD を呼ぶフックは T13 が作る。T17 はそれを使うだけ。`$dumpvars` 等 (T16) は `vcd.rs` (T1 のスタブ、T17 の中身) の関数を呼ぶ。
@@ -1006,6 +1016,8 @@ impl Backend for Interp {
 ### 6.7 VCD (`svsim-runtime::vcd`、§21.7)
 - `$dumpfile`、`$dumpvars(levels, scope_or_signal...)` (引数なしは全部)、`$dumpon`/`$dumpoff` (オフの間は x を出す、§21.7.1、未検証)、`$dumpall`、`$dumpflush`、`$dumplimit`。
 - ヘッダ: `$date` (決定性のため固定文字列か省略。`--vcd-date` で現在時刻)、`$version sv-sim <版>`、`$timescale` (全体の精度)、`$scope module` / `$var` (`wire`/`reg`/`integer`/`real`/`event`/`time`、識別子コードは信号の番号から決定的に作る)、`$upscope`、`$enddefinitions`、`$dumpvars` の初期値。ポートコラプスで統合した信号は、各インスタンスのスコープに別名の `$var` として (同じ識別子コードで) 出す。
+- `$var` の種類と範囲 (M1-T24): `SignalInfo.decl` (`VarDecl`) の種類と宣言の範囲で出す (`$var reg 8 ! q [7:0] $end`)。別名は `SignalAlias.decl` (子の宣言。Icarus と同じ)。`decl: None` (手組みの MIR) は推測 (4 値・符号付き 32 ビットの変数は `integer`、他の変数は `reg`、ネットは `wire`、範囲なし)。
+- `$dumpvars` の引数 (M1-T24): スコープは `SysArg::Scope(ScopeRef)`、信号は `SysArg::Sig(SigRef)` で、backend が実行しているインスタンスから相手のインスタンスを解決し (`inst_refs`)、`VcdState::dumpvars(design, names, levels, &[DumpTarget])` (`DumpTarget::Scope { inst, scope }` / `Signal { inst, sig }`) を呼ぶ。信号の引数はそのインスタンスでの名前 (宣言または別名) の変数だけを、`levels` に関係なく出す。
 - 値: 1 ビットは `0!`、ベクタは `b1010 !` (先頭の 0 は省略してよい、§21.7.2、未検証)、実数は `r1.5 !`。
 - **記録の時期**: 各時刻スロットの Postponed で、そのスロットで変化した信号の最終値だけを出す (同じスロット内のグリッチは出さない)。比較は「信号ごとの (時刻、最終値) の列」で行う (§9.3)。
 - CLI の `--vcd <file>` は、設計に `$dumpvars` が無くても全信号を出す (デバッグ用)。

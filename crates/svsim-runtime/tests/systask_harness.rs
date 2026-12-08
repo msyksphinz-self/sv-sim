@@ -106,6 +106,7 @@ impl Tb {
                 span,
                 aliases: vec![],
                 drivers: vec![],
+                decl: None,
             });
         }
         let inst_slots: Vec<SlotEntry> = signals

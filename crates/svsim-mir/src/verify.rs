@@ -18,9 +18,16 @@
 //! - システムタスク・関数の引数の数と書式、`Strobe`/`Monitor` の相手が合成関数であること。
 //! - システムタスク・関数の引数の種類 ([`VerifyErrorKind::SysArgKind`]。M1-T23): [`SysArg::Out`] は表の
 //!   書き戻しの位置 ([`ArgDir::Out`]) にだけ、[`SysArg::Mem`] はメモリの位置 ([`ArgDir::Mem`]) にだけ置き、
-//!   その位置には必ずそれを置く。`Mem` の信号は unpacked 配列。`Scope` はスコープの引数か書式付きの引数、
-//!   `Str` は文字列・書式付き・値の引数、`Empty` は書式付きの引数 (と no-op のタスク) の位置だけ。
-//!   配列全体の `Val` はスコープまたは信号の引数と no-op のタスクだけ。文字列の範囲は `Body::strs` の中。
+//!   その位置には必ずそれを置く。`Mem` の信号は unpacked 配列。スコープまたは信号の引数の位置
+//!   ([`ArgDir::Ref`]。M1-T24) には `Scope` か `Sig` を置き、`Sig` はその位置 (と no-op のタスク) にだけ、
+//!   `Scope` はその位置か書式付きの引数の位置にだけ置く。`Str` は文字列・書式付き・値の引数、`Empty` は
+//!   書式付きの引数 (と no-op のタスク) の位置だけ。配列全体の `Val` は no-op のタスクだけ。文字列の範囲は
+//!   `Body::strs` の中。
+//! - スコープ・信号の引数の参照 ([`ScopeRef`]・[`SigRef`]。M1-T24): `InstTarget::Hier` の番号が特殊化の
+//!   `n_refs` の中、相手のインスタンスの特殊化がどのインスタンスから見ても同じで、スコープはその特殊化の
+//!   スコープ、局所番号はその特殊化の `n_slots` の中。
+//! - 信号の宣言の情報 ([`VarDecl`]。M1-T24): 範囲の幅が型の幅と同じ、`event` は event の信号だけ、
+//!   `real`/`realtime` は実数の信号だけ。ポートコラプスの別名のインスタンスが範囲の中。
 //! - 書式付きの引数を取るタスク (表示系、`$swrite`、`$sformat`、`$strobe`/`$monitor` の合成関数) は
 //!   `FormatSpec` を持つ ([`VerifyErrorKind::SysCallArgs`])。例外は書式の引数が文字列リテラルでない
 //!   `$sformat` (§21.3.3。実行時に解析する) で、このときは `fmt: None` でなければならない。
@@ -34,9 +41,9 @@ use svsim_common::{Idx, IndexVec};
 use crate::ids::{BlockId, LocalSigId, MirSpecId, SensId, TempId};
 use crate::ids::{FmtId, MirScopeId};
 use crate::ir::{
-    AutoPlace, BitSel, Body, CallTarget, CodeRef, FuncKind, InitAction, Inst, Lifetime, MirDesign,
-    MirOp, Operand, ParamPlace, Place, ProcKind, Sel, SigPlace, SignalKind, StrRange, SysArg,
-    SysArgSlot, Terminator,
+    AutoPlace, BitSel, Body, CallTarget, CodeRef, FuncKind, InitAction, Inst, InstTarget, Lifetime,
+    MirDesign, MirOp, Operand, ParamPlace, Place, ProcKind, ScopeRef, Sel, SigPlace, SigRef,
+    SignalKind, StrRange, SysArg, SysArgSlot, Terminator, VarDecl, VcdVarType,
 };
 use crate::layout::{ArrayLayout, FRAME_HEADER_WORDS};
 use crate::systask::{ArgDir, ArgKind, ArgRule, Support, SysTaskId, TaskExec};
@@ -446,6 +453,30 @@ fn check_op(op: MirOp, a: &[VType], res: VType) -> Result<(), String> {
     }
 }
 
+/// 宣言の情報が型と合うか (M1-T24)。
+fn decl_ok(dc: &VarDecl, ty: VType) -> Result<(), String> {
+    let is_event = dc.var_type == VcdVarType::Event;
+    if is_event != (ty == VType::Event) {
+        return Err(format!("var type {:?} with type {ty}", dc.var_type));
+    }
+    let is_real = matches!(dc.var_type, VcdVarType::Real | VcdVarType::Realtime);
+    if is_real != (ty == VType::Real) {
+        return Err(format!("var type {:?} with type {ty}", dc.var_type));
+    }
+    if let Some(w) = dc.range_width() {
+        match ty.width() {
+            Some(tw) if u64::from(tw) == w => {}
+            _ => {
+                return Err(format!(
+                    "range {:?} (width {w}) does not match type {ty}",
+                    dc.range
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl<'a> Verifier<'a> {
     fn err_at(
         &mut self,
@@ -553,6 +584,24 @@ impl<'a> Verifier<'a> {
                     S,
                     format!("signal{} kind {:?} with type {}", i.as_u32(), s.kind, s.ty),
                 );
+            }
+            if let Some(dc) = &s.decl
+                && let Err(e) = decl_ok(dc, s.ty)
+            {
+                self.derr(S, format!("signal{} decl: {e}", i.as_u32()));
+            }
+            for (k, a) in s.aliases.iter().enumerate() {
+                if a.inst.index() >= d.insts.len() {
+                    self.derr(
+                        R,
+                        format!("signal{} alias {k} inst out of range", i.as_u32()),
+                    );
+                }
+                if let Some(dc) = &a.decl
+                    && let Err(e) = decl_ok(dc, s.ty)
+                {
+                    self.derr(S, format!("signal{} alias {k} decl: {e}", i.as_u32()));
+                }
             }
         }
         for (i, s) in d.inst_slots.iter().enumerate() {
@@ -1021,12 +1070,8 @@ impl<'a> Verifier<'a> {
                         }
                     }
                     SysArgSlot::Scope(sc) => {
-                        if !self.scope_ok(sc) {
-                            self.err_at(
-                                None,
-                                VerifyErrorKind::OutOfRange,
-                                format!("func{}: SysArgs scope out of range", fid.as_u32()),
-                            );
+                        if let Err((k, e)) = self.scope_ref_ok(f.spec, sc) {
+                            self.err_at(None, k, format!("func{}: SysArgs {e}", fid.as_u32()));
                         }
                     }
                     SysArgSlot::Empty => {}
@@ -1335,6 +1380,96 @@ impl<'a> Verifier<'a> {
         s.index() < self.d.scopes.len()
     }
 
+    /// 特殊化 `spec` の本体から見た参照 `t` の相手の特殊化 (M1-T24)。`Hier` は `spec` の全インスタンス
+    /// から見た相手が同じ特殊化であること。`spec` のインスタンスが無ければ `Ok(None)` (検査を省く)。
+    fn target_spec(
+        &self,
+        spec: MirSpecId,
+        t: InstTarget,
+    ) -> Result<Option<MirSpecId>, (VerifyErrorKind, String)> {
+        let d = self.d;
+        match t {
+            InstTarget::Same => Ok(Some(spec)),
+            InstTarget::Hier(r) => {
+                if r.as_u32() >= d.specs[spec].n_refs {
+                    return Err((
+                        VerifyErrorKind::OutOfRange,
+                        format!("inst ref r{} out of range", r.as_u32()),
+                    ));
+                }
+                let mut found: Option<MirSpecId> = None;
+                for (iid, inst) in d.insts.iter_enumerated() {
+                    if inst.spec != spec {
+                        continue;
+                    }
+                    let k = (inst.refs.start + r.as_u32()) as usize;
+                    // 表の範囲の誤りは表の検査が報告する。
+                    let Some(ts) = d
+                        .inst_refs
+                        .get(k)
+                        .and_then(|&t| d.insts.get(t))
+                        .map(|t| t.spec)
+                    else {
+                        continue;
+                    };
+                    match found {
+                        None => found = Some(ts),
+                        Some(f) if f != ts => {
+                            return Err((
+                                VerifyErrorKind::Structure,
+                                format!(
+                                    "inst{}: ref r{} targets an instance of another spec than \
+                                     other instances do",
+                                    iid.as_u32(),
+                                    r.as_u32()
+                                ),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(found)
+            }
+        }
+    }
+
+    /// スコープの引数 (M1-T24): スコープが範囲の中で、相手のインスタンスの特殊化のスコープ。
+    fn scope_ref_ok(&self, spec: MirSpecId, r: ScopeRef) -> Result<(), (VerifyErrorKind, String)> {
+        if !self.scope_ok(r.scope) {
+            return Err((VerifyErrorKind::OutOfRange, "scope out of range".into()));
+        }
+        if let Some(ts) = self.target_spec(spec, r.inst)?
+            && self.d.scopes[r.scope].spec != ts
+        {
+            return Err((
+                VerifyErrorKind::Structure,
+                format!(
+                    "scope{} is not a scope of the target instance's spec{}",
+                    r.scope.as_u32(),
+                    ts.as_u32()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// 信号の引数 (M1-T24): 局所番号が相手のインスタンスの特殊化の `n_slots` の中。
+    fn sig_ref_ok(&self, spec: MirSpecId, r: SigRef) -> Result<(), (VerifyErrorKind, String)> {
+        if let Some(ts) = self.target_spec(spec, r.inst)?
+            && r.slot.as_u32() >= self.d.specs[ts].n_slots
+        {
+            return Err((
+                VerifyErrorKind::OutOfRange,
+                format!(
+                    "slot s{} out of range of the target spec{}",
+                    r.slot.as_u32(),
+                    ts.as_u32()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// システムタスク・関数の引数の列を検査する (M1-T23)。戻り値は各引数の値の型
     /// (`Val` と `Out` だけ。他は `None`)。
     fn check_sys_args(
@@ -1364,19 +1499,28 @@ impl<'a> Verifier<'a> {
                     format!("{name}: argument {i} cannot be {what} (expects {kind:?})"),
                 )
             };
-            // 書き戻し・メモリの位置には必ずそれを置く。
+            // 書き戻し・メモリ・参照の位置には必ずそれを置く。
             match (dir, a) {
-                (Some(ArgDir::Out), SysArg::Out(_)) | (Some(ArgDir::Mem), SysArg::Mem(_)) => {}
+                (Some(ArgDir::Out), SysArg::Out(_))
+                | (Some(ArgDir::Mem), SysArg::Mem(_))
+                | (Some(ArgDir::Ref), SysArg::Scope(_) | SysArg::Sig(_)) => {}
                 (Some(ArgDir::Out), _) => bad(self, "an input (needs SysArg::Out)"),
                 (Some(ArgDir::Mem), _) => bad(self, "an input (needs SysArg::Mem)"),
+                (Some(ArgDir::Ref), _) if !noop => {
+                    bad(self, "a value (needs SysArg::Scope or SysArg::Sig)")
+                }
                 (_, SysArg::Out(_)) => bad(self, "an output (SysArg::Out)"),
                 (_, SysArg::Mem(_)) => bad(self, "a memory (SysArg::Mem)"),
+                (_, SysArg::Sig(_)) if !noop => bad(self, "a signal reference (SysArg::Sig)"),
                 _ => {}
             }
             let ty = match a {
-                SysArg::Val(o) => {
-                    let allow_array = noop || kind == Some(ArgKind::ScopeOrSignal);
-                    self.operand_ty(cx, o, allow_array)
+                SysArg::Val(o) => self.operand_ty(cx, o, noop),
+                SysArg::Sig(r) => {
+                    if let Err((k, e)) = self.sig_ref_ok(cx.spec, *r) {
+                        self.err_at(Some(cx), k, format!("{name}: argument {i}: {e}"));
+                    }
+                    None
                 }
                 SysArg::Out(p) => self.place_ty(cx, p),
                 SysArg::Str(r) => {
@@ -1394,8 +1538,8 @@ impl<'a> Verifier<'a> {
                     None
                 }
                 SysArg::Scope(sc) => {
-                    if !self.scope_ok(*sc) {
-                        self.err_at(Some(cx), K::OutOfRange, "scope out of range");
+                    if let Err((k, e)) = self.scope_ref_ok(cx.spec, *sc) {
+                        self.err_at(Some(cx), k, format!("{name}: argument {i}: {e}"));
                     }
                     let ok =
                         noop || matches!(kind, Some(ArgKind::ScopeOrSignal | ArgKind::Formatted));

@@ -39,7 +39,10 @@ type E = Rc<dyn Fn(&RtCtx<'_>) -> V>;
 enum Arg {
     Int(i64),
     Str(&'static str),
-    Scope(u32),
+    /// (インスタンス, スコープ): backend が解決した後のスコープの引数 (M1-T24)。
+    Scope(u32, u32),
+    /// (インスタンス, 信号): backend が解決した後の信号の引数 (M1-T24)。
+    Sig(u32, u32),
 }
 
 #[derive(Clone)]
@@ -156,7 +159,14 @@ impl Backend for Mock {
                         .map(|(a, w)| match a {
                             Arg::Int(_) => SysArgValue::Value(ValueRef::new(VType::INTEGER, w)),
                             Arg::Str(s) => SysArgValue::Str(s.as_bytes()),
-                            Arg::Scope(s) => SysArgValue::Scope(MirScopeId::new(*s as usize)),
+                            Arg::Scope(i, s) => SysArgValue::Scope {
+                                inst: InstId::new(*i as usize),
+                                scope: MirScopeId::new(*s as usize),
+                            },
+                            Arg::Sig(i, g) => SysArgValue::Sig {
+                                inst: InstId::new(*i as usize),
+                                sig: SignalId::new(*g as usize),
+                            },
                         })
                         .collect();
                     let loc = InstLoc {
@@ -213,8 +223,10 @@ struct SigDef {
     scope: Option<u32>,
     kind: SignalKind,
     ty: VType,
-    aliases: Vec<(u32, &'static str)>,
+    aliases: Vec<(u32, &'static str, Option<VarDecl>)>,
     array: bool,
+    /// 宣言の情報 (M1-T24)。
+    decl: Option<VarDecl>,
 }
 
 struct ProcDef {
@@ -265,6 +277,7 @@ impl Tb {
             ty,
             aliases: vec![],
             array: false,
+            decl: None,
         });
         (self.sigs.len() - 1) as u32
     }
@@ -272,7 +285,15 @@ impl Tb {
         self.sig(name, inst, SignalKind::Var, ty)
     }
     fn alias(&mut self, sig: u32, inst: u32, name: &'static str) {
-        self.sigs[sig as usize].aliases.push((inst, name));
+        self.sigs[sig as usize].aliases.push((inst, name, None));
+    }
+    /// 宣言の情報付きの別名 (子の宣言。M1-T24)。
+    fn alias_decl(&mut self, sig: u32, inst: u32, name: &'static str, d: VarDecl) {
+        self.sigs[sig as usize].aliases.push((inst, name, Some(d)));
+    }
+    /// 宣言の情報を付ける (M1-T24)。
+    fn decl(&mut self, sig: u32, d: VarDecl) {
+        self.sigs[sig as usize].decl = Some(d);
     }
     fn proc(&mut self, inst: u32, kind: ProcKind, prog: Vec<Op>) -> u32 {
         self.procs.push(ProcDef { inst, kind, prog });
@@ -373,9 +394,14 @@ impl Tb {
                 aliases: s
                     .aliases
                     .iter()
-                    .map(|&(i, a)| (InstId::new(i as usize), names.intern(a)))
+                    .map(|&(i, a, decl)| SignalAlias {
+                        inst: InstId::new(i as usize),
+                        name: names.intern(a),
+                        decl,
+                    })
                     .collect(),
                 drivers: vec![],
+                decl: s.decl,
             });
         }
         // インスタンス (局所番号は全信号の恒等)。
@@ -761,7 +787,7 @@ fn dumpvars_scope_and_levels() {
     tb.proc(
         top,
         ProcKind::Initial,
-        vec![dumpvars(vec![Arg::Int(1), Arg::Scope(1)]), Op::Done],
+        vec![dumpvars(vec![Arg::Int(1), Arg::Scope(1, 1)]), Op::Done],
     );
     let r = run(tb.build());
     let f = r.file("dump.vcd");
@@ -793,7 +819,7 @@ $upscope $end"
     tb.proc(
         top,
         ProcKind::Initial,
-        vec![dumpvars(vec![Arg::Int(2), Arg::Scope(1)]), Op::Done],
+        vec![dumpvars(vec![Arg::Int(2), Arg::Scope(1, 1)]), Op::Done],
     );
     let f = run(tb.build()).file("dump.vcd");
     let vars: Vec<&str> = f.lines().filter(|l| l.starts_with("$var")).collect();
@@ -807,44 +833,345 @@ $upscope $end"
     );
 }
 
-/// 同じモジュールの 2 つのインスタンス: スコープの引数は呼んだインスタンスから決める。
+/// 同じモジュール (特殊化) の 2 つのインスタンス: スコープの引数はインスタンス付きで来るので
+/// (`SysArgValue::Scope { inst, scope }`。M1-T24)、指したインスタンスだけを出す (警告なし)。
 #[test]
-fn dumpvars_scope_of_shared_module_resolves_from_caller() {
-    let mut tb = Tb::default();
-    let top = tb.inst("top", None);
-    let u1 = tb.inst("top.u1", Some(top));
-    let u2 = tb.inst_shared("top.u2", Some(top), u1);
-    tb.var("x1", u1, L1);
-    tb.var("x2", u2, L1);
-    // u1 の中から自分のモジュール (MirScopeId 1) を指す。
-    tb.proc(
-        u1,
-        ProcKind::Initial,
-        vec![dumpvars(vec![Arg::Int(0), Arg::Scope(1)]), Op::Done],
-    );
-    let r = run(tb.build());
+fn dumpvars_scope_of_shared_module_selects_the_given_instance() {
+    let mk = |target: u32| {
+        let mut tb = Tb::default();
+        let top = tb.inst("top", None);
+        let u1 = tb.inst("top.u1", Some(top));
+        let u2 = tb.inst_shared("top.u2", Some(top), u1);
+        tb.var("a", top, L1); // 0
+        tb.var("x1", u1, L1); // 1
+        tb.var("x2", u2, L1); // 2
+        // 特殊化のモジュールのスコープは u1 と u2 で同じ MirScopeId 1。
+        tb.proc(
+            top,
+            ProcKind::Initial,
+            vec![dumpvars(vec![Arg::Int(0), Arg::Scope(target, 1)]), Op::Done],
+        );
+        run(tb.build())
+    };
+    let r = mk(2);
     let f = r.file("dump.vcd");
-    assert!(f.contains("$scope module u1 $end\n$var reg 1 ! x1 $end"));
-    assert!(!f.contains("u2"));
+    assert!(
+        f.contains("$scope module top $end\n$scope module u2 $end\n$var reg 1 # x2 $end\n$upscope $end\n$upscope $end\n"),
+        "{f}"
+    );
+    assert!(!f.contains("u1") && !f.contains(" a "), "{f}");
+    assert!(r.out.diags().is_empty(), "{:?}", r.out.diags());
+    let r = mk(1);
+    let f = r.file("dump.vcd");
+    assert!(
+        f.contains("$scope module u1 $end\n$var reg 1 \" x1 $end"),
+        "{f}"
+    );
+    assert!(!f.contains("u2"), "{f}");
     assert!(r.out.diags().is_empty());
-    // top から指すと 2 つに当たる: 両方を出して警告。
+}
+
+/// `$dumpvars(1, top.clk)` (§21.7.1.2): 信号の引数はその変数だけを出す (M1-T24)。別名の信号は
+/// 指したインスタンスの名前で、名前付きブロックの変数はそのスコープの中に出す。
+#[test]
+fn dumpvars_signal_arguments() {
+    let header = |f: &str| -> String {
+        f.lines()
+            .filter(|l| {
+                l.starts_with("$scope") || l.starts_with("$var") || l.starts_with("$upscope")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    // top.clk と top.cnt (levels は信号には効かない)。
+    let r = run(small(vec![
+        dumpvars(vec![Arg::Int(1), Arg::Sig(0, 0), Arg::Sig(0, 1)]),
+        Op::Set(0, k(1)),
+        Op::Set(4, k(3)),
+        Op::Delay(1),
+        Op::Set(0, k(0)),
+        Op::Set(4, k(4)),
+        Op::Done,
+    ]));
+    assert!(r.out.diags().is_empty(), "{:?}", r.out.diags());
+    let f = r.file("dump.vcd");
+    assert_eq!(
+        header(&f),
+        "$scope module top $end\n$var reg 1 ! clk $end\n$var reg 4 \" cnt $end\n$upscope $end"
+    );
+    // 選んでいない信号 (i) の変化は出ない。
+    assert!(r.body("dump.vcd").ends_with("#1\n0!\n"), "{f}");
+    // top.u.q (ポートコラプスの別名) は u の中に q として。top.w としては出ない。
+    let f = run(small(vec![
+        dumpvars(vec![Arg::Int(0), Arg::Sig(1, 5)]),
+        Op::Done,
+    ]))
+    .file("dump.vcd");
+    assert_eq!(
+        header(&f),
+        "$scope module top $end\n$scope module u $end\n$var wire 4 & q $end\n$upscope $end\n$upscope $end"
+    );
+    // top.w は top の中に w として。
+    let f = run(small(vec![
+        dumpvars(vec![Arg::Int(0), Arg::Sig(0, 5)]),
+        Op::Done,
+    ]))
+    .file("dump.vcd");
+    assert_eq!(
+        header(&f),
+        "$scope module top $end\n$var wire 4 & w $end\n$upscope $end"
+    );
+    // 名前付きブロックの変数 top.blk.t。
+    let f = run(small(vec![
+        dumpvars(vec![Arg::Int(0), Arg::Sig(0, 6)]),
+        Op::Done,
+    ]))
+    .file("dump.vcd");
+    assert_eq!(
+        header(&f),
+        "$scope module top $end\n$scope begin blk $end\n$var reg 1 ' t $end\n$upscope $end\n$upscope $end"
+    );
+    // スコープと信号の混在: top.u の全部 + top.clk。
+    let f = run(small(vec![
+        dumpvars(vec![Arg::Int(1), Arg::Scope(1, 1), Arg::Sig(0, 0)]),
+        Op::Done,
+    ]))
+    .file("dump.vcd");
+    assert_eq!(
+        header(&f),
+        "$scope module top $end\n$var reg 1 ! clk $end\n$scope module u $end\n$var wire 4 & q $end\n\
+$var reg 8 ( own $end\n$upscope $end\n$upscope $end"
+    );
+    // メモリ (top.mem) と、そのインスタンスに見えない信号 (u から top.clk) は警告して無視する。
+    let r = run(small(vec![
+        dumpvars(vec![
+            Arg::Int(1),
+            Arg::Sig(0, 8),
+            Arg::Sig(1, 0),
+            Arg::Sig(0, 1),
+        ]),
+        Op::Done,
+    ]));
+    let d = r.out.diags();
+    assert_eq!(d.len(), 2, "{d:?}");
+    assert!(d.iter().all(|x| x.code.0 == "RT0108"), "{d:?}");
+    assert_eq!(
+        header(&r.file("dump.vcd")),
+        "$scope module top $end\n$var reg 4 \" cnt $end\n$upscope $end"
+    );
+}
+
+fn decl(t: VcdVarType, range: Option<(i64, i64)>) -> VarDecl {
+    VarDecl { var_type: t, range }
+}
+
+/// `reg [w-1:0]` (w = 1 はスカラで範囲なし)。
+fn reg(w: i64) -> VarDecl {
+    decl(VcdVarType::Reg, (w > 1).then_some((w - 1, 0)))
+}
+
+/// `wire [w-1:0]` (w = 1 はスカラで範囲なし)。
+fn wire(w: i64) -> VarDecl {
+    decl(VcdVarType::Wire, (w > 1).then_some((w - 1, 0)))
+}
+
+/// §21.7.2.1: `$var` の種類と範囲は宣言の情報から (`$var reg 8 ! q [7:0] $end`。M1-T24)。
+/// ポートコラプスの別名は子の宣言の種類と範囲で出す (Icarus と同じ)。
+#[test]
+fn var_declarations_with_types_and_ranges() {
     let mut tb = Tb::default();
     let top = tb.inst("top", None);
-    let u1 = tb.inst("top.u1", Some(top));
-    let u2 = tb.inst_shared("top.u2", Some(top), u1);
-    tb.var("x1", u1, L1);
-    tb.var("x2", u2, L1);
-    tb.proc(
-        top,
-        ProcKind::Initial,
-        vec![dumpvars(vec![Arg::Int(0), Arg::Scope(1)]), Op::Done],
-    );
+    let u = tb.inst("top.u", Some(top));
+    let q = tb.var("q", top, L8); // 0: reg [7:0] q
+    tb.decl(q, reg(8));
+    let b = tb.var("b", top, L4); // 1: reg [0:3] b
+    tb.decl(b, decl(VcdVarType::Reg, Some((0, 3))));
+    let i = tb.var("i", top, VType::INTEGER); // 2: integer i
+    tb.decl(i, decl(VcdVarType::Integer, Some((31, 0))));
+    let t = tb.var("t", top, VType::TIME); // 3: time t
+    tb.decl(t, decl(VcdVarType::Time, Some((63, 0))));
+    let r = tb.var("r", top, VType::Real); // 4: real r
+    tb.decl(r, decl(VcdVarType::Real, None));
+    let rt = tb.var("rt", top, VType::Real); // 5: realtime rt
+    tb.decl(rt, decl(VcdVarType::Realtime, None));
+    let ev = tb.sig("ev", top, SignalKind::Event, VType::Event); // 6: event ev
+    tb.decl(ev, decl(VcdVarType::Event, None));
+    // 7: wire [3:0] w。子 u の `output reg [3:0] o` とコラプス (子の宣言は reg)。
+    let w = tb.sig("w", top, SignalKind::Net, L4);
+    tb.decl(w, wire(4));
+    tb.alias_decl(w, u, "o", reg(4));
+    // 8: wire c。子 u の `input c` (wire) とコラプス。宣言の情報の無い別名は推測 (wire)。
+    let c = tb.sig("c", top, SignalKind::Net, L1);
+    tb.decl(c, wire(1));
+    tb.alias(c, u, "c");
+    // 9: reg [1:1] s1 (1 ビットでも範囲を書けば出す)。
+    let s1 = tb.var("s1", top, L1);
+    tb.decl(s1, decl(VcdVarType::Reg, Some((1, 1))));
+    // 10: 宣言の情報の無い 4 値 32 ビット符号付きの変数 (推測で integer、範囲なし)。
+    tb.var("g", top, VType::INTEGER);
+    tb.proc(top, ProcKind::Initial, vec![dumpvars(vec![]), Op::Done]);
     let r = run(tb.build());
+    assert!(r.out.diags().is_empty(), "{:?}", r.out.diags());
     let f = r.file("dump.vcd");
-    assert!(f.contains("u1") && f.contains("u2"));
-    let d = r.out.diags();
-    assert_eq!(d.len(), 1);
-    assert_eq!(d[0].code.0, "RT0108");
+    let header: Vec<&str> = f
+        .lines()
+        .filter(|l| l.starts_with("$scope") || l.starts_with("$var") || l.starts_with("$upscope"))
+        .collect();
+    assert_eq!(
+        header,
+        [
+            "$scope module top $end",
+            "$var reg 8 ! q [7:0] $end",
+            "$var reg 4 \" b [0:3] $end",
+            "$var integer 32 # i [31:0] $end",
+            "$var time 64 $ t [63:0] $end",
+            "$var real 64 % r $end",
+            "$var realtime 64 & rt $end",
+            "$var event 1 ' ev $end",
+            "$var wire 4 ( w [3:0] $end",
+            "$var wire 1 ) c $end",
+            "$var reg 1 * s1 [1:1] $end",
+            "$var integer 32 + g $end",
+            "$scope module u $end",
+            "$var reg 4 ( o [3:0] $end",
+            "$var wire 1 ) c $end",
+            "$upscope $end",
+            "$upscope $end",
+        ]
+    );
+}
+
+/// `$var` の行を (種類, 幅, 名前, 範囲) にする (識別子コードを除く。比較用)。
+fn var_key(line: &str) -> String {
+    let t: Vec<&str> = line.split_whitespace().collect();
+    assert_eq!(t[0], "$var");
+    assert_eq!(*t.last().unwrap(), "$end");
+    let mut k = vec![t[1], t[2]];
+    k.extend_from_slice(&t[4..t.len() - 1]);
+    k.join(" ")
+}
+
+/// VCD のヘッダの (スコープの行の列, `$var` の行 (識別子コードを除く) の並べ替えた列)。
+/// Icarus の `$var` の順 (ネットが先、変数は名前の順) は sv-sim (`SignalId` 順) と違うので並べ替えて比べる。
+fn header_shape(text: &str) -> (Vec<String>, Vec<String>) {
+    let end = text.find("$enddefinitions").expect("no $enddefinitions");
+    let mut scopes = Vec::new();
+    let mut vars = Vec::new();
+    for l in text[..end].lines() {
+        let l = l.trim();
+        if l.starts_with("$scope") || l.starts_with("$upscope") {
+            scopes.push(l.to_string());
+        } else if l.starts_with("$var") {
+            vars.push(var_key(l));
+        }
+    }
+    vars.sort();
+    (scopes, vars)
+}
+
+/// 設計集の VCD の設計 (`$dumpvars(1, top)`) の最上位の宣言を、mirgen が作るはずの宣言の情報付きで並べ、
+/// ヘッダ (スコープと `$var` の種類・幅・名前・範囲) が Icarus の期待 VCD と同じになる (§21.7.2.1、
+/// M1-T24)。子のインスタンスとその別名は `$dumpvars(1, top)` では出ない。
+#[test]
+fn design_headers_match_icarus() {
+    type D = (&'static str, bool, i64);
+    // (名前, ネットか, 幅)
+    let designs: [(&str, &str, Vec<D>); 4] = [
+        (
+            "counter_async_updown",
+            include_str!("../../../tests/designs/counter_async_updown/expected.vcd.icarus"),
+            vec![
+                ("clk", false, 1),
+                ("rst_n", false, 1),
+                ("en", false, 1),
+                ("up", false, 1),
+                ("load", false, 1),
+                ("d", false, 8),
+                ("q", true, 8),
+                ("zero", true, 1),
+                ("n", false, 4),
+            ],
+        ),
+        (
+            "fsm_seq_detect",
+            include_str!("../../../tests/designs/fsm_seq_detect/expected.vcd.icarus"),
+            vec![
+                ("clk", false, 1),
+                ("rst", false, 1),
+                ("din", false, 1),
+                ("hit_moore", true, 1),
+                ("hit_mealy", true, 1),
+                ("stream", false, 24),
+                ("k", false, 5),
+                ("count", false, 8),
+            ],
+        ),
+        (
+            "lfsr",
+            include_str!("../../../tests/designs/lfsr/expected.vcd.icarus"),
+            vec![
+                ("clk", false, 1),
+                ("load", false, 1),
+                ("seed16", false, 16),
+                ("seed8", false, 8),
+                ("r16", true, 16),
+                ("r8", true, 8),
+                ("par16", true, 1),
+                ("k", false, 6),
+            ],
+        ),
+        (
+            "fifo_sync",
+            include_str!("../../../tests/designs/fifo_sync/expected.vcd.icarus"),
+            vec![
+                ("clk", false, 1),
+                ("rst", false, 1),
+                ("wr", false, 1),
+                ("rd", false, 1),
+                ("din", false, 8),
+                ("dout", true, 8),
+                ("full", true, 1),
+                ("empty", true, 1),
+            ],
+        ),
+    ];
+    for (name, expected, sigs) in designs {
+        let mut tb = Tb::default();
+        let top = tb.inst("top", None);
+        let child = tb.inst("top.u_child", Some(top));
+        for &(n, net, w) in &sigs {
+            let ty = VType::int(w as u32, false, true);
+            let s = if net {
+                let s = tb.sig(n, top, SignalKind::Net, ty);
+                tb.decl(s, wire(w));
+                s
+            } else {
+                let s = tb.var(n, top, ty);
+                tb.decl(s, reg(w));
+                s
+            };
+            // 子のポートとコラプスした別名 (level 1 では出ない)。
+            tb.alias_decl(s, child, n, wire(w));
+        }
+        tb.var("own", child, L8);
+        tb.proc(
+            top,
+            ProcKind::Initial,
+            vec![
+                Op::Sys(SysTaskId::DumpFile, vec![Arg::Str("dump.vcd")]),
+                dumpvars(vec![Arg::Int(1), Arg::Scope(0, 0)]),
+                Op::Done,
+            ],
+        );
+        let r = run(tb.build());
+        assert!(r.out.diags().is_empty(), "{name}: {:?}", r.out.diags());
+        let ours = r.file("dump.vcd");
+        assert_eq!(
+            header_shape(&ours),
+            header_shape(expected),
+            "{name}\n--- sv-sim ---\n{ours}"
+        );
+    }
 }
 
 /// `$dumpoff`/`$dumpon` (§21.7.1.3): オフの時刻に全変数 x (実数・イベントは出さない)、オフの間の変化は
@@ -968,7 +1295,7 @@ fn no_opener_means_no_output() {
 #[test]
 fn late_dumpfile_and_dumpvars_warn() {
     let r = run(small(vec![
-        dumpvars(vec![Arg::Int(1), Arg::Scope(0)]),
+        dumpvars(vec![Arg::Int(1), Arg::Scope(0, 0)]),
         Op::Delay(1),
         Op::Sys(SysTaskId::DumpFile, vec![Arg::Str("x.vcd")]),
         dumpvars(vec![]),
@@ -1158,8 +1485,8 @@ fn multiple_dumpvars_in_one_slot_are_unioned() {
         top,
         ProcKind::Initial,
         vec![
-            dumpvars(vec![Arg::Int(1), Arg::Scope(1)]),
-            dumpvars(vec![Arg::Int(1), Arg::Scope(0)]),
+            dumpvars(vec![Arg::Int(1), Arg::Scope(1, 1)]),
+            dumpvars(vec![Arg::Int(1), Arg::Scope(0, 0)]),
             Op::Done,
         ],
     );
@@ -1293,7 +1620,7 @@ fn function_scopes_are_a_level() {
         tb.proc(
             top,
             ProcKind::Initial,
-            vec![dumpvars(vec![Arg::Int(levels), Arg::Scope(0)]), Op::Done],
+            vec![dumpvars(vec![Arg::Int(levels), Arg::Scope(0, 0)]), Op::Done],
         );
         tb.build()
     };
@@ -1340,6 +1667,23 @@ fn shift_register() -> Built {
     let pattern = tb.var("pattern", top, L16); // 9
     let kk = tb.var("k", top, L5); // 10
     let sr = tb.var("sr", piso, L8); // 11
+    // 宣言の情報 (top.v の宣言どおり。M1-T24)。
+    for (sg, dc) in [
+        (clk, reg(1)),
+        (sin, reg(1)),
+        (load, reg(1)),
+        (d, reg(8)),
+        (q, wire(8)),
+        (sout, wire(1)),
+        (s1, reg(1)),
+        (s2, reg(1)),
+        (s3, reg(1)),
+        (pattern, reg(16)),
+        (kk, reg(5)),
+        (sr, reg(8)),
+    ] {
+        tb.decl(sg, dc);
+    }
 
     let s_sr = tb.sens(&[(sr, EdgeFilter::Any)]);
     let s_pos = tb.sens(&[(clk, EdgeFilter::Pos)]);
@@ -1400,7 +1744,7 @@ fn shift_register() -> Built {
         ProcKind::Initial,
         vec![
             Op::Sys(SysTaskId::DumpFile, vec![Arg::Str("dump.vcd")]),
-            dumpvars(vec![Arg::Int(1), Arg::Scope(0)]),
+            dumpvars(vec![Arg::Int(1), Arg::Scope(0, 0)]),
             Op::Done,
         ],
     );
@@ -1509,6 +1853,8 @@ fn shift_register_matches_icarus_vcd() {
     if let Some(diff) = difftest_vcd::compare_vcd(&e, &a) {
         panic!("VCD differs from Icarus: {diff}\n--- sv-sim ---\n{ours}");
     }
+    // ヘッダの `$var` の種類・幅・範囲も Icarus と同じ (差分テストの正規化は無視する部分。M1-T24)。
+    assert_eq!(header_shape(&ours), header_shape(expected), "{ours}");
     // 逆順モード (§6.5 規則 7) でも同じ。
     let b = shift_register();
     let out = MemorySink::new();
