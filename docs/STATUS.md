@@ -64,11 +64,11 @@
 | M1-T10 | HIR と名前解決 (波6、M1-T10-fix 済み) | implementer | done |
 | M1-T15b | インタプリタ (2) 呼び出し・fork・run_func (波6) | implementer | done |
 | M1-T17 | VCD (波6) | implementer | done |
-| M1-T7 | driver/cli/コーパス runner (M1a 部分)、段階判定 (波7) | implementer | review |
-| M1-T6d | 空の `;` 項目の受理 (S-1 の Unexpected 2 件) | implementer | doing |
+| M1-T7 | driver/cli/コーパス runner (M1a 部分)、段階判定 (波7) — レビュー修正中 (M1-T7-fix: include の外出し検査、corpus-parse CI、filelist ほか) | implementer | review |
+| M1-T6d | 空の `;` 項目の受理 (S-1 の Unexpected 2 件) | implementer | done |
 | M1-T11 | 型検査・定数評価 (波7) | implementer | doing |
 | M1-T12〜T20 | 波8〜12 (plan.md §13.2) | implementer | todo |
-| M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類) | implementer | review |
+| M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
 | M1-TR | テスト実行 | test-runner | todo |
 
 ## 決定事項ログ
@@ -204,6 +204,9 @@
 | 2026-12-09 | M1a の計測 (T7) | sv-tests 全 1028 件: Preprocess panic 0・Timeout 0、P-2 = 918/924 (99.4%) 合格。S-1 = 127/154 (82.5%) で目標 90% 未達 (Undetermined 23: SV 構文の UN0001 17 件 + Q-1 の chapter-22 6 件、Unexpected 2: 空の `;`、EarlyFail 2: Q-2)。S-5 変異 1 万件 panic 0、S-6 10 万行 0.31 秒。S-1 の扱いはユーザ確認待ち | マネージャ |
 | 2026-12-09 | 空の `;` 項目 | SV では コンパイル単位・モジュール項目・generate 項目の空の `;` を受理 (1800 の文法)。Verilog では警告で受理 (V-48 VCS 確認)。M1-T6d | マネージャ |
 | 2026-12-09 | T10-fix | 取り込み済み。lowering のスタックは上限の式で最大 952 KiB (debug)。driver のスタック (現在 256 MiB の定数) は T11 の実測後に見直す | マネージャ |
+| 2026-12-09 | T24 レビュー | 修正後承認 → 修正済み。HierTarget にスコープ・信号を足す申し送りを plan §4.5/§5.1/§13.3 に。$var の範囲は $var 側で決める (幅 > 1 か左端 ≠ 0 のときだけ出す、V-49)。$printtimescale の引数はスコープだけ。Icarus 未観察の integer/time/[0:0]/parameter の $var は icarus-designs に小さな VCD 設計を足して確認する (T19 前) | マネージャ |
+| 2026-12-09 | T7 レビュー | 修正後承認。major: include にチェックアウト外の検査が効かない (preproc に読み込みフック)、corpus-parse の CI ジョブの担当が無かった → どちらも M1-T7-fix に含める。マクロ展開の注記の 2 回目の使用の誤り (m-2) はパーサの診断にトークン位置が要るので後続 (syntax) | マネージャ |
+| 2026-12-09 | V-48 | 空の項目 `;` を 1364 でも警告 SY0007 で受理 (VCS 確認) | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
