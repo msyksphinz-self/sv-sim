@@ -64,9 +64,9 @@
 | M1-T10 | HIR と名前解決 (波6、M1-T10-fix 済み) | implementer | done |
 | M1-T15b | インタプリタ (2) 呼び出し・fork・run_func (波6) | implementer | done |
 | M1-T17 | VCD (波6) | implementer | done |
-| M1-T7 | driver/cli/コーパス runner (M1a 部分)、段階判定 (波7) — レビュー修正中 (M1-T7-fix: include の外出し検査、corpus-parse CI、filelist ほか) | implementer | review |
+| M1-T7 | driver/cli/コーパス runner (M1a 部分)、段階判定 (波7) — レビュー修正中 (M1-T7-fix: include の外出し検査、corpus-parse CI、filelist ほか。レート制限で未着手、worktree w8-t7fix) | implementer | review |
 | M1-T6d | 空の `;` 項目の受理 (S-1 の Unexpected 2 件) | implementer | done |
-| M1-T11 | 型検査・定数評価 (波7) | implementer | doing |
+| M1-T11 | 型検査・定数評価 (波7) — レート制限で中断、worktree w8-t11 に途中成果 (types.rs のみ) | implementer | doing |
 | M1-T12〜T20 | 波8〜12 (plan.md §13.2) | implementer | todo |
 | M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
 | M1-TR | テスト実行 | test-runner | todo |
