@@ -45,7 +45,7 @@ use svsim_common::diag::{DiagCode, DiagSink, Diagnostic, FixIt, Label};
 use svsim_common::source::{FileId, Span};
 
 use crate::cst::{SyntaxTree, SyntaxTreeBuilder};
-use crate::keywords::Keyword;
+use crate::keywords::{Keyword, KeywordVersion};
 use crate::syntax_kind::SyntaxKind;
 use crate::token::{Punct, Token, TokenFlags, TokenKind, TokenStream};
 
@@ -67,11 +67,19 @@ pub const SY0004: DiagCode = DiagCode("SY0004");
 pub const SY0005: DiagCode = DiagCode("SY0005");
 /// 燃料切れ (または無進行の検出) でパースを打ち切った (plan.md §3.5)。コーパスの時間切れの判定に使う。
 pub const SY0006: DiagCode = DiagCode("SY0006");
+/// 警告: Verilog (1364) のキーワード表の下の空の項目 `;` (モジュール項目・generate の項目・最上位の位置)。
+/// IEEE 1800-2023 では合法 (A.1.11 package_or_generate_item_declaration の `;`) だが 1364-2005 の文法
+/// (A.1.3 description、A.1.5 module_item / module_or_generate_item) には無い。主要なツールは
+/// 1364 のモードでも受理するので、警告にとどめて受理する (M1-T6d、V-48)。[`ParseOptions::keyword_version`]
+/// が SystemVerilog (1800) なら診断なしで受理する。
+pub const SY0007: DiagCode = DiagCode("SY0007");
 /// 未対応の構文 (SystemVerilog の構文、UDP、`config` 等。plan.md §1.3, §3.5)。メッセージに回す先を書く。
 pub const UN0001: DiagCode = DiagCode("UN0001");
 
 /// このモジュールの診断コード (codes.rs に移すまでの仮の表)。
-pub const CODES: &[DiagCode] = &[SY0001, SY0002, SY0003, SY0004, SY0005, SY0006, UN0001];
+pub const CODES: &[DiagCode] = &[
+    SY0001, SY0002, SY0003, SY0004, SY0005, SY0006, SY0007, UN0001,
+];
 
 // ------------------------------------------------------------------------------------------------
 // 入力と設定
@@ -102,6 +110,13 @@ pub struct ParseOptions {
     pub max_expr_depth: u32,
     /// 1 ファイルの構文エラー (`SY`/`UN`) の上限。既定 100。超えたら `SY0005` を 1 件出して打ち切る。
     pub max_errors_per_file: u32,
+    /// ファイルのキーワード表の版 (`.sv`・`-sverilog` なら 1800-2023、それ以外は 1364-2005。
+    /// svsim-preproc の `default_keywords` と同じ決め方)。既定は 1800-2023 (プリプロセッサの既定と同じ)。
+    ///
+    /// トークンの種類から分からない文法の差にだけ使う: 空の項目 `;` は SystemVerilog なら診断なし、
+    /// Verilog なら警告 `SY0007` (M1-T6d)。ファイルの途中の `` `begin_keywords`` の区間は反映しない
+    /// (ファイルの先頭の版で決める)。
+    pub keyword_version: KeywordVersion,
 }
 
 impl ParseOptions {
@@ -131,6 +146,7 @@ impl Default for ParseOptions {
             max_nesting: Self::DEFAULT_MAX_NESTING,
             max_expr_depth: Self::DEFAULT_MAX_EXPR_DEPTH,
             max_errors_per_file: Self::DEFAULT_MAX_ERRORS_PER_FILE,
+            keyword_version: KeywordVersion::V1800_2023,
         }
     }
 }
@@ -1004,6 +1020,13 @@ impl<'a> Parser<'a> {
         self.errors += 1;
         self.diags.emit(d);
         true
+    }
+
+    /// 警告を出す (打ち切りの後は出さない)。構文エラーの件数に数えず、回復の状態も変えない。
+    pub fn emit_warning(&mut self, d: Diagnostic) {
+        if self.stop.get().is_none() {
+            self.diags.emit(d);
+        }
     }
 
     /// 次のトークンの位置に `SY0001` を出す。

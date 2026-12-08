@@ -69,7 +69,10 @@ fn run(src: &str, ver: KeywordVersion) -> Out {
             file: f,
             tokens: &ts,
         },
-        &ParseOptions::default(),
+        &ParseOptions {
+            keyword_version: ver,
+            ..ParseOptions::default()
+        },
         &mut d,
     );
     assert_eq!(

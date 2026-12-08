@@ -39,7 +39,10 @@ fn parse_ver(src: &str, ver: KeywordVersion) -> Parsed {
     let mut d = DiagSink::new();
     let tree = parse_file(
         PreprocessedTokens { file, tokens: &ts },
-        &ParseOptions::default(),
+        &ParseOptions {
+            keyword_version: ver,
+            ..ParseOptions::default()
+        },
         &mut d,
     );
     let out = Parsed {
@@ -1530,4 +1533,145 @@ fn integrated_bodies_gold() {
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+// ------------------------------------------------------------------------------------------------
+// 空の項目 `;` (M1-T6d)
+// ------------------------------------------------------------------------------------------------
+
+/// 警告の (コード, 行:列) の並び。
+fn diag_positions(out: &Parsed) -> Vec<String> {
+    out.diags
+        .iter()
+        .map(|d| {
+            let l = d.labels.iter().find(|l| l.primary).expect("primary label");
+            let lc = out.sm.line_col(l.span.file, l.span.lo);
+            let sev = match d.severity {
+                svsim_common::diag::Severity::Warning => "warning",
+                _ => "not-warning",
+            };
+            format!(
+                "{} {sev} {}:{}",
+                d.code.map_or("-", |c| c.0),
+                lc.line,
+                lc.col
+            )
+        })
+        .collect()
+}
+
+/// 空の項目 `;` の位置と、その CST (根の S 式) のゴールド。`;` はノードを作らず、そのまま今のノードの
+/// 子のトークンになる (`SourceText`・`ModuleDecl`・`GenerateRegion`・`GenerateBlock` の子)。
+///
+/// IEEE 1800-2023: A.1.2 description ::= {attribute_instance} package_item、A.1.4 module_item →
+/// non_port_module_item → module_or_generate_item → module_common_item →
+/// module_or_generate_item_declaration、A.4.2 generate_item → module_or_generate_item。どれも
+/// A.1.11 package_or_generate_item_declaration ::= ... | `;` に至る。
+/// 1364-2005 (A.1.3 description、A.1.5 module_item / module_or_generate_item) には無い。
+fn empty_item_cases() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
+    vec![
+        // 最上位: モジュールの前、`endmodule;` (sv-tests 5.6.4)、モジュールの間の `;;`
+        (
+            ";\nmodule m;\nendmodule;\n;;module n; endmodule",
+            "(SourceText ';' (ModuleDecl module Ident ';' endmodule) ';' ';' ';' (ModuleDecl module \
+             Ident ';' endmodule) Eof)",
+            vec!["1:1", "3:10", "4:1", "4:2"],
+        ),
+        // 最上位: 属性付きの空の項目 (属性は SourceText の子のノードになる)
+        (
+            "(* a *) ;\nmodule m; endmodule",
+            "(SourceText (Attribute '(' '*' (AttrSpec Ident) '*' ')') ';' (ModuleDecl module Ident \
+             ';' endmodule) Eof)",
+            vec!["1:9"],
+        ),
+        // モジュール項目: 先頭、宣言の後の `;;`、`initial begin ... end;` (sv-tests 5.8)、
+        // `endfunction;`・`endtask;`
+        (
+            "module m;\n;\nwire a;;\ninitial begin\nend;\nfunction f; input x; f = x; endfunction;\n\
+             task t; ; endtask;\nendmodule",
+            "(SourceText (ModuleDecl module Ident ';' ';' (NetDecl wire (Declarator Ident) ';') ';' \
+             (InitialConstruct initial (SeqBlock begin end)) ';' (FunctionDecl function Ident ';' \
+             (PortDecl input (Declarator Ident) ';') (BlockingAssignStmt $I '=' $I ';') endfunction) \
+             ';' (TaskDecl task Ident ';' (NullStmt ';') endtask) ';' endmodule) Eof)",
+            vec!["2:1", "3:8", "5:4", "6:40", "7:18"],
+        ),
+        // モジュール項目: 属性付き
+        (
+            "module m;\n(* a *) ;\nendmodule",
+            "(SourceText (ModuleDecl module Ident ';' (Attribute '(' '*' (AttrSpec Ident) '*' ')') \
+             ';' endmodule) Eof)",
+            vec!["2:9"],
+        ),
+        // generate の領域・ブロックの中、generate の構文の後 (`end;`、`endgenerate;`)
+        (
+            "module m;\ngenerate\n;\nif (1) begin\n;\nend;\nendgenerate;\nendmodule",
+            "(SourceText (ModuleDecl module Ident ';' (GenerateRegion generate ';' (IfGenerate if \
+             '(' $N ')' (GenerateBlock begin ';' end)) ';' endgenerate) ';' endmodule) Eof)",
+            vec!["3:1", "5:1", "6:4", "7:12"],
+        ),
+        // generate の領域の外の generate のブロック・ループの generate の後
+        (
+            "module m;\nfor (i = 0; i < 2; i = i + 1) begin : g ; end ;\nendmodule",
+            "(SourceText (ModuleDecl module Ident ';' (LoopGenerate for '(' (VariableAssign $I '=' $N) \
+             ';' (BinaryExpr $I '<' $N) ';' (VariableAssign $I '=' (BinaryExpr $I '+' $N)) ')' \
+             (GenerateBlock begin ':' Ident ';' end)) ';' endmodule) Eof)",
+            vec!["2:41", "2:47"],
+        ),
+    ]
+}
+
+/// SystemVerilog (1800-2023) のキーワード表: 空の項目 `;` を診断なしで受理する (M1-T6d)。
+#[test]
+fn empty_items_sv_gold() {
+    for (src, want, _) in empty_item_cases() {
+        let out = parse_sv(src);
+        assert_clean(&out, src);
+        assert_eq!(out.sexpr(), g(want), "{src:?}");
+    }
+}
+
+/// Verilog (1364-2005) のキーワード表: 1364-2005 の文法には無いので警告 `SY0007` (V-48、VCS 互換) を
+/// 各 `;` に 1 件ずつ出し、SystemVerilog と同じ木で受理する (M1-T6d)。
+#[test]
+fn empty_items_verilog_warn() {
+    for (src, want, pos) in empty_item_cases() {
+        let out = parse_v(src);
+        assert_eq!(out.sexpr(), g(want), "{src:?}");
+        let want_diags: Vec<String> = pos.iter().map(|p| format!("SY0007 warning {p}")).collect();
+        assert_eq!(diag_positions(&out), want_diags, "{src:?}");
+    }
+}
+
+/// sv-tests の `chapter-5/5.6.4--compiler-directives-debug.sv` (`endmodule;`) と
+/// `chapter-5/5.8-time-literals.sv` (`initial begin ... end;`) の形 (M1-T6d)。
+/// AST の項目の列挙には空の項目は現れない。
+#[test]
+fn empty_items_sv_tests_shapes() {
+    let src = "module directives();\n  initial $display(\"x\");\nendmodule;\n\
+               module top();\n  time a;\n  initial begin\n    a = 1;\n  end;\n\nendmodule\n";
+    let out = parse_sv(src);
+    assert_clean(&out, src);
+    let st = SourceText::cast(out.tree.root()).unwrap();
+    let mods: Vec<_> = st.modules().collect();
+    assert_eq!(mods.len(), 2);
+    assert_eq!(mods[0].items().count(), 1);
+    assert_eq!(mods[1].items().count(), 2);
+    // Verilog のキーワード表でも受理する (警告 2 件)
+    let out = parse_v(src);
+    assert_eq!(out.codes(), ["SY0007", "SY0007"]);
+    assert!(
+        out.diags
+            .iter()
+            .all(|d| d.severity == svsim_common::diag::Severity::Warning)
+    );
+}
+
+/// 空の項目の警告は構文エラーの上限 (`max_errors_per_file`) に数えない。
+#[test]
+fn empty_item_warnings_do_not_count_as_errors() {
+    let src = format!("module m;\n{}\nendmodule", ";".repeat(150));
+    let out = parse_v(&src);
+    assert_eq!(out.diags.len(), 150);
+    assert!(out.codes().iter().all(|c| *c == "SY0007"));
+    assert!(!out.tree.root().has_error());
 }

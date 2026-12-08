@@ -6,7 +6,7 @@ use svsim_common::diag::DiagCode;
 
 /// 構文解析 (SY) と未対応 (UN0xx) のコードは `parser` で定義し、ここで再エクスポートして [`ALL`] に含める
 /// (マネージャ決定。T5/T6 が新しいコードを足すときは parser 側に定義し、ここにも並べる)。
-pub use crate::parser::{SY0001, SY0002, SY0003, SY0004, SY0005, SY0006, UN0001};
+pub use crate::parser::{SY0001, SY0002, SY0003, SY0004, SY0005, SY0006, SY0007, UN0001};
 
 /// 閉じていないブロック注釈 `/* ...` (IEEE 1800-2023 §5.4)。注釈はファイル末尾までとして続ける。
 pub const LX0001: DiagCode = DiagCode("LX0001");
@@ -28,7 +28,7 @@ pub const LX0007: DiagCode = DiagCode("LX0007");
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
     LX0001, LX0002, LX0003, LX0004, LX0005, LX0006, LX0007, SY0001, SY0002, SY0003, SY0004, SY0005,
-    SY0006, UN0001,
+    SY0006, SY0007, UN0001,
 ];
 
 #[cfg(test)]

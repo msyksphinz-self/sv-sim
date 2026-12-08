@@ -19,6 +19,13 @@
 //!   ノードとして現れうる (個々の doc には主なものだけを書く)。構文全体が未対応なら、その構文の
 //!   ノードの代わりに `Unsupported` になる (`case ... inside`、ラベル付きの文、`always_ff` 等)。
 //! - 誤りのある木では、doc の子が欠けることがある (閉じ記号の挿入扱い `SY0002` では、そのトークンが無い)。
+//! - **空の項目** `;` (M1-T6d): 最上位・モジュール項目・generate の項目の位置の `;` は、ノードを作らず
+//!   `';'` のトークンとしてそのまま親 (`SourceText`・`ModuleDecl`・`GenerateRegion`・`GenerateBlock`) の子に
+//!   なる (ロスレス。前置の属性があれば、その `Attribute` ノードも同じ親の子になる)。IEEE 1800-2023 では
+//!   合法 (A.1.11 package_or_generate_item_declaration の `;`。A.1.2 description の package_item、A.1.4
+//!   module_item、A.4.2 generate_item から至る)。1364-2005 の文法には無いので、キーワード表が Verilog の
+//!   ときは警告 `SY0007` を出す (受理はする)。AST の項目の列挙 (`ModuleDecl::items` 等) には現れない。
+//!   文の位置の `;` は従来どおり [`SyntaxKind::NullStmt`]。
 //!
 //! トリビアは木の子にならない (トークンの先行トリビアとして持つ。`cst.rs`)。
 
@@ -47,7 +54,7 @@ macro_rules! define_syntax_kinds {
 
 define_syntax_kinds! {
     // ---------------------------------------------------------------- 全体
-    /// ファイル全体 (§3.12 source_text)。子: `{ModuleDecl | Unsupported | Error}` の後に、最後の子として `Eof` トークン
+    /// ファイル全体 (§3.12 source_text)。子: `{ModuleDecl | Unsupported | Error | ';'}` の後に、最後の子として `Eof` トークン
     /// (末尾のトリビアを持つ)。燃料切れ・エラー上限で打ち切ったときは、残りのトークンが
     /// `Error` ノードにまとめて `Eof` の前に入る。
     SourceText,
@@ -155,7 +162,8 @@ define_syntax_kinds! {
     /// モジュールの宣言 (§23.2、A.1.2 module_declaration)。
     /// 子: `('module' | 'macromodule') Ident [ParamPortList] [PortList] ';' {ModuleItem} 'endmodule'`。
     /// SystemVerilog の寿命 (`module automatic m`) は `Ident` の前、終わりのラベル (`endmodule : m`) は
-    /// `'endmodule'` の後に `Unsupported` として入る。モジュール項目の位置には `Error`/`Unsupported` も入る。
+    /// `'endmodule'` の後に `Unsupported` として入る。モジュール項目の位置には `Error`/`Unsupported` と、
+    /// 空の項目の `';'` のトークン (モジュールの doc の「空の項目」) も入る。
     ModuleDecl,
     /// ヘッダのパラメータの並び `#(parameter W = 8, localparam X = 1)` (A.1.3 parameter_port_list)。
     /// 子: `'#' '(' ParamDecl {',' ParamDecl} ')'`。`parameter` を省いた続きの項目
@@ -221,6 +229,8 @@ define_syntax_kinds! {
     /// `generate ... endgenerate` (§27.3)。子: `'generate' {ModuleItem} 'endgenerate'`。
     /// 以下の generate の構文の `GenerateItem` は、モジュール項目のノード (`GenerateBlock` を含む) そのもの、
     /// または本体が空のとき (`;`、1364-2005 generate_block_or_null) の `';'` のトークン。
+    /// `{ModuleItem}` の位置 (この `GenerateRegion` と [`SyntaxKind::GenerateBlock`] の中) には空の項目の
+    /// `';'` のトークンも入る (モジュールの doc の「空の項目」)。
     GenerateRegion,
     /// ループの generate `for (i = 0; i < N; i = i + 1) ...` (§27.4)。
     /// 子: `'for' '(' [Unsupported] VariableAssign ';' Expr ';' VariableAssign ')' GenerateItem`

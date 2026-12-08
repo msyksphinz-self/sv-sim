@@ -33,6 +33,11 @@
 //! - `for (genvar i = 0; ...)` の `genvar` は SystemVerilog (`UN0001`、`Unsupported` の子)。
 //! - 関数・タスクの本体 (`tf_body`): ネット・`genvar` の宣言と文の後の宣言は `SY0001`。2 つ目以降の文、
 //!   文の無い本体、利用者定義の型の宣言、`automatic`/`static`/`const`、関数の空の `()` は `UN0001`。
+//! - 空の項目 `;` (最上位・モジュール項目・generate の項目の位置) は 1800-2023 では合法 (A.1.11)、
+//!   1364-2005 には無い。キーワード表が SystemVerilog なら診断なし、Verilog なら警告 `SY0007` で受理する
+//!   (`empty_item`、M1-T6d)。
+
+use svsim_common::diag::{Diagnostic, Label};
 
 use super::{
     CompletedMarker, Marker, Parser, TokenSet, attr, expr, is_assign_op, skip_brackets_ahead, stmt,
@@ -426,6 +431,9 @@ pub fn description(p: &mut Parser<'_>) {
     attr::attributes(p);
     let k = p.current();
     match k {
+        // 空の項目 `;` (1800-2023 A.1.2 description ::= {attribute_instance} package_item、
+        // A.1.11 package_item ::= package_or_generate_item_declaration ::= ... | `;`)。
+        TokenKind::Punct(Punct::Semi) => empty_item(p, m),
         TokenKind::Kw(K::Module | K::Macromodule) => {
             module_decl(p, m);
         }
@@ -704,6 +712,10 @@ fn item(p: &mut Parser<'_>, generate_body: bool) {
     attr::attributes(p);
     let k = p.current();
     match k {
+        // 空の項目 `;` (1800-2023 A.1.4 module_item → non_port_module_item → module_or_generate_item →
+        // module_common_item → module_or_generate_item_declaration → A.1.11
+        // package_or_generate_item_declaration の `;`。generate の項目 (A.4.2 generate_item) も同じ)。
+        TokenKind::Punct(Punct::Semi) => empty_item(p, m),
         TokenKind::Kw(K::Input | K::Output | K::Inout) => {
             port_decl(p, m);
         }
@@ -769,6 +781,29 @@ fn item(p: &mut Parser<'_>, generate_body: bool) {
             other_item(p, m);
         }
     }
+}
+
+/// 空の項目 `;` (最上位・モジュール項目・generate の項目の位置。M1-T6d)。
+///
+/// IEEE 1800-2023 では合法 (A.1.11 package_or_generate_item_declaration の `;`。最上位は A.1.2
+/// description の package_item、モジュール項目は A.1.4 の module_common_item を経由する)。
+/// 1364-2005 の文法 (A.1.3 description、A.1.5 module_item / module_or_generate_item) には無いが、
+/// 主要なツールは受理する (VCS 互換、V-48)。キーワード表が SystemVerilog なら診断なし、Verilog なら
+/// 警告 `SY0007` を出して受理する ([`super::ParseOptions::keyword_version`])。
+///
+/// ノードは作らない: `;` のトークン (と前置の属性のノード) をそのまま今のノードの子にする
+/// (ロスレス。generate の空の本体の `';'` と同じ扱い。AST の項目の列挙には現れない)。
+fn empty_item(p: &mut Parser<'_>, m: Marker) {
+    if !p.options().keyword_version.is_systemverilog() {
+        let d = Diagnostic::warning(
+            "empty item `;` is not allowed by IEEE 1364-2005 (accepted as in SystemVerilog)",
+        )
+        .with_code(super::SY0007)
+        .with_label(Label::primary(p.current_span(), "remove this `;`"));
+        p.emit_warning(d);
+    }
+    m.abandon(p);
+    p.bump(); // ;
 }
 
 /// モジュール項目のうち、SystemVerilog の構文 (`UN0001`) と誤り (`SY0001`)。
