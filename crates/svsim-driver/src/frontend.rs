@@ -43,6 +43,7 @@ use svsim_preproc::{
     sverilog_keywords,
 };
 use svsim_syntax::cst::SyntaxTree;
+use svsim_syntax::keywords::KeywordVersion;
 use svsim_syntax::parser::{ParseOptions, PreprocessedTokens, parse_file};
 use svsim_syntax::token::{ExpnId, TokenStream};
 
@@ -268,7 +269,14 @@ pub fn run_frontend_here(cfg: &FrontendConfig, upto: FrontStage) -> FrontendOutp
 
     // 3. パース
     if completed == Some(FrontStage::Preprocess) && !hit_max_errors && upto >= FrontStage::Parse {
-        let results = parse_all(&out_files, cfg);
+        // ファイルごとのキーワード表の版 (M1-T6d: Verilog では空の `;` に SY0007 の警告)。
+        // 読み込みに失敗したファイルがあればここに来ないので、out_files と cfg.files は同じ順・同じ数。
+        let versions: Vec<KeywordVersion> = cfg
+            .files
+            .iter()
+            .map(|p| (cfg.preproc.default_keywords)(p))
+            .collect();
+        let results = parse_all(&out_files, &versions, cfg);
         for (pf, (tree, diags)) in out_files.iter().zip(results) {
             attach_expansion_notes(&sm, pf, diags, &mut sink);
             trees.push(tree);
@@ -344,22 +352,37 @@ pub fn check_size(path: &Path, size: u64) -> Result<(), Diagnostic> {
 }
 
 /// 全ファイルをパースする。結果は `files` の順。
-fn parse_all(files: &[PreprocessedFile], cfg: &FrontendConfig) -> Vec<(SyntaxTree, DiagSink)> {
-    let parse_one = |pf: &PreprocessedFile| {
+fn parse_all(
+    files: &[PreprocessedFile],
+    versions: &[KeywordVersion],
+    cfg: &FrontendConfig,
+) -> Vec<(SyntaxTree, DiagSink)> {
+    let parse_one = |i: usize, pf: &PreprocessedFile| {
         let mut d = DiagSink::new();
+        let opts = ParseOptions {
+            keyword_version: versions
+                .get(i)
+                .copied()
+                .unwrap_or(cfg.parse.keyword_version),
+            ..cfg.parse.clone()
+        };
         let tree = parse_file(
             PreprocessedTokens {
                 file: pf.file,
                 tokens: &pf.tokens,
             },
-            &cfg.parse,
+            &opts,
             &mut d,
         );
         (tree, d)
     };
     let jobs = effective_jobs(cfg.jobs).min(files.len());
     if jobs <= 1 {
-        return files.iter().map(parse_one).collect();
+        return files
+            .iter()
+            .enumerate()
+            .map(|(i, pf)| parse_one(i, pf))
+            .collect();
     }
     let next = AtomicUsize::new(0);
     let mut indexed: Vec<(usize, (SyntaxTree, DiagSink))> = std::thread::scope(|s| {
@@ -370,7 +393,7 @@ fn parse_all(files: &[PreprocessedFile], cfg: &FrontendConfig) -> Vec<(SyntaxTre
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(pf) = files.get(i) else { break };
-                    done.push((i, parse_one(pf)));
+                    done.push((i, parse_one(i, pf)));
                 }
                 done
             };
@@ -390,7 +413,7 @@ fn parse_all(files: &[PreprocessedFile], cfg: &FrontendConfig) -> Vec<(SyntaxTre
                 files
                     .iter()
                     .enumerate()
-                    .map(|(i, pf)| (i, parse_one(pf)))
+                    .map(|(i, pf)| (i, parse_one(i, pf)))
                     .collect::<Vec<_>>()
             }));
             match r {

@@ -310,3 +310,29 @@ fn filelist_undefined_env_exit_1() {
     // b.v は無いので終了コード 2
     assert_eq!(parse_command(&p.unwrap()).exit_code, 2);
 }
+
+// M1-T6d: 空の項目 `;` は、.v (1364 のキーワード表) では SY0007 の警告、.sv (1800) では診断なし。
+// どちらも受理する (エラーは 0 件)。ファイルごとのキーワード表の版がパーサに渡ることの確認。
+#[test]
+fn empty_item_warning_follows_file_keyword_version() {
+    let d = tempfile::tempdir().unwrap();
+    let src = "module m;\n  initial begin end;\nendmodule;\n";
+    let v = write(d.path(), "a.v", src);
+    let sv = write(d.path(), "b.sv", &src.replace("module m", "module n"));
+    let sy0007 = |files: Vec<PathBuf>| {
+        let out = run_frontend(&cfg(files), FrontStage::Parse);
+        assert!(
+            out.diags.iter().all(|d| d.severity != Severity::Error),
+            "{:?}",
+            out.diags
+        );
+        out.diags
+            .iter()
+            .filter(|d| code_of(d) == "SY0007")
+            .inspect(|d| assert_eq!(d.severity, Severity::Warning))
+            .count()
+    };
+    assert_eq!(sy0007(vec![v.clone()]), 2);
+    assert_eq!(sy0007(vec![sv.clone()]), 0);
+    assert_eq!(sy0007(vec![v, sv]), 2);
+}
