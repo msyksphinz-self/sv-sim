@@ -24,6 +24,10 @@
 //!   (連結の要素 `assign {a, b} = ...` の未宣言の名前は `SM0001`)。
 //! - 非 ANSI のポート宣言とネット・変数の宣言 (`output q; reg q;`) は、どちらの順でも 1 つの宣言に
 //!   まとめる。両方にネット・変数の型を書いたら `SM0003`。
+//! - モジュール項目の `specparam` (specify の外のものも) は読み飛ばして無視する (plan.md §1.3) ので、
+//!   その名前は宣言しない。式で参照すると `SM0001` になる。
+//! - automatic の関数・タスクの項目は、その関数・タスク自身の中からでも階層名では参照できない
+//!   (`SM0022`。単純名なら良い)。
 //! - 呼び出しの名前は、内側のスコープの同名の変数を飛ばして外側の関数・タスクを探す
 //!   (関数の中の自分の名前は戻り値の変数だが、`f(...)` は再帰呼び出し。§13.4.1)。
 
@@ -257,7 +261,9 @@ impl Cx<'_> {
     pub(crate) fn collect_module(&mut self, md: ModuleDecl<'_>) {
         // ヘッダのパラメータ (§6.20.1)
         if let Some(pp) = md.param_ports() {
-            self.m.has_param_port_list = true;
+            // §6.20.1: 本体の `parameter` が localparam になるのは、ヘッダの並びに宣言が 1 つ以上
+            // あるときだけ (空の `#()` は並びが無いのと同じに扱う)。
+            self.m.has_param_port_list = pp.decls().next().is_some();
             for pd in pp.decls() {
                 let local = pd.is_local();
                 for decl in pd.declarators() {
@@ -352,7 +358,8 @@ impl Cx<'_> {
                         self.collect_stmt(b, MODULE_SCOPE);
                     }
                 }
-                ModuleItem::ModuleInstantiation(mi) => {
+                // パス 2 (`lower_instantiation`) と同じ条件で数える (添字を揃える)。
+                ModuleItem::ModuleInstantiation(mi) if mi.module_name().is_some() => {
                     for hi in mi.instances() {
                         let k = self.inst_spans.len() as u32;
                         let span = hi.syntax().span().unwrap_or(self.m.span);
@@ -370,14 +377,41 @@ impl Cx<'_> {
                 _ => {}
             }
         }
-        // `default_nettype none` で型の無いポート (§6.10、§22.8)。
-        if self.m.default_nettype == NetTypeOrNone::None {
-            let ds: Vec<DeclId> = self.m.scopes[MODULE_SCOPE].decls.clone();
-            for d in ds {
-                let a = self.aux[d];
-                if a.has_port && !a.has_data && !a.port_typed {
+        self.check_module_ports();
+    }
+
+    /// パス 1 の後のポートの検査。
+    /// - `` `default_nettype none`` で型の無いポート (§6.10、§22.8): `SM0010`。
+    /// - `` `default_nettype`` が M2 のネット型 (`wand` 等) で型の無いポート: `UN0201` (モジュールに 1 回)。
+    /// - 変数の入力・双方向ポート (`input reg a`、`input a; reg a;`): 1364-2005 では不可、SystemVerilog の
+    ///   変数ポートなので `UN0216` (M3)。
+    fn check_module_ports(&mut self) {
+        let ds: Vec<DeclId> = self.m.scopes[MODULE_SCOPE].decls.clone();
+        for d in ds {
+            let a = self.aux[d];
+            if !a.has_port {
+                continue;
+            }
+            let span = self.m.decls[d].span;
+            if let DeclRole::Port { dir, .. } = self.m.decls[d].role
+                && dir != PortDir::Output
+                && matches!(self.m.decls[d].kind, DeclKind::Var | DeclKind::Event)
+            {
+                self.unsupported(
+                    codes::UN0216,
+                    span,
+                    "SystemVerilog variable input or inout port",
+                    "M3",
+                );
+            }
+            if a.has_data || a.port_typed {
+                continue;
+            }
+            match self.m.default_nettype {
+                NetTypeOrNone::Net(k) if !k.is_m1() => self.default_nettype_un(span),
+                NetTypeOrNone::Net(_) => {}
+                NetTypeOrNone::None => {
                     let n = self.interner.resolve(self.m.decls[d].name).to_owned();
-                    let span = self.m.decls[d].span;
                     self.diags.emit(
                         Diagnostic::error(format!(
                             "port `{n}` has no net type and `default_nettype is none"

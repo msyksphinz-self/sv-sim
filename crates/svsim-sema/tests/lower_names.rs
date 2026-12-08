@@ -508,3 +508,119 @@ fn not_a_value() {
     let l = lower("module m; reg x; task t; ; endtask initial x = t; endmodule\n");
     assert_eq!(l.errors(), vec!["SM0007"]);
 }
+
+/// §13.3.1/§13.4.2 (M1-T10-fix major 1): automatic のタスク・関数の項目は階層名で参照できない
+/// (SM0022)。自分自身の中からの階層名も禁止。static のものは良い。
+#[test]
+fn automatic_items_not_hierarchically_referenced() {
+    let task = "task automatic t; reg x; begin : b reg y; x = 1; end endtask\n";
+    for body in [
+        "initial $display(t.x);",
+        "initial t.x = 2;",
+        "initial $display(t.b.y);",
+    ] {
+        let l = lower(&format!("module m; {task} {body} endmodule\n"));
+        assert_eq!(l.errors(), vec!["SM0022"], "{body}");
+    }
+    // 自分自身の中から。
+    let l = lower("module m; task automatic t; reg x; t.x = 1; endtask endmodule\n");
+    assert_eq!(l.errors(), vec!["SM0022"]);
+    // 単純名は良い。static のタスクの項目は階層名で参照できる。
+    let l = lower(
+        "module m; task automatic t; reg x; x = 1; endtask\n\
+         task s; reg x; x = 1; endtask initial s.x = 2; endmodule\n",
+    );
+    l.assert_clean();
+}
+
+/// PLAN §10.4 (M1-T10-fix major 2): no-op のタスクの引数のモジュール名・インスタンス名・階層名を
+/// 解決できなくても診断しない。
+#[test]
+fn noop_tasks_scope_args() {
+    let l = lower(
+        "module tb; child dut(); reg r;\n\
+         initial begin\n\
+           $fsdbDumpfile(\"a.fsdb\"); $fsdbDumpvars(0, tb); $fsdbDumpvars(0, dut);\n\
+           $fsdbDumpvars(0, tb.dut.x); $vcdpluson(0, tb); $vcdplusoff(tb.dut); $fsdbDumpvars(r);\n\
+         end\n\
+         endmodule\n\
+         module child; reg x; endmodule\n",
+    );
+    l.assert_clean();
+}
+
+/// §23.2.2.3 (M1-T10-fix minor 6): 変数の入力・双方向ポートは SystemVerilog (UN0216、M3)。
+/// 変数の出力ポートは良い。
+#[test]
+fn variable_input_ports_are_sv() {
+    for src in [
+        "module m(input reg a); endmodule\n",
+        "module m(input integer a); endmodule\n",
+        "module m(a); input a; reg a; endmodule\n",
+        "module m(a); reg a; input a; endmodule\n",
+    ] {
+        let l = lower(src);
+        assert_eq!(l.errors(), vec!["UN0216"], "{src}");
+        assert!(l.diags[0].message.contains("M3"));
+    }
+    let l = lower("module m(output reg a, output integer b); endmodule\n");
+    l.assert_clean();
+}
+
+/// §6.20.1 (M1-T10-fix minor 7): 空の `#()` では本体の parameter を local にしない。
+#[test]
+fn empty_param_port_list() {
+    let l = lower("module m #(); parameter B = 2; endmodule\n");
+    l.assert_clean();
+    let m = l.module("m");
+    assert!(!m.has_param_port_list);
+    assert_eq!(l.decl(m, "B").1.kind, DeclKind::Param { local: false });
+}
+
+/// M1-T10-fix minor 10: 宣言子・ポートが共有する型の部分の範囲は 1 回だけ下ろし、同じ式を指す。
+#[test]
+fn shared_range_lowered_once() {
+    let l = lower(
+        "module m(input [7:0] a, b); wire [3:0] c, d;\n\
+         task t(input [5:0] x, y); ; endtask endmodule\n",
+    );
+    l.assert_clean();
+    let m = l.module("m");
+    for (p, q) in [("a", "b"), ("c", "d"), ("x", "y")] {
+        let tp = l.decl(m, p).1.ty.packed.unwrap();
+        let tq = l.decl(m, q).1.ty.packed.unwrap();
+        assert_eq!(tp, tq, "{p} {q}");
+    }
+}
+
+/// V-47 (M1-T10-fix minor 11): 関数・タスクの本体からモジュールの変数を宣言前に参照、暗黙のネットより
+/// 前の使用は SM0002 ([要VCS確認 V-47])。
+#[test]
+fn forward_refs_v47() {
+    let l = lower("module m; task t; x = 1; endtask reg x; endmodule\n");
+    assert_eq!(l.errors(), vec!["SM0002"]);
+    let l = lower("module m; wire y; assign y = w; assign w = 1'b0; endmodule\n");
+    assert_eq!(l.errors(), vec!["SM0002"]);
+    assert!(l.diags[0].message.contains("implicit"));
+}
+
+/// M1-T10-fix nit: インスタンスの添字 (パス 1 の名前の表とパス 2 の `instances`) が一致する
+/// (両パスとも、モジュール名の無いインスタンス化を同じ条件で飛ばす)。
+#[test]
+fn instance_index_alignment() {
+    let l = lower(
+        "module tb; child u1(); child u2(); initial $display(u2.x); endmodule\n\
+         module child; reg x; endmodule\n",
+    );
+    l.assert_clean();
+    let m = l.module("tb");
+    let k = m
+        .exprs
+        .iter()
+        .find_map(|e| match &e.kind {
+            ExprKind::HierName(p) => p.first_instance,
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(m.instances[k as usize].name.map(|s| l.name(s)), Some("u2"));
+}

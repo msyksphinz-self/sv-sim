@@ -446,8 +446,9 @@ fn literals_5_7() {
                 }
                 IntLit::Decimal(d) => dec |= &**d == "12",
             },
-            ExprKind::RealLit(v) => {
-                assert_eq!(*v, 105.0);
+            ExprKind::RealLit { value, text } => {
+                assert_eq!(*value, 105.0);
+                assert_eq!(&**text, "1_0.5e1");
                 real = true;
             }
             _ => {}
@@ -456,22 +457,57 @@ fn literals_5_7() {
     assert!(based && dec && real);
 }
 
-/// 式の木の深さの上限 (max_expr_depth 2048) ちょうどの左結合の連鎖を変換できる
-/// (driver は大きなスタックで実行する。N-5。ここでは 64 MiB のスレッドで確かめる)。
+/// §6.7 (M1-T10-fix minor 5): ネットに変数の型は SM0023。
 #[test]
-fn deep_expression_chain() {
-    let h = std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(|| {
-            let mut src = String::from("module m; reg a; wire [31:0] w; assign w = a");
-            for _ in 0..2000 {
-                src.push_str(" + a");
-            }
-            src.push_str("; endmodule\n");
-            let l = lower(&src);
-            l.assert_clean();
-            l.module("m").exprs.len()
-        })
-        .unwrap();
-    assert!(h.join().unwrap() > 4000);
+fn net_with_variable_type() {
+    for src in [
+        "module m; wire real w; endmodule\n",
+        "module m; wire integer w; endmodule\n",
+        "module m(input wire integer a); endmodule\n",
+    ] {
+        let l = lower(src);
+        assert!(l.errors().contains(&"SM0023"), "{src}\n{}", l.dump_diags());
+    }
+}
+
+/// §13.3、§10.4 (M1-T10-fix minor 8): タスクの output/inout の実引数は左辺として正しいこと (SM0018)。
+#[test]
+fn task_output_args_are_lvalues() {
+    let t = "task t(input a, output b, inout c); begin b = a; c = a; end endtask";
+    let l = lower(&format!(
+        "module m; reg r, s; wire w; {t} initial t(w, r, s); endmodule\n"
+    ));
+    l.assert_clean();
+    let l = lower(&format!(
+        "module m; reg r; wire w; {t} initial t(r, w, r); endmodule\n"
+    ));
+    assert_eq!(l.errors(), vec!["SM0018"]);
+    let l = lower(&format!(
+        "module m; reg r; {t} initial t(r, r + 1, r); endmodule\n"
+    ));
+    assert_eq!(l.errors(), vec!["SM0018"]);
+}
+
+/// 1364-2005 §10.4.4、マネージャ決定 2026-12-07 (M1-T10-fix minor 9): 関数の中のノンブロッキング代入と
+/// `->` は UN0217 (M3)。
+#[test]
+fn nba_and_trigger_in_function() {
+    let l = lower(
+        "module m; reg r; function f(input x); begin r <= x; f = x; end endfunction endmodule\n",
+    );
+    assert_eq!(l.errors(), vec!["UN0217"]);
+    let l = lower(
+        "module m; event e; function f(input x); begin -> e; f = x; end endfunction endmodule\n",
+    );
+    assert_eq!(l.errors(), vec!["UN0217"]);
+    // タスクの中は良い。
+    let l = lower("module m; reg r; event e; task t; begin r <= 1; -> e; end endtask endmodule\n");
+    l.assert_clean();
+}
+
+/// M1-T10-fix nit: `unsigned` (SystemVerilog) は UN0215。
+#[test]
+fn unsigned_is_sv() {
+    let l = lower("module m; reg unsigned [3:0] r; endmodule\n");
+    assert!(l.errors().contains(&"UN0215"), "{}", l.dump_diags());
 }

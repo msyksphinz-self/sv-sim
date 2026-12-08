@@ -118,6 +118,19 @@ const CASES: &[(&str, &str, &str, &str)] = &[
         "UN0212",
         "M3/M7",
     ),
+    // `default_nettype が M2 のネット型 (M1-T10-fix major 3)。暗黙のネットと型の無いポート。
+    (
+        "default_nettype wand (implicit)",
+        "`default_nettype wand\nmodule m; assign w = 1'b0;",
+        "UN0201",
+        "M2",
+    ),
+    (
+        "default_nettype tri0 (port)",
+        "`default_nettype tri0\nmodule m(input a);",
+        "UN0201",
+        "M2",
+    ),
     // 未対応のシステムタスク (M2)
     (
         "$fopen",
@@ -134,6 +147,11 @@ fn syntax_only_constructs_are_un_b7() {
     for (what, body, code, until) in CASES {
         let src = if *what == "inout ANSI" {
             "module m(inout wire p); endmodule\nmodule c; parameter P = 1; endmodule\n".to_owned()
+        } else if body.starts_with('`') {
+            // 指令とモジュールの頭を本体に含むもの。
+            format!(
+                "{body} endmodule\n`default_nettype wire\nmodule c; parameter P = 1; endmodule\n"
+            )
         } else {
             format!("module m; {body} endmodule\nmodule c; parameter P = 1; endmodule\n")
         };
@@ -184,4 +202,15 @@ fn no_duplicate_diag_after_parser_un() {
         .collect();
     assert!(!un.is_empty(), "{}", l.dump_diags());
     assert_eq!(l.errors()[0], "UN0001", "{}", l.dump_diags());
+}
+
+/// `default_nettype が M2 のネット型のとき、UN0201 はモジュールに 1 回だけ。
+#[test]
+fn default_nettype_un_once_per_module() {
+    let l = lower(
+        "`default_nettype wand\nmodule m(input a, input b); assign w = a; assign v = b; endmodule\n\
+         module n; assign z = 1'b0; endmodule\n",
+    );
+    let n = l.codes().iter().filter(|c| **c == "UN0201").count();
+    assert_eq!(n, 2, "{}", l.dump_diags());
 }

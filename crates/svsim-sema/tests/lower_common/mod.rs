@@ -13,6 +13,7 @@ use svsim_sema::hir::{
     Stmt, StmtId, UnconnectedDrive,
 };
 use svsim_sema::lower::{DirectiveTable, FileInput, lower_design};
+use svsim_syntax::cst::SyntaxTree;
 use svsim_syntax::parser::{ParseOptions, PreprocessedTokens, parse_file};
 
 /// lowering の結果。
@@ -59,6 +60,19 @@ pub fn lower(src: &str) -> Lowered {
 
 /// 複数のファイルを順に lowering する (マクロはファイルをまたいで有効)。
 pub fn lower_files(files: &[(&str, &str)]) -> Lowered {
+    parse_files(files).lower()
+}
+
+/// パースまで済ませたもの (lowering だけを別のスレッドで測るため。スレッドに送れる)。
+pub struct Parsed {
+    pub sm: SourceMap,
+    pub trees: Vec<SyntaxTree>,
+    pub tables: Vec<DirectiveTable>,
+    pub diags: DiagSink,
+}
+
+/// プリプロセスとパースだけを行う。
+pub fn parse_files(files: &[(&str, &str)]) -> Parsed {
     let mut sm = SourceMap::new();
     let mut diags = DiagSink::new();
     let ids: Vec<_> = files
@@ -98,18 +112,36 @@ pub fn lower_files(files: &[(&str, &str)]) -> Lowered {
         }
         tables.push(tab);
     }
-    let inputs: Vec<FileInput<'_>> = trees
-        .iter()
-        .zip(&tables)
-        .map(|(tree, directives)| FileInput { tree, directives })
-        .collect();
-    let mut interner = Interner::new();
-    let hir = lower_design(&inputs, &sm, &mut interner, &mut diags);
-    Lowered {
+    Parsed {
         sm,
-        interner,
-        hir,
-        diags: diags.into_sorted(),
+        trees,
+        tables,
+        diags,
+    }
+}
+
+impl Parsed {
+    /// lowering する。
+    pub fn lower(self) -> Lowered {
+        let Parsed {
+            sm,
+            trees,
+            tables,
+            mut diags,
+        } = self;
+        let inputs: Vec<FileInput<'_>> = trees
+            .iter()
+            .zip(&tables)
+            .map(|(tree, directives)| FileInput { tree, directives })
+            .collect();
+        let mut interner = Interner::new();
+        let hir = lower_design(&inputs, &sm, &mut interner, &mut diags);
+        Lowered {
+            sm,
+            interner,
+            hir,
+            diags: diags.into_sorted(),
+        }
     }
 }
 

@@ -50,6 +50,12 @@ pub const SM0019: DiagCode = DiagCode("SM0019");
 pub const SM0020: DiagCode = DiagCode("SM0020");
 /// 警告: システム関数を文として呼んだ (値は捨てる)。
 pub const SM0021: DiagCode = DiagCode("SM0021");
+/// automatic の関数・タスク (とその中のブロック) の項目を階層名で参照した (§13.3.1、§13.4.2:
+/// automatic の項目は階層名で参照できない)。自分自身の中からの階層名の参照も禁止する
+/// (単純名での参照は良い)。
+pub const SM0022: DiagCode = DiagCode("SM0022");
+/// ネットの宣言に変数の型 (`real`、`integer`、`time`、`reg` 等) を書いた (§6.7、1364-2005 A.2.1.3)。
+pub const SM0023: DiagCode = DiagCode("SM0023");
 
 /// M2 のネットの型 (`wand`、`wor`、`tri0`、`tri1`、`trireg`、`supply0`、`supply1`、`triand`、
 /// `trior`、`uwire`。§6.7)。
@@ -81,16 +87,25 @@ pub const UN0213: DiagCode = DiagCode("UN0213");
 /// SystemVerilog の関数・タスクの形 (入力の無い関数、本体が `;` だけの関数、関数の
 /// `output`/`inout` 引数。1364-2005 A.2.6、§10.4.1。M3)。
 pub const UN0214: DiagCode = DiagCode("UN0214");
-/// SystemVerilog の式・名前の形 (未知の演算子、階層名の途中の選択、packed の 2 次元以上 等。M3)。
+/// SystemVerilog の式・名前・型の形 (未知の演算子、packed の 2 次元以上、`unsigned`、時間リテラル 等は M3。
+/// 階層名の途中の選択 `u[1].x` はインスタンスの配列・generate と一緒に M2)。メッセージに回す先を書く。
 pub const UN0215: DiagCode = DiagCode("UN0215");
+/// 変数の入力・双方向ポート (`input reg a`、`input a; reg a;`。1364-2005 では不可、SystemVerilog の
+/// 変数ポート。§23.2.2.3。M3)。
+pub const UN0216: DiagCode = DiagCode("UN0216");
+/// 関数の中のノンブロッキング代入と名前付きイベントの起動 `->` (1364-2005 §10.4.4 は禁止。1800 は
+/// 要確認。M1 では `$strobe`/`$monitor` から呼んだ関数が Postponed で書き込みを起こす経路 (N-7) を
+/// 作らないため未対応とする。マネージャ決定 2026-12-07。M3)。
+pub const UN0217: DiagCode = DiagCode("UN0217");
 
 /// この crate の全診断コード。一意性は svsim-driver の単体テストで全 crate の表を集めて検査する (plan.md §2.7)。
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
     SM0001, SM0002, SM0003, SM0004, SM0005, SM0006, SM0007, SM0008, SM0009, SM0010, SM0011, SM0012,
-    SM0013, SM0014, SM0015, SM0016, SM0017, SM0018, SM0019, SM0020, SM0021, UN0201, UN0202, UN0203,
-    UN0204, UN0205, UN0206, UN0207, UN0208, UN0209, UN0210, UN0211, UN0212, UN0213, UN0214, UN0215,
+    SM0013, SM0014, SM0015, SM0016, SM0017, SM0018, SM0019, SM0020, SM0021, SM0022, SM0023, UN0201,
+    UN0202, UN0203, UN0204, UN0205, UN0206, UN0207, UN0208, UN0209, UN0210, UN0211, UN0212, UN0213,
+    UN0214, UN0215, UN0216, UN0217,
 ];
 
 #[cfg(test)]
