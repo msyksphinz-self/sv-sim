@@ -364,7 +364,7 @@ fn parse_all(
                 .get(i)
                 .copied()
                 .unwrap_or(cfg.parse.keyword_version),
-            ..cfg.parse.clone()
+            ..cfg.parse
         };
         let tree = parse_file(
             PreprocessedTokens {
