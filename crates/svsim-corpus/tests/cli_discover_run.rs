@@ -192,8 +192,14 @@ fn discover_and_run_end_to_end() {
         assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
         let s = stdout(&o);
         assert!(s.contains("demo: 3 cases (1 should_fail)"), "{s}");
-        assert!(s.contains("Preprocess: NotImplemented 3"), "{s}");
-        assert!(s.contains("Undetermined 3"), "{s}");
+        // M1-T7: Preprocess/Parse の runner が入った。メタデータの行 (注釈の外の `:name: a` 等) は
+        // 構文エラーになるので、Parse まで行く 2 件は Parse で Fail
+        assert!(s.contains("Preprocess: Pass 3"), "{s}");
+        assert!(s.contains("Parse: Fail 2"), "{s}");
+        assert!(
+            s.contains("verdict: AsExpected 2, Unexpected 1, Undetermined 0"),
+            "{s}"
+        );
     }
     let strip = |dir: &Path| -> Vec<String> {
         std::fs::read_to_string(dir.join("results.jsonl"))
@@ -210,21 +216,41 @@ fn discover_and_run_end_to_end() {
     let l1 = strip(&out1);
     assert_eq!(l1, strip(&out2));
     assert_eq!(l1.len(), 3);
-    for l in &l1 {
-        let v: serde_json::Value = serde_json::from_str(l).unwrap();
-        assert_eq!(
-            v["stages"],
-            serde_json::json!([{"stage": "Preprocess", "outcome": "NotImplemented"}])
-        );
-        assert_eq!(v["verdict"], "Undetermined");
-    }
+    let lines: Vec<serde_json::Value> = l1
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    // demo/B.sv: target = Preprocess
+    assert_eq!(
+        lines[0]["stages"],
+        serde_json::json!([{"stage": "Preprocess", "outcome": "Pass"}])
+    );
+    assert_eq!(lines[0]["verdict"], "AsExpected");
+    assert_eq!(lines[0]["stage_verdicts"]["parse"], "Excluded");
+    // demo/a.sv: Parse で Fail (should_fail でない)
+    assert_eq!(lines[1]["stages"][1]["outcome"], "Fail");
+    assert_eq!(lines[1]["verdict"], "Unexpected");
+    assert_eq!(lines[1]["stage_verdicts"]["parse"], "Unexpected");
+    // demo/sub/bad.SV: should_fail、target = Simulate で Parse で Fail → 最終判定は AsExpected、
+    // 段階判定は EarlyFail (M1 plan.md §8.2)
+    assert_eq!(lines[2]["verdict"], "AsExpected");
+    assert_eq!(lines[2]["stage_verdicts"]["preprocess"], "AsExpected");
+    assert_eq!(lines[2]["stage_verdicts"]["parse"], "EarlyFail");
+    // メッセージにキャッシュの絶対パスを含めない
+    assert!(!l1.join("\n").contains(r.cache().to_str().unwrap()));
     let s1 = std::fs::read(out1.join("summary.json")).unwrap();
     assert_eq!(s1, std::fs::read(out2.join("summary.json")).unwrap());
     let s: serde_json::Value = serde_json::from_slice(&s1).unwrap();
     assert_eq!(s["total"], 3);
-    assert_eq!(s["stages"]["Preprocess"]["NotImplemented"], 3);
-    assert_eq!(s["stages"]["Parse"]["NotImplemented"], 0);
-    assert_eq!(s["verdicts"]["Undetermined"], 3);
+    assert_eq!(s["stages"]["Preprocess"]["Pass"], 3);
+    assert_eq!(s["stages"]["Parse"]["Fail"], 2);
+    assert_eq!(s["verdicts"]["AsExpected"], 2);
+    assert_eq!(s["verdicts"]["Unexpected"], 1);
+    assert_eq!(s["stage_verdicts"]["preprocess"]["as_expected"], 3);
+    assert_eq!(s["stage_verdicts"]["parse"]["early_fail"], 1);
+    assert_eq!(s["stage_verdicts"]["parse"]["unexpected"], 1);
+    assert_eq!(s["stage_verdicts"]["parse"]["excluded"], 1);
+    assert_eq!(s["early_fail"][0]["id"], "demo/sub/bad.SV");
 
     // TC74-2: 取得したリポジトリのスクリプトは実行しない
     assert!(!r.marker.exists());
@@ -401,13 +427,19 @@ fn run_jobs_and_filter() {
     assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
 }
 
-// M1 plan.md §8.3: subset の枠。m1 の規則は M1-T7 で入るので、今は実行時のエラー (1)
+// M1 plan.md §8.3: subset。m1 の規則 (M1-T7)。取得していなければ実行時のエラー (1)
 #[test]
 fn subset_frame() {
     let r = Repo::new();
     let o = r.run(&["subset", "demo", "--rule", "m1"]);
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
-    assert!(stderr(&o).contains("not implemented"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("not been fetched"), "{}", stderr(&o));
+    let o = r.run(&["fetch", "demo"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let o = r.run(&["subset", "demo", "--rule", "m1"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    // B.sv と bad.SV は (注釈の外の) メタデータ `:type:` の `type` が SV のキーワードなので除かれる
+    assert_eq!(stdout(&o), "demo/a.sv\n");
     for args in [
         vec!["subset", "demo"],
         vec!["subset", "demo", "--rule", "bogus"],

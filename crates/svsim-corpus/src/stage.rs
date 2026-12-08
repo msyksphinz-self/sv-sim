@@ -1,18 +1,34 @@
-//! 段階評価の枠組み (plan.md §7.4、タスク M0-T13)。
+//! 段階評価の枠組み (M0 plan.md §7.4、タスク M0-T13。判定規則は M1 plan.md §8.2、M1-T7)。
 //!
 //! - テストケースごとに、[`Stage::Preprocess`] から [`Expectation::target`] まで順に
 //!   [`StageRunner`] を実行し、[`StageOutcome::Pass`] 以外が出たらそこで止める。
 //! - runner が登録されていない段階は [`StageOutcome::NotImplemented`] として記録して止める。
-//!   M0 では runner が 1 つも無いので、全ケースが `Preprocess: NotImplemented` になる。
-//! - 生の結果と、期待どおりかの判定 ([`Verdict`]、plan.md §12 Q-21) の両方を記録する。
+//! - 生の結果と、期待どおりかの判定の両方を記録する。判定は 2 種類ある (M1 plan.md §8.2、R-1):
+//!   - **最終判定** ([`judge`]): ケース全体の判定。
+//!   - **段階判定** ([`stage_verdict`]): 段階ごとの判定。M1a の時点では Elaborate の runner が無いので、
+//!     最終判定ではほとんどのケースが `Undetermined` になる。Preprocess/Parse の品質は段階判定で測る。
 //!
-//! # 判定の規則 ([`judge`])
+//! # 最終判定の規則 ([`judge`]、M1 plan.md §8.2)
+//! - `should_fail` のケース: `target` 以前の段階で `Fail` が出たら [`Verdict::AsExpected`]。
+//!   `Unsupported` で止まったら [`Verdict::Undetermined`] (未対応の機能のせいで「正しく失敗した」と数えない)。
+//!   `target` まで全部 `Pass` なら [`Verdict::Unexpected`]。
+//! - `should_fail` でないケース: `target` まで全部 `Pass` なら `AsExpected`、`Fail` なら `Unexpected`。
+//! - それ以外 (`Unsupported` / `NotImplemented` / `Skipped` / `Timeout` で止まった) → `Undetermined`。
 //!
-//! - `target` までのどこかで `Fail` → `should_fail` なら [`Verdict::AsExpected`]、そうでなければ [`Verdict::Unexpected`]。
-//! - `target` まで全部 `Pass` → `should_fail` なら `Unexpected`、そうでなければ `AsExpected`。
-//! - それ以外 (`NotImplemented` / `Skipped` / `Timeout` で止まった) → [`Verdict::Undetermined`]。
+//! M0 の規則との違いは `Unsupported` の扱いだけ (M0 には `Unsupported` が無かった)。
 //!
-//! この規則は M1 で runner が入ったときに見直す (plan.md §7.4)。
+//! # 段階判定の規則 ([`stage_verdict`]、M1 plan.md §8.2 の表。上から順に、最初に一致した行。N-8)
+//! | ケース | 段階 s の結果 | 判定 |
+//! |---|---|---|
+//! | `s > target` | — | 対象外 (`None`) |
+//! | UVM (`Skipped`) | — | 対象外 |
+//! | どれでも | `Unsupported`/`NotImplemented`/`Skipped`/`Timeout`、または s を実行していない | `Undetermined` |
+//! | `should_fail` でない | `Pass` | `AsExpected` |
+//! | `should_fail` でない | `Fail` | `Unexpected` |
+//! | `should_fail`、`s == target` | `Fail` | `AsExpected` |
+//! | `should_fail`、`s == target` | `Pass` | `Unexpected` |
+//! | `should_fail`、`s < target` | `Pass` | `AsExpected` |
+//! | `should_fail`、`s < target` | `Fail` | `EarlyFail` |
 
 use std::fmt;
 use std::path::PathBuf;
@@ -88,6 +104,12 @@ pub enum StageOutcome {
     },
     /// 時間切れ。
     Timeout,
+    /// 未対応の機能のために止まった (最初のエラー診断が `UN` のコード。M1 plan.md §8.1)。
+    /// M0 の `NotImplemented` (runner が無い) とは区別する。
+    Unsupported {
+        /// 機能 (集計に使う。`summary.json` の `unsupported`)。
+        feature: String,
+    },
 }
 
 impl StageOutcome {
@@ -99,6 +121,7 @@ impl StageOutcome {
             StageOutcome::NotImplemented => OutcomeKind::NotImplemented,
             StageOutcome::Skipped { .. } => OutcomeKind::Skipped,
             StageOutcome::Timeout => OutcomeKind::Timeout,
+            StageOutcome::Unsupported { .. } => OutcomeKind::Unsupported,
         }
     }
 }
@@ -116,37 +139,61 @@ pub enum OutcomeKind {
     Skipped,
     /// [`StageOutcome::Timeout`]。
     Timeout,
+    /// [`StageOutcome::Unsupported`]。
+    Unsupported,
 }
 
 impl OutcomeKind {
     /// 全種類 (順序どおり)。
-    pub const ALL: [OutcomeKind; 5] = [
+    pub const ALL: [OutcomeKind; 6] = [
         OutcomeKind::Pass,
         OutcomeKind::Fail,
         OutcomeKind::NotImplemented,
         OutcomeKind::Skipped,
         OutcomeKind::Timeout,
+        OutcomeKind::Unsupported,
     ];
 }
 
-/// 期待どおりかの判定 (plan.md §12 Q-21)。
+/// 期待どおりかの判定 (M0 plan.md §12 Q-21、M1 plan.md §8.2)。
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize)]
 pub enum Verdict {
     /// 期待どおり。
     AsExpected,
     /// 期待と違う。
     Unexpected,
-    /// 判定できない (runner が無い、飛ばした、時間切れ)。
+    /// 判定できない (runner が無い、飛ばした、時間切れ、未対応)。
     Undetermined,
+    /// 早すぎる失敗: `should_fail` のケースが `target` より前の段階で失敗した。段階判定
+    /// ([`stage_verdict`]) だけで使う (`AsExpected` に数えない。M1 plan.md §8.2)。
+    EarlyFail,
 }
 
 impl Verdict {
     /// 全種類 (順序どおり)。
-    pub const ALL: [Verdict; 3] = [
+    pub const ALL: [Verdict; 4] = [
+        Verdict::AsExpected,
+        Verdict::Unexpected,
+        Verdict::Undetermined,
+        Verdict::EarlyFail,
+    ];
+
+    /// 最終判定 ([`judge`]) が返す種類 (`EarlyFail` を除く)。
+    pub const FINAL: [Verdict; 3] = [
         Verdict::AsExpected,
         Verdict::Unexpected,
         Verdict::Undetermined,
     ];
+}
+
+/// UVM のケースの `Skipped` の理由 (M1 plan.md §8.2: UVM のライブラリを取得していない)。
+pub const UVM_SKIP_REASON: &str = "uvm library not available";
+
+/// UVM のケースか (sv-tests の `:tags:` の語に `uvm` がある。M1 plan.md §8.2)。
+pub fn is_uvm(case: &TestCase) -> bool {
+    case.meta
+        .get("tags")
+        .is_some_and(|t| t.split_whitespace().any(|w| w == "uvm"))
 }
 
 /// runner に渡す実行環境。
@@ -183,10 +230,19 @@ pub struct CaseResult {
     pub expect: Expectation,
     /// 実行した段階の結果 (順序どおり。最後の 1 つ以外は `Pass`)。
     pub stages: Vec<StageRecord>,
-    /// 判定。
+    /// 最終判定 ([`judge`])。
     pub verdict: Verdict,
+    /// UVM のケースか ([`is_uvm`])。段階判定に使う。
+    pub uvm: bool,
     /// 所要時間 (決定的でない唯一の値)。
     pub duration: Duration,
+}
+
+impl CaseResult {
+    /// 段階 `s` の段階判定 ([`stage_verdict`])。`None` は対象外。
+    pub fn stage_verdict(&self, s: Stage) -> Option<Verdict> {
+        stage_verdict(&self.expect, self.uvm, &self.stages, s)
+    }
 }
 
 /// 段階ごとの runner の並び。
@@ -250,6 +306,7 @@ impl Pipeline {
             expect: case.expect.clone(),
             stages,
             verdict,
+            uvm: is_uvm(case),
             duration: start.elapsed(),
         }
     }
@@ -301,14 +358,16 @@ impl Pipeline {
     }
 }
 
-/// 判定の規則 (モジュールの doc を参照)。
+/// 最終判定 (モジュールの doc の「最終判定の規則」。M1 plan.md §8.2)。
 ///
-/// `should_fail` のケースでは、`target` より前の段階の `Fail` も [`Verdict::AsExpected`] にする
-/// (例: `target` が `Elaborate` で、`Preprocess` で失敗した場合)。期待した段階で失敗したかは
-/// 区別しない。これは plan.md §7.4 の暫定の規則 (「`target` までのどこかで `Fail` なら期待どおり」)
-/// で、M1 で runner が入ったときに見直す。
+/// `stages` は [`Pipeline::run_case`] が作る並び (最後の 1 つ以外は `Pass`)。`should_fail` のケースでは、
+/// `target` より前の段階の `Fail` も [`Verdict::AsExpected`] にする (段階判定では `EarlyFail`)。
 pub fn judge(expect: &Expectation, stages: &[StageRecord]) -> Verdict {
-    let failed = stages.iter().any(|r| r.outcome.kind() == OutcomeKind::Fail);
+    let upto = |r: &&StageRecord| r.stage <= expect.target;
+    let failed = stages
+        .iter()
+        .filter(upto)
+        .any(|r| r.outcome.kind() == OutcomeKind::Fail);
     let reached = stages
         .last()
         .is_some_and(|r| r.stage == expect.target && r.outcome == StageOutcome::Pass)
@@ -318,6 +377,55 @@ pub fn judge(expect: &Expectation, stages: &[StageRecord]) -> Verdict {
         (true, _, false) | (false, true, true) => Verdict::Unexpected,
         (false, false, _) => Verdict::Undetermined,
     }
+}
+
+/// 段階判定 (モジュールの doc の表。M1 plan.md §8.2、R-1)。`None` は対象外 (その段階の分母に入れない)。
+///
+/// - `uvm`: UVM のケースか ([`is_uvm`])。表の 2 行目は「UVM のケースで、結果に `Skipped` がある」。
+/// - `stages`: 実行した段階の結果 ([`CaseResult::stages`])。`s` の記録が無ければ「s を実行していない」。
+///
+/// 純関数 (表だけで決まる。test-planner が独立に検算する。test-plan TC17)。
+pub fn stage_verdict(
+    expect: &Expectation,
+    uvm: bool,
+    stages: &[StageRecord],
+    s: Stage,
+) -> Option<Verdict> {
+    // 1: s > target
+    if s > expect.target {
+        return None;
+    }
+    // 2: UVM (Skipped)
+    if uvm
+        && stages
+            .iter()
+            .any(|r| r.outcome.kind() == OutcomeKind::Skipped)
+    {
+        return None;
+    }
+    // 3: 判定できない結果、または s を実行していない
+    let Some(rec) = stages.iter().find(|r| r.stage == s) else {
+        return Some(Verdict::Undetermined);
+    };
+    let pass = match rec.outcome.kind() {
+        OutcomeKind::Pass => true,
+        OutcomeKind::Fail => false,
+        OutcomeKind::NotImplemented
+        | OutcomeKind::Skipped
+        | OutcomeKind::Timeout
+        | OutcomeKind::Unsupported => return Some(Verdict::Undetermined),
+    };
+    Some(match (expect.should_fail, pass) {
+        // 4, 5
+        (false, true) => Verdict::AsExpected,
+        (false, false) => Verdict::Unexpected,
+        // 6, 7
+        (true, false) if s == expect.target => Verdict::AsExpected,
+        (true, true) if s == expect.target => Verdict::Unexpected,
+        // 8, 9 (s < target)
+        (true, true) => Verdict::AsExpected,
+        (true, false) => Verdict::EarlyFail,
+    })
 }
 
 #[cfg(test)]
@@ -674,6 +782,407 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&r).unwrap(),
             r#"{"stage":"Parse","outcome":"Fail","category":"c","message":"m"}"#
+        );
+    }
+
+    fn unsupported() -> StageOutcome {
+        StageOutcome::Unsupported {
+            feature: "f".into(),
+        }
+    }
+
+    fn expect(target: Stage, should_fail: bool) -> Expectation {
+        Expectation {
+            should_fail,
+            reason: None,
+            target,
+        }
+    }
+
+    fn rec(stage: Stage, outcome: StageOutcome) -> StageRecord {
+        StageRecord { stage, outcome }
+    }
+
+    /// 「s の結果」から、`run_case` が作る記録の並びを作る (s より前は Pass)。
+    /// `None` は「s を実行していない (前の段階 `stop` で止まった)」。
+    fn records_for(
+        s: Stage,
+        outcome: Option<StageOutcome>,
+        stop: Option<StageOutcome>,
+    ) -> Vec<StageRecord> {
+        let mut v = Vec::new();
+        match outcome {
+            Some(o) => {
+                for st in Stage::ALL.into_iter().take_while(|st| *st < s) {
+                    v.push(rec(st, StageOutcome::Pass));
+                }
+                v.push(rec(s, o));
+            }
+            None => v.push(rec(Stage::Preprocess, stop.unwrap())),
+        }
+        v
+    }
+
+    // TC17 (test-plan §6.1 の V1〜V23): M1 plan.md §8.2 の段階判定の表の全行と、行の優先順位 (N-8)
+    #[test]
+    fn stage_verdict_table() {
+        use Stage::{Elaborate as E, Parse as Pa, Preprocess as P, Simulate as S};
+        use StageOutcome as O;
+        let uvm_skip = || O::Skipped {
+            reason: UVM_SKIP_REASON.into(),
+        };
+        let other_skip = || O::Skipped {
+            reason: "other".into(),
+        };
+        // (名前, uvm, sf, target, s, 記録, 期待)
+        type Row = (
+            &'static str,
+            bool,
+            bool,
+            Stage,
+            Stage,
+            Vec<StageRecord>,
+            Option<Verdict>,
+        );
+        let rows: Vec<Row> = vec![
+            (
+                "V1",
+                false,
+                false,
+                Pa,
+                E,
+                records_for(E, Some(O::Pass), None),
+                None,
+            ),
+            (
+                "V2",
+                false,
+                true,
+                P,
+                Pa,
+                records_for(Pa, Some(fail()), None),
+                None,
+            ),
+            (
+                "V3",
+                true,
+                false,
+                E,
+                P,
+                records_for(P, Some(uvm_skip()), None),
+                None,
+            ),
+            (
+                "V4",
+                true,
+                false,
+                Pa,
+                E,
+                records_for(P, Some(uvm_skip()), None),
+                None,
+            ),
+            (
+                "V5",
+                false,
+                false,
+                E,
+                Pa,
+                records_for(Pa, Some(unsupported()), None),
+                Some(Verdict::Undetermined),
+            ),
+            (
+                "V6",
+                false,
+                false,
+                E,
+                E,
+                records_for(E, Some(O::NotImplemented), None),
+                Some(Verdict::Undetermined),
+            ),
+            (
+                "V7",
+                false,
+                false,
+                E,
+                P,
+                records_for(P, Some(other_skip()), None),
+                Some(Verdict::Undetermined),
+            ),
+            (
+                "V8",
+                false,
+                false,
+                S,
+                Pa,
+                records_for(Pa, Some(O::Timeout), None),
+                Some(Verdict::Undetermined),
+            ),
+            (
+                "V9",
+                false,
+                false,
+                E,
+                Pa,
+                records_for(Pa, None, Some(fail())),
+                Some(Verdict::Undetermined),
+            ),
+            (
+                "V10",
+                false,
+                true,
+                Pa,
+                Pa,
+                records_for(Pa, Some(unsupported()), None),
+                Some(Verdict::Undetermined),
+            ),
+            (
+                "V11",
+                false,
+                true,
+                S,
+                Pa,
+                records_for(Pa, None, Some(fail())),
+                Some(Verdict::Undetermined),
+            ),
+            (
+                "V12",
+                false,
+                false,
+                Pa,
+                Pa,
+                records_for(Pa, Some(O::Pass), None),
+                Some(Verdict::AsExpected),
+            ),
+            (
+                "V13",
+                false,
+                false,
+                S,
+                P,
+                records_for(P, Some(O::Pass), None),
+                Some(Verdict::AsExpected),
+            ),
+            (
+                "V14",
+                false,
+                false,
+                E,
+                Pa,
+                records_for(Pa, Some(fail()), None),
+                Some(Verdict::Unexpected),
+            ),
+            (
+                "V15",
+                false,
+                false,
+                P,
+                P,
+                records_for(P, Some(fail()), None),
+                Some(Verdict::Unexpected),
+            ),
+            (
+                "V16",
+                false,
+                true,
+                P,
+                P,
+                records_for(P, Some(fail()), None),
+                Some(Verdict::AsExpected),
+            ),
+            (
+                "V17",
+                false,
+                true,
+                Pa,
+                Pa,
+                records_for(Pa, Some(fail()), None),
+                Some(Verdict::AsExpected),
+            ),
+            (
+                "V18",
+                false,
+                true,
+                P,
+                P,
+                records_for(P, Some(O::Pass), None),
+                Some(Verdict::Unexpected),
+            ),
+            (
+                "V19",
+                false,
+                true,
+                Pa,
+                Pa,
+                records_for(Pa, Some(O::Pass), None),
+                Some(Verdict::Unexpected),
+            ),
+            (
+                "V20",
+                false,
+                true,
+                S,
+                P,
+                records_for(P, Some(O::Pass), None),
+                Some(Verdict::AsExpected),
+            ),
+            (
+                "V21",
+                false,
+                true,
+                E,
+                Pa,
+                records_for(Pa, Some(O::Pass), None),
+                Some(Verdict::AsExpected),
+            ),
+            (
+                "V22",
+                false,
+                true,
+                S,
+                P,
+                records_for(P, Some(fail()), None),
+                Some(Verdict::EarlyFail),
+            ),
+            (
+                "V23",
+                false,
+                true,
+                E,
+                Pa,
+                records_for(Pa, Some(fail()), None),
+                Some(Verdict::EarlyFail),
+            ),
+        ];
+        for (name, uvm, sf, target, s, stages, want) in rows {
+            assert_eq!(
+                stage_verdict(&expect(target, sf), uvm, &stages, s),
+                want,
+                "{name}: {stages:?}"
+            );
+        }
+    }
+
+    // TC17: Unsupported は Fail と取り違えない (最初のエラーが UN なら Unsupported → Undetermined)
+    #[test]
+    fn unsupported_is_not_fail() {
+        assert_eq!(unsupported().kind(), OutcomeKind::Unsupported);
+        let st = records_for(Stage::Parse, Some(unsupported()), None);
+        for sf in [false, true] {
+            assert_eq!(
+                stage_verdict(&expect(Stage::Elaborate, sf), false, &st, Stage::Parse),
+                Some(Verdict::Undetermined)
+            );
+            // 前の段階は Pass なので判定される
+            assert_eq!(
+                stage_verdict(&expect(Stage::Elaborate, sf), false, &st, Stage::Preprocess),
+                Some(Verdict::AsExpected)
+            );
+            // 最終判定も Undetermined (should_fail でも「正しく失敗した」と数えない)
+            assert_eq!(
+                judge(&expect(Stage::Elaborate, sf), &st),
+                Verdict::Undetermined
+            );
+        }
+    }
+
+    // 最終判定 (M1 plan.md §8.2): M0 の judge の表 (verdict_table) に Unsupported の行を足したもの。
+    // target より前の Fail は should_fail なら AsExpected (段階判定の EarlyFail と食い違ってよい)
+    #[test]
+    fn final_verdict_rules() {
+        use StageOutcome as O;
+        type Row = (bool, Stage, Vec<StageRecord>, Verdict);
+        let rows: Vec<Row> = vec![
+            (
+                true,
+                Stage::Simulate,
+                records_for(Stage::Preprocess, Some(fail()), None),
+                Verdict::AsExpected,
+            ),
+            (
+                true,
+                Stage::Elaborate,
+                records_for(Stage::Parse, Some(fail()), None),
+                Verdict::AsExpected,
+            ),
+            (
+                true,
+                Stage::Parse,
+                records_for(Stage::Parse, Some(O::Pass), None),
+                Verdict::Unexpected,
+            ),
+            (
+                true,
+                Stage::Simulate,
+                records_for(Stage::Elaborate, Some(O::NotImplemented), None),
+                Verdict::Undetermined,
+            ),
+            (
+                true,
+                Stage::Parse,
+                records_for(Stage::Parse, Some(unsupported()), None),
+                Verdict::Undetermined,
+            ),
+            (
+                false,
+                Stage::Parse,
+                records_for(Stage::Parse, Some(O::Pass), None),
+                Verdict::AsExpected,
+            ),
+            (
+                false,
+                Stage::Elaborate,
+                records_for(Stage::Parse, Some(fail()), None),
+                Verdict::Unexpected,
+            ),
+            (
+                false,
+                Stage::Elaborate,
+                records_for(Stage::Parse, Some(unsupported()), None),
+                Verdict::Undetermined,
+            ),
+            (
+                false,
+                Stage::Elaborate,
+                records_for(
+                    Stage::Preprocess,
+                    Some(O::Skipped {
+                        reason: UVM_SKIP_REASON.into(),
+                    }),
+                    None,
+                ),
+                Verdict::Undetermined,
+            ),
+            (
+                false,
+                Stage::Parse,
+                records_for(Stage::Preprocess, Some(O::Timeout), None),
+                Verdict::Undetermined,
+            ),
+        ];
+        for (sf, target, st, want) in rows {
+            assert_eq!(
+                judge(&expect(target, sf), &st),
+                want,
+                "sf={sf} {target:?} {st:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn uvm_tag() {
+        let mut c = case(Stage::Parse, false);
+        assert!(!is_uvm(&c));
+        c.meta.insert("tags".into(), "uvm uvm-classes".into());
+        assert!(is_uvm(&c));
+        c.meta.insert("tags".into(), "uvm-classes".into());
+        assert!(!is_uvm(&c));
+    }
+
+    #[test]
+    fn unsupported_json_shape() {
+        assert_eq!(
+            serde_json::to_string(&rec(Stage::Parse, unsupported())).unwrap(),
+            r#"{"stage":"Parse","outcome":"Unsupported","feature":"f"}"#
         );
     }
 }

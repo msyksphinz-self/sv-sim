@@ -8,8 +8,10 @@
 //! - `run NAME [--out DIR] [--jobs N] [--filter S]...`: 段階評価を実行し、`results.jsonl` と
 //!   `summary.json` を書く (M0-T13)。`--jobs` で並列に評価し (結果はジョブ数に依らない)、`--filter` で
 //!   ID が S を含むケースだけを評価する (M1-T21)
-//! - `subset NAME --rule RULE`: 規則に合うケースの ID を 1 行に 1 つ出す (M1 plan.md §8.3。M1-T21 は枠だけで、
-//!   規則 `m1` は M1-T7 が実装する)
+//!   M1-T7 で Preprocess/Parse の runner ([`runners`]) を登録した。`summary.json` には段階判定の集計と、
+//!   既定のマニフェストの隣の `corpus/subsets/<NAME>-<規則>.txt` があれば部分集合ごとの集計も入れる
+//! - `subset NAME --rule RULE`: 規則に合うケースの ID を 1 行に 1 つ出す (M1 plan.md §8.3。規則 `m1` は
+//!   M1-T7 の [`runners::M1Rule`])
 //!
 //! `discover` と `run` はネットワークに出ない。取得していなければエラー (終了コード 1) にする。
 //! `run` はケースが失敗しても 0 以外にしない (計測用のため。plan.md §7.5)。
@@ -19,7 +21,10 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
+mod runners;
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -27,7 +32,7 @@ use svsim_corpus::discover::{self, Discovery};
 use svsim_corpus::fetch::{self, FetchOptions, FetchStatus};
 use svsim_corpus::manifest::ManifestOptions;
 use svsim_corpus::report::{self, Summary};
-use svsim_corpus::stage::{Pipeline, RunEnv};
+use svsim_corpus::stage::RunEnv;
 use svsim_corpus::subset::{self, SubsetRule};
 use svsim_corpus::{Error, Manifest, cache, manifest};
 
@@ -109,15 +114,49 @@ enum RuleArg {
 }
 
 /// 規則の名前から規則を作る。
-///
-/// M1-T21 は枠だけ。規則 `m1` は字句解析器を使うので M1-T7 が実装し、ここで返すようにする。
-/// 未実装の規則は実行時のエラー (終了コード 1)。
 fn make_rule(rule: RuleArg) -> Result<Box<dyn SubsetRule>, Failure> {
     match rule {
-        RuleArg::M1 => Err(Failure::Runtime(Error::Other(
-            "subset rule `m1` is not implemented yet (M1-T7)".into(),
-        ))),
+        RuleArg::M1 => Ok(Box::new(runners::M1Rule)),
     }
+}
+
+/// 部分集合の一覧のディレクトリ (`<repo>/corpus/subsets`。既定のマニフェストの隣)。
+fn subsets_dir(default_manifest: Option<&Path>) -> Option<PathBuf> {
+    default_manifest
+        .and_then(|m| m.parent())
+        .map(|corpus| corpus.join("subsets"))
+}
+
+/// `<dir>/<entry>-<規則>.txt` を読む (規則の名前の順)。1 行に 1 つのケース ID (空行と `#` の行は無視)。
+fn load_subsets(dir: &Path, entry: &str) -> Result<Vec<(String, BTreeSet<String>)>, Error> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Ok(out);
+    };
+    let prefix = format!("{entry}-");
+    let mut names: Vec<(String, PathBuf)> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let rule = name
+                .strip_prefix(&prefix)?
+                .strip_suffix(".txt")?
+                .to_string();
+            Some((rule, e.path()))
+        })
+        .collect();
+    names.sort();
+    for (rule, path) in names {
+        let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+        let ids = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(str::to_string)
+            .collect();
+        out.push((rule, ids));
+    }
+    Ok(out)
 }
 
 /// `--jobs` の値を実際のスレッド数にする (0 は使える CPU の数)。
@@ -275,13 +314,18 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
             if !filter.is_empty() {
                 println!("filter: {} of {all} cases selected", cases.len());
             }
-            // M0 には runner が無いので、全ケースが Preprocess: NotImplemented になる
-            let pipeline = Pipeline::new();
+            // M1a: Preprocess と Parse の runner (Elaborate 以降は NotImplemented)
+            let pipeline = runners::pipeline();
             let env = RunEnv {
                 checkout_dir: checkout,
             };
             let results = pipeline.run_all_jobs(&cases, &env, effective_jobs(jobs));
-            let summary = Summary::new(&entry.name, &entry.source.rev, &results);
+            let mut summary = Summary::new(&entry.name, &entry.source.rev, &results);
+            if let Some(dir) = subsets_dir(manifest::default_manifest_path().as_deref()) {
+                for (rule, ids) in load_subsets(&dir, &entry.name)? {
+                    summary.add_subset(&rule, &ids, &results);
+                }
+            }
             let out = out.unwrap_or_else(|| {
                 report::default_out_dir(manifest::default_manifest_path().as_deref(), &entry.name)
             });
@@ -480,10 +524,32 @@ mod tests {
         assert_eq!(effective_jobs(3), 3);
     }
 
-    // M1-T21 は subset の枠だけ。m1 は未実装で実行時のエラー
+    // M1-T7: 規則 m1 は実装済み
     #[test]
-    fn m1_rule_is_not_implemented_yet() {
-        assert!(matches!(make_rule(RuleArg::M1), Err(Failure::Runtime(_))));
+    fn m1_rule_is_available() {
+        let r = make_rule(RuleArg::M1).ok().unwrap();
+        assert_eq!(r.name(), "m1");
+    }
+
+    #[test]
+    fn subsets_are_loaded_by_entry_prefix() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("sv-tests-m1.txt"), "a/x.sv\n\n# c\na/y.sv\n").unwrap();
+        std::fs::write(d.path().join("other-m1.txt"), "z\n").unwrap();
+        std::fs::write(d.path().join("sv-tests-m1.md"), "z\n").unwrap();
+        let v = load_subsets(d.path(), "sv-tests").unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].0, "m1");
+        assert_eq!(v[0].1.len(), 2);
+        assert!(
+            load_subsets(&d.path().join("nope"), "x")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            subsets_dir(Some(Path::new("/r/corpus/manifest.toml"))),
+            Some(PathBuf::from("/r/corpus/subsets"))
+        );
     }
 
     // Q-18: 存在しないエントリ名は使い方の誤り (終了コード 2)

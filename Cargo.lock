@@ -542,6 +542,10 @@ dependencies = [
  "clap",
  "serde",
  "serde_json",
+ "svsim-common",
+ "svsim-driver",
+ "svsim-preproc",
+ "svsim-syntax",
  "tempfile",
  "toml",
  "walkdir",
@@ -569,6 +573,7 @@ dependencies = [
  "svsim-runtime",
  "svsim-sema",
  "svsim-syntax",
+ "tempfile",
 ]
 
 [[package]]

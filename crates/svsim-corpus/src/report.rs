@@ -2,7 +2,9 @@
 //!
 //! - `<out>/results.jsonl`: 1 行に 1 ケース ([`ResultLine`])。`id` のバイト順。
 //!   所要時間 (`duration_us`) は各行の最後のフィールドに置く。
-//! - `<out>/summary.json`: 段階 × 結果の件数と判定の件数 ([`Summary`])。
+//! - `<out>/summary.json`: 段階 × 結果の件数と判定の件数 ([`Summary`])。M1 (M1-T7) で、段階別の段階判定の
+//!   集計 (`stage_verdicts`)、`Unsupported` の機能別の件数 (`unsupported`)、`EarlyFail` の一覧
+//!   (`early_fail`)、部分集合ごとの段階判定の集計 (`subsets`) を足した (M1 plan.md §8.2)。
 //!
 //! 所要時間以外は決定的にする (同じ入力なら、所要時間を除いてバイト単位で同じ)。
 //! 既定の `<out>` は `target/corpus-results/<entry>/` ([`default_out_dir`])。
@@ -15,7 +17,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::Error;
-use crate::stage::{CaseResult, OutcomeKind, Stage, StageRecord, Verdict};
+use crate::stage::{CaseResult, OutcomeKind, Stage, StageOutcome, StageRecord, Verdict};
 
 /// `results.jsonl` のファイル名。
 pub const RESULTS_FILE: &str = "results.jsonl";
@@ -34,10 +36,135 @@ pub struct ResultLine<'a> {
     pub target: Stage,
     /// 段階ごとの結果。
     pub stages: &'a [StageRecord],
-    /// 判定。
+    /// 最終判定。
     pub verdict: Verdict,
+    /// 段階判定 (M1 plan.md §8.2)。
+    pub stage_verdicts: StageVerdictLine,
     /// 所要時間 (マイクロ秒)。決定的でない唯一のフィールド。
     pub duration_us: u64,
+}
+
+/// 段階判定 1 つの表記: 判定の名前 (`AsExpected` 等) か、対象外なら `Excluded`。
+pub fn stage_verdict_name(v: Option<Verdict>) -> &'static str {
+    match v {
+        None => "Excluded",
+        Some(Verdict::AsExpected) => "AsExpected",
+        Some(Verdict::Unexpected) => "Unexpected",
+        Some(Verdict::Undetermined) => "Undetermined",
+        Some(Verdict::EarlyFail) => "EarlyFail",
+    }
+}
+
+/// 段階ごとの値 (JSON のキーは小文字の段階名。M1 plan.md §8.2 の `stage_verdicts`)。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PerStage<T> {
+    /// Preprocess。
+    pub preprocess: T,
+    /// Parse。
+    pub parse: T,
+    /// Elaborate。
+    pub elaborate: T,
+    /// Simulate。
+    pub simulate: T,
+    /// Compare。
+    pub compare: T,
+}
+
+impl<T> PerStage<T> {
+    /// 段階 `s` の値。
+    pub fn get(&self, s: Stage) -> &T {
+        match s {
+            Stage::Preprocess => &self.preprocess,
+            Stage::Parse => &self.parse,
+            Stage::Elaborate => &self.elaborate,
+            Stage::Simulate => &self.simulate,
+            Stage::Compare => &self.compare,
+        }
+    }
+
+    /// 段階 `s` の値 (書き換え用)。
+    pub fn get_mut(&mut self, s: Stage) -> &mut T {
+        match s {
+            Stage::Preprocess => &mut self.preprocess,
+            Stage::Parse => &mut self.parse,
+            Stage::Elaborate => &mut self.elaborate,
+            Stage::Simulate => &mut self.simulate,
+            Stage::Compare => &mut self.compare,
+        }
+    }
+}
+
+/// `results.jsonl` の 1 行の段階判定。
+pub type StageVerdictLine = PerStage<&'static str>;
+
+/// 1 段階の段階判定の件数 (M1 plan.md §8.2)。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct StageVerdictCounts {
+    /// `AsExpected`。
+    pub as_expected: usize,
+    /// `Unexpected`。
+    pub unexpected: usize,
+    /// `EarlyFail`。
+    pub early_fail: usize,
+    /// `Undetermined`。
+    pub undetermined: usize,
+    /// 対象外 (`s > target`、または UVM の `Skipped`)。
+    pub excluded: usize,
+}
+
+impl StageVerdictCounts {
+    /// 1 件数える。
+    pub fn add(&mut self, v: Option<Verdict>) {
+        match v {
+            None => self.excluded += 1,
+            Some(Verdict::AsExpected) => self.as_expected += 1,
+            Some(Verdict::Unexpected) => self.unexpected += 1,
+            Some(Verdict::EarlyFail) => self.early_fail += 1,
+            Some(Verdict::Undetermined) => self.undetermined += 1,
+        }
+    }
+
+    /// 合格率の分母 (対象の件数 = 対象外以外)。
+    pub fn denominator(&self) -> usize {
+        self.as_expected + self.unexpected + self.early_fail + self.undetermined
+    }
+}
+
+/// 段階判定を段階ごとに数える。
+pub fn count_stage_verdicts<'a>(
+    results: impl IntoIterator<Item = &'a CaseResult>,
+) -> PerStage<StageVerdictCounts> {
+    let mut t = PerStage::<StageVerdictCounts>::default();
+    for r in results {
+        for s in Stage::ALL {
+            t.get_mut(s).add(r.stage_verdict(s));
+        }
+    }
+    t
+}
+
+/// `EarlyFail` の 1 件 (ケース ID と最初の診断)。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EarlyFailEntry {
+    /// ケースの id。
+    pub id: String,
+    /// 失敗した段階。
+    pub stage: Stage,
+    /// 失敗の分類 (最初のエラー診断のコード)。
+    pub category: String,
+    /// 内容 (最初のエラー診断)。
+    pub message: String,
+}
+
+/// 部分集合 (`corpus/subsets/<entry>-<rule>.txt`) ごとの集計。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SubsetSummary {
+    /// 部分集合のケースのうち、今回の結果にあったものの数。
+    pub cases: usize,
+    /// 部分集合の ID のうち、今回の結果に無かったものの数 (`--filter` で絞った場合など)。
+    pub missing: usize,
+    /// 段階判定の集計。
+    pub stage_verdicts: PerStage<StageVerdictCounts>,
 }
 
 impl<'a> ResultLine<'a> {
@@ -49,6 +176,13 @@ impl<'a> ResultLine<'a> {
             target: r.expect.target,
             stages: &r.stages,
             verdict: r.verdict,
+            stage_verdicts: PerStage {
+                preprocess: stage_verdict_name(r.stage_verdict(Stage::Preprocess)),
+                parse: stage_verdict_name(r.stage_verdict(Stage::Parse)),
+                elaborate: stage_verdict_name(r.stage_verdict(Stage::Elaborate)),
+                simulate: stage_verdict_name(r.stage_verdict(Stage::Simulate)),
+                compare: stage_verdict_name(r.stage_verdict(Stage::Compare)),
+            },
             duration_us: u64::try_from(r.duration.as_micros()).unwrap_or(u64::MAX),
         }
     }
@@ -67,8 +201,17 @@ pub struct Summary {
     pub should_fail: usize,
     /// 段階 × 結果の種類の件数 (その段階で、その結果になったケースの数)。全組を 0 も含めて出す。
     pub stages: BTreeMap<Stage, BTreeMap<OutcomeKind, usize>>,
-    /// 判定ごとの件数。全種類を 0 も含めて出す。
+    /// 最終判定ごとの件数。全種類 ([`Verdict::FINAL`]) を 0 も含めて出す。
     pub verdicts: BTreeMap<Verdict, usize>,
+    /// 段階別の段階判定の件数 (M1 plan.md §8.2)。
+    pub stage_verdicts: PerStage<StageVerdictCounts>,
+    /// `Unsupported` の機能ごとの件数 (機能の名前の順。PLAN §10.1)。
+    pub unsupported: BTreeMap<String, usize>,
+    /// 段階判定が `EarlyFail` のケースの一覧 (ID の順、同じケースは段階の順)。
+    pub early_fail: Vec<EarlyFailEntry>,
+    /// 部分集合ごとの集計 (規則の名前の順)。[`Summary::add_subset`] で足す。
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub subsets: BTreeMap<String, SubsetSummary>,
 }
 
 impl Summary {
@@ -79,8 +222,25 @@ impl Summary {
             .map(|s| (s, OutcomeKind::ALL.into_iter().map(|k| (k, 0)).collect()))
             .collect();
         let mut verdicts: BTreeMap<Verdict, usize> =
-            Verdict::ALL.into_iter().map(|v| (v, 0)).collect();
+            Verdict::FINAL.into_iter().map(|v| (v, 0)).collect();
+        let mut unsupported: BTreeMap<String, usize> = BTreeMap::new();
+        let mut early_fail = Vec::new();
         for r in results {
+            for s in &r.stages {
+                if let StageOutcome::Unsupported { feature } = &s.outcome {
+                    *unsupported.entry(feature.clone()).or_default() += 1;
+                }
+                if r.stage_verdict(s.stage) == Some(Verdict::EarlyFail)
+                    && let StageOutcome::Fail { category, message } = &s.outcome
+                {
+                    early_fail.push(EarlyFailEntry {
+                        id: r.id.clone(),
+                        stage: s.stage,
+                        category: category.clone(),
+                        message: message.clone(),
+                    });
+                }
+            }
             for s in &r.stages {
                 *stages
                     .entry(s.stage)
@@ -97,7 +257,36 @@ impl Summary {
             should_fail: results.iter().filter(|r| r.expect.should_fail).count(),
             stages,
             verdicts,
+            stage_verdicts: count_stage_verdicts(results),
+            unsupported,
+            early_fail: {
+                early_fail.sort_by(|a, b| {
+                    a.id.as_bytes()
+                        .cmp(b.id.as_bytes())
+                        .then(a.stage.cmp(&b.stage))
+                });
+                early_fail
+            },
+            subsets: BTreeMap::new(),
         }
+    }
+
+    /// 部分集合 `name` (ケース ID の集合 `ids`) の集計を足す。
+    pub fn add_subset(
+        &mut self,
+        name: &str,
+        ids: &std::collections::BTreeSet<String>,
+        results: &[CaseResult],
+    ) {
+        let picked: Vec<&CaseResult> = results.iter().filter(|r| ids.contains(&r.id)).collect();
+        self.subsets.insert(
+            name.to_string(),
+            SubsetSummary {
+                cases: picked.len(),
+                missing: ids.len() - picked.len(),
+                stage_verdicts: count_stage_verdicts(picked),
+            },
+        );
     }
 
     /// 0 でない件数を、人間向けに 1 行ずつ返す (標準出力用)。
@@ -122,6 +311,32 @@ impl Summary {
             .map(|(k, n)| format!("{k:?} {n}"))
             .collect();
         out.push(format!("  verdict: {}", v.join(", ")));
+        let sv_line = |label: &str, t: &PerStage<StageVerdictCounts>, out: &mut Vec<String>| {
+            for s in Stage::ALL {
+                let c = t.get(s);
+                if c.denominator() == 0 {
+                    continue;
+                }
+                out.push(format!(
+                    "  {label}{s}: AsExpected {}/{} ({:.1}%), Unexpected {}, EarlyFail {}, Undetermined {}, excluded {}",
+                    c.as_expected,
+                    c.denominator(),
+                    100.0 * c.as_expected as f64 / c.denominator() as f64,
+                    c.unexpected,
+                    c.early_fail,
+                    c.undetermined,
+                    c.excluded
+                ));
+            }
+        };
+        sv_line("stage verdict ", &self.stage_verdicts, &mut out);
+        for (name, sub) in &self.subsets {
+            out.push(format!(
+                "  subset {name}: {} cases ({} missing)",
+                sub.cases, sub.missing
+            ));
+            sv_line("  ", &sub.stage_verdicts, &mut out);
+        }
         out
     }
 }
@@ -180,6 +395,7 @@ mod tests {
                 outcome: StageOutcome::NotImplemented,
             }],
             verdict: Verdict::Undetermined,
+            uvm: false,
             duration: Duration::from_micros(us),
         }
     }
@@ -192,7 +408,7 @@ mod tests {
         assert_eq!(s.should_fail, 1);
         assert_eq!(s.stages.len(), 5);
         for (stage, kinds) in &s.stages {
-            assert_eq!(kinds.len(), 5);
+            assert_eq!(kinds.len(), 6); // M1: Unsupported を足した
             for (k, n) in kinds {
                 let want =
                     usize::from(*stage == Stage::Preprocess && *k == OutcomeKind::NotImplemented)
@@ -209,6 +425,12 @@ mod tests {
             lines[2],
             "  verdict: AsExpected 0, Unexpected 0, Undetermined 2"
         );
+        assert_eq!(
+            lines[3],
+            "  stage verdict Preprocess: AsExpected 0/2 (0.0%), Unexpected 0, EarlyFail 0, Undetermined 2, excluded 0"
+        );
+        // M1: 最終判定に EarlyFail は無い
+        assert!(!s.verdicts.contains_key(&Verdict::EarlyFail));
     }
 
     #[test]
@@ -216,7 +438,7 @@ mod tests {
         let r = result("e/a", true, 7);
         assert_eq!(
             serde_json::to_string(&ResultLine::new(&r)).unwrap(),
-            r#"{"id":"e/a","should_fail":true,"target":"Elaborate","stages":[{"stage":"Preprocess","outcome":"NotImplemented"}],"verdict":"Undetermined","duration_us":7}"#
+            r#"{"id":"e/a","should_fail":true,"target":"Elaborate","stages":[{"stage":"Preprocess","outcome":"NotImplemented"}],"verdict":"Undetermined","stage_verdicts":{"preprocess":"Undetermined","parse":"Undetermined","elaborate":"Undetermined","simulate":"Excluded","compare":"Excluded"},"duration_us":7}"#
         );
     }
 
@@ -261,5 +483,157 @@ mod tests {
             default_out_dir(None, "x"),
             PathBuf::from("target/corpus-results/x")
         );
+    }
+
+    /// test-plan §6.2 の合成ケース 1 件。`p`/`pa` は Preprocess/Parse の結果 (`None` = 未実行)。
+    /// Parse の後に Elaborate があれば (target ≥ Elaborate で Parse が Pass)、M1a のとおり NotImplemented。
+    fn synth(
+        id: &str,
+        uvm: bool,
+        sf: bool,
+        target: Stage,
+        p: StageOutcome,
+        pa: Option<StageOutcome>,
+    ) -> CaseResult {
+        let mut stages = vec![StageRecord {
+            stage: Stage::Preprocess,
+            outcome: p.clone(),
+        }];
+        if p == StageOutcome::Pass
+            && target >= Stage::Parse
+            && let Some(o) = pa
+        {
+            let pass = o == StageOutcome::Pass;
+            stages.push(StageRecord {
+                stage: Stage::Parse,
+                outcome: o,
+            });
+            if pass && target >= Stage::Elaborate {
+                stages.push(StageRecord {
+                    stage: Stage::Elaborate,
+                    outcome: StageOutcome::NotImplemented,
+                });
+            }
+        }
+        let expect = Expectation {
+            should_fail: sf,
+            reason: None,
+            target,
+        };
+        let verdict = crate::stage::judge(&expect, &stages);
+        CaseResult {
+            id: id.into(),
+            expect,
+            stages,
+            verdict,
+            uvm,
+            duration: Duration::ZERO,
+        }
+    }
+
+    // TC18 (test-plan §6.2): 12 件の合成ケースの段階判定・最終判定の集計
+    #[test]
+    fn tc18_synthetic_aggregate() {
+        use Stage::{Elaborate as E, Parse as Pa, Preprocess as P, Simulate as S};
+        use StageOutcome as O;
+        let fail = |c: &str| O::Fail {
+            category: c.into(),
+            message: format!("{c} message"),
+        };
+        let unsup = O::Unsupported {
+            feature: "SystemVerilog data type `logic`".into(),
+        };
+        let uvm_skip = O::Skipped {
+            reason: crate::stage::UVM_SKIP_REASON.into(),
+        };
+        let rs = vec![
+            synth("c01", false, false, Pa, O::Pass, Some(O::Pass)),
+            synth("c02", false, false, E, O::Pass, Some(fail("SY0001"))),
+            synth("c03", false, true, P, fail("PP0001"), None),
+            synth("c04", false, true, P, O::Pass, Some(O::Pass)),
+            synth("c05", false, true, S, O::Pass, Some(O::Pass)),
+            synth("c06", false, true, S, fail("PP0030"), None),
+            synth("c07", false, true, E, O::Pass, Some(fail("SY0001"))),
+            synth("c08", false, true, Pa, O::Pass, Some(fail("SY0002"))),
+            synth("c09", false, false, E, O::Pass, Some(unsup.clone())),
+            synth("c10", true, false, E, uvm_skip, None),
+            synth("c11", false, false, Pa, O::Timeout, None),
+            synth("c12", false, true, Pa, O::Pass, Some(O::Pass)),
+        ];
+        let want_final = [
+            Verdict::AsExpected,
+            Verdict::Unexpected,
+            Verdict::AsExpected,
+            Verdict::Unexpected,
+            Verdict::Undetermined,
+            Verdict::AsExpected,
+            Verdict::AsExpected,
+            Verdict::AsExpected,
+            Verdict::Undetermined,
+            Verdict::Undetermined,
+            Verdict::Undetermined,
+            Verdict::Unexpected,
+        ];
+        for (r, w) in rs.iter().zip(want_final) {
+            assert_eq!(r.verdict, w, "{}", r.id);
+        }
+        let s = Summary::new("e", "r", &rs);
+        assert_eq!(
+            s.stage_verdicts.preprocess,
+            StageVerdictCounts {
+                as_expected: 8,
+                unexpected: 1,
+                early_fail: 1,
+                undetermined: 1,
+                excluded: 1
+            }
+        );
+        assert_eq!(s.stage_verdicts.preprocess.denominator(), 11);
+        assert_eq!(
+            s.stage_verdicts.parse,
+            StageVerdictCounts {
+                as_expected: 3,
+                unexpected: 2,
+                early_fail: 1,
+                undetermined: 3,
+                excluded: 3
+            }
+        );
+        assert_eq!(s.stage_verdicts.parse.denominator(), 9);
+        assert_eq!(s.verdicts[&Verdict::AsExpected], 5);
+        assert_eq!(s.verdicts[&Verdict::Unexpected], 3);
+        assert_eq!(s.verdicts[&Verdict::Undetermined], 4);
+        assert_eq!(s.unsupported.len(), 1);
+        assert_eq!(s.unsupported["SystemVerilog data type `logic`"], 1);
+        assert_eq!(
+            s.early_fail
+                .iter()
+                .map(|e| (e.id.as_str(), e.stage, e.category.as_str()))
+                .collect::<Vec<_>>(),
+            [("c06", P, "PP0030"), ("c07", Pa, "SY0001")]
+        );
+        // 部分集合の集計
+        let mut s = s;
+        let ids: std::collections::BTreeSet<String> =
+            ["c01", "c02", "zz"].iter().map(|x| x.to_string()).collect();
+        s.add_subset("m1", &ids, &rs);
+        let sub = &s.subsets["m1"];
+        assert_eq!((sub.cases, sub.missing), (2, 1));
+        assert_eq!(sub.stage_verdicts.parse.as_expected, 1);
+        assert_eq!(sub.stage_verdicts.parse.unexpected, 1);
+        // JSON の形 (M1 plan.md §8.2)
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["stage_verdicts"]["preprocess"]["as_expected"], 8);
+        assert_eq!(v["stage_verdicts"]["parse"]["early_fail"], 1);
+        assert_eq!(v["stage_verdicts"]["parse"]["excluded"], 3);
+        assert_eq!(
+            v["subsets"]["m1"]["stage_verdicts"]["parse"]["unexpected"],
+            1
+        );
+        assert_eq!(v["early_fail"][0]["id"], "c06");
+        let line = serde_json::to_value(ResultLine::new(&rs[6])).unwrap();
+        assert_eq!(line["stage_verdicts"]["preprocess"], "AsExpected");
+        assert_eq!(line["stage_verdicts"]["parse"], "EarlyFail");
+        assert_eq!(line["stage_verdicts"]["simulate"], "Excluded");
     }
 }

@@ -14,6 +14,11 @@ name = "svsim-corpus"
 path = "src/main.rs"
 
 [dependencies]
+# M1-T7: Preprocess/Parse の runner と部分集合の規則 (M1 plan.md §2.1、§8.1、§8.3。workspace 内の crate)
+svsim-common.workspace = true
+svsim-driver.workspace = true
+svsim-preproc.workspace = true
+svsim-syntax.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

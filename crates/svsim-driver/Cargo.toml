@@ -18,5 +18,9 @@ svsim-mirgen.workspace = true
 svsim-runtime.workspace = true
 svsim-interp.workspace = true
 
+[dev-dependencies]
+# filelist のテストで一時ディレクトリを作るため (workspace の既存の依存)
+tempfile.workspace = true
+
 [lints]
 workspace = true
