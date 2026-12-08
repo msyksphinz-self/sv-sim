@@ -19,13 +19,15 @@
 //! - システムタスク・関数の引数の種類 ([`VerifyErrorKind::SysArgKind`]。M1-T23): [`SysArg::Out`] は表の
 //!   書き戻しの位置 ([`ArgDir::Out`]) にだけ、[`SysArg::Mem`] はメモリの位置 ([`ArgDir::Mem`]) にだけ置き、
 //!   その位置には必ずそれを置く。`Mem` の信号は unpacked 配列。スコープまたは信号の引数の位置
-//!   ([`ArgDir::Ref`]。M1-T24) には `Scope` か `Sig` を置き、`Sig` はその位置 (と no-op のタスク) にだけ、
+//!   ([`ArgDir::Ref`]。M1-T24) には `Scope` か `Sig` を置き (`$printtimescale` は `Scope` だけ)、`Sig` はその位置
+//!   (と no-op のタスク) にだけ、
 //!   `Scope` はその位置か書式付きの引数の位置にだけ置く。`Str` は文字列・書式付き・値の引数、`Empty` は
 //!   書式付きの引数 (と no-op のタスク) の位置だけ。配列全体の `Val` は no-op のタスクだけ。文字列の範囲は
 //!   `Body::strs` の中。
 //! - スコープ・信号の引数の参照 ([`ScopeRef`]・[`SigRef`]。M1-T24): `InstTarget::Hier` の番号が特殊化の
 //!   `n_refs` の中、相手のインスタンスの特殊化がどのインスタンスから見ても同じで、スコープはその特殊化の
-//!   スコープ、局所番号はその特殊化の `n_slots` の中。
+//!   スコープ、局所番号はその特殊化の `n_slots` の中。信号の参照の解決先の信号は、相手のインスタンスで名前を
+//!   持つ (宣言したインスタンスか、ポートコラプスの別名のインスタンス)。
 //! - 信号の宣言の情報 ([`VarDecl`]。M1-T24): 範囲の幅が型の幅と同じ、`event` は event の信号だけ、
 //!   `real`/`realtime` は実数の信号だけ。ポートコラプスの別名のインスタンスが範囲の中。
 //! - 書式付きの引数を取るタスク (表示系、`$swrite`、`$sformat`、`$strobe`/`$monitor` の合成関数) は
@@ -34,11 +36,12 @@
 //!
 //! `sens` が空の `WaitEvent` (`wait (0)` 等) はエラーにしない (mirgen が警告を出す。N-2)。
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use svsim_common::{Idx, IndexVec};
 
-use crate::ids::{BlockId, LocalSigId, MirSpecId, SensId, TempId};
+use crate::ids::{BlockId, InstId, LocalSigId, MirSpecId, SensId, TempId};
 use crate::ids::{FmtId, MirScopeId};
 use crate::ir::{
     AutoPlace, BitSel, Body, CallTarget, CodeRef, FuncKind, InitAction, Inst, InstTarget, Lifetime,
@@ -124,6 +127,7 @@ pub fn verify(d: &MirDesign) -> Result<(), Vec<VerifyError>> {
         d,
         errs: Vec::new(),
         slot_views: IndexVec::new(),
+        ref_specs: BTreeMap::new(),
     };
     v.check_tables();
     for (p, _) in d.procs.iter_enumerated() {
@@ -152,6 +156,18 @@ struct Verifier<'a> {
     errs: Vec<VerifyError>,
     /// 特殊化ごとの局所番号の見え方 (インスタンスが無い特殊化は `None`: 型の検査を省く)。
     slot_views: IndexVec<MirSpecId, Option<Vec<SlotView>>>,
+    /// (特殊化, 参照の番号) → 相手のインスタンスの特殊化 (その特殊化の全インスタンスから見て。表の検査で
+    /// 1 回だけ作る)。無いキーは相手が無い (インスタンスが無い特殊化、または表の範囲の誤り)。
+    ref_specs: BTreeMap<(MirSpecId, u32), RefSpec>,
+}
+
+/// 参照の相手の特殊化 (M1-T24)。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RefSpec {
+    /// 全インスタンスから見て同じ特殊化。
+    One(MirSpecId),
+    /// インスタンスによって相手の特殊化が違う (最初に違ったインスタンス)。
+    Mixed(InstId),
 }
 
 /// 本体の検査の文脈。
@@ -716,6 +732,35 @@ impl<'a> Verifier<'a> {
                 );
             }
         }
+        // (特殊化, 参照) → 相手の特殊化 (n-1: 本体の検査で何度も全インスタンスをなめないため)。
+        let mut ref_specs: BTreeMap<(MirSpecId, u32), RefSpec> = BTreeMap::new();
+        for (iid, inst) in d.insts.iter_enumerated() {
+            let Some(spec) = d.specs.get(inst.spec) else {
+                continue;
+            };
+            for r in 0..spec.n_refs {
+                let k = (inst.refs.start + r) as usize;
+                // 表の範囲の誤りは上で報告した。
+                let Some(ts) = d
+                    .inst_refs
+                    .get(k)
+                    .and_then(|&t| d.insts.get(t))
+                    .map(|t| t.spec)
+                else {
+                    continue;
+                };
+                ref_specs
+                    .entry((inst.spec, r))
+                    .and_modify(|e| {
+                        if *e == RefSpec::One(ts) || matches!(e, RefSpec::Mixed(_)) {
+                            return;
+                        }
+                        *e = RefSpec::Mixed(iid);
+                    })
+                    .or_insert(RefSpec::One(ts));
+            }
+        }
+        self.ref_specs = ref_specs;
         for (i, pi) in d.proc_insts.iter_enumerated() {
             match (d.procs.get(pi.proc), d.insts.get(pi.inst)) {
                 (Some(p), Some(inst)) => {
@@ -1387,48 +1432,28 @@ impl<'a> Verifier<'a> {
         spec: MirSpecId,
         t: InstTarget,
     ) -> Result<Option<MirSpecId>, (VerifyErrorKind, String)> {
-        let d = self.d;
         match t {
             InstTarget::Same => Ok(Some(spec)),
             InstTarget::Hier(r) => {
-                if r.as_u32() >= d.specs[spec].n_refs {
+                if r.as_u32() >= self.d.specs[spec].n_refs {
                     return Err((
                         VerifyErrorKind::OutOfRange,
                         format!("inst ref r{} out of range", r.as_u32()),
                     ));
                 }
-                let mut found: Option<MirSpecId> = None;
-                for (iid, inst) in d.insts.iter_enumerated() {
-                    if inst.spec != spec {
-                        continue;
-                    }
-                    let k = (inst.refs.start + r.as_u32()) as usize;
-                    // 表の範囲の誤りは表の検査が報告する。
-                    let Some(ts) = d
-                        .inst_refs
-                        .get(k)
-                        .and_then(|&t| d.insts.get(t))
-                        .map(|t| t.spec)
-                    else {
-                        continue;
-                    };
-                    match found {
-                        None => found = Some(ts),
-                        Some(f) if f != ts => {
-                            return Err((
-                                VerifyErrorKind::Structure,
-                                format!(
-                                    "inst{}: ref r{} targets an instance of another spec than \
-                                     other instances do",
-                                    iid.as_u32(),
-                                    r.as_u32()
-                                ),
-                            ));
-                        }
-                        _ => {}
-                    }
+                match self.ref_specs.get(&(spec, r.as_u32())) {
+                    None => Ok(None),
+                    Some(RefSpec::One(ts)) => Ok(Some(*ts)),
+                    Some(RefSpec::Mixed(iid)) => Err((
+                        VerifyErrorKind::Structure,
+                        format!(
+                            "inst{}: ref r{} targets an instance of another spec than other \
+                             instances do",
+                            iid.as_u32(),
+                            r.as_u32()
+                        ),
+                    )),
                 }
-                Ok(found)
             }
         }
     }
@@ -1454,10 +1479,16 @@ impl<'a> Verifier<'a> {
     }
 
     /// 信号の引数 (M1-T24): 局所番号が相手のインスタンスの特殊化の `n_slots` の中。
+    ///
+    /// 可視性 (M1-T24 レビュー M-1): `spec` の全インスタンスについて、相手のインスタンス `target` の
+    /// 局所番号 `slot` の信号が `target` で名前を持つこと (宣言したインスタンスが `target`、または
+    /// `target` のポートコラプスの別名を持つ)。VCD はその名前で `$var` を出すため。
     fn sig_ref_ok(&self, spec: MirSpecId, r: SigRef) -> Result<(), (VerifyErrorKind, String)> {
-        if let Some(ts) = self.target_spec(spec, r.inst)?
-            && r.slot.as_u32() >= self.d.specs[ts].n_slots
-        {
+        let d = self.d;
+        let Some(ts) = self.target_spec(spec, r.inst)? else {
+            return Ok(());
+        };
+        if r.slot.as_u32() >= d.specs[ts].n_slots {
             return Err((
                 VerifyErrorKind::OutOfRange,
                 format!(
@@ -1466,6 +1497,44 @@ impl<'a> Verifier<'a> {
                     ts.as_u32()
                 ),
             ));
+        }
+        for (iid, inst) in d.insts.iter_enumerated() {
+            if inst.spec != spec {
+                continue;
+            }
+            let target = match r.inst {
+                InstTarget::Same => Some(iid),
+                InstTarget::Hier(rr) => d
+                    .inst_refs
+                    .get((inst.refs.start + rr.as_u32()) as usize)
+                    .copied(),
+            };
+            let Some(target) = target else { continue };
+            let Some(ti) = d.insts.get(target) else {
+                continue;
+            };
+            let Some(e) = d
+                .inst_slots
+                .get((ti.slots.start + r.slot.as_u32()) as usize)
+            else {
+                continue;
+            };
+            let Some(si) = d.signals.get(e.sig) else {
+                continue;
+            };
+            if si.inst != target && !si.aliases.iter().any(|a| a.inst == target) {
+                return Err((
+                    VerifyErrorKind::Structure,
+                    format!(
+                        "inst{}: signal reference s{} resolves to signal{} that has no name in \
+                         inst{}",
+                        iid.as_u32(),
+                        r.slot.as_u32(),
+                        e.sig.as_u32(),
+                        target.as_u32()
+                    ),
+                ));
+            }
         }
         Ok(())
     }
@@ -1501,6 +1570,10 @@ impl<'a> Verifier<'a> {
             };
             // 書き戻し・メモリ・参照の位置には必ずそれを置く。
             match (dir, a) {
+                // §20.4.1: `$printtimescale` の引数はモジュールのスコープだけ (信号は取らない。m-1)。
+                (_, SysArg::Sig(_)) if name == SysTaskId::PrintTimescale.name() => {
+                    bad(self, "a signal reference ($printtimescale takes a scope)")
+                }
                 (Some(ArgDir::Out), SysArg::Out(_))
                 | (Some(ArgDir::Mem), SysArg::Mem(_))
                 | (Some(ArgDir::Ref), SysArg::Scope(_) | SysArg::Sig(_)) => {}
@@ -1990,34 +2063,18 @@ impl<'a> Verifier<'a> {
                     );
                 }
             }
-            CallTarget::Hier(r) => {
-                if r.as_u32() >= d.specs[cx.spec].n_refs {
-                    self.err_at(
-                        Some(cx),
-                        K::OutOfRange,
-                        format!("inst ref r{} out of range", r.as_u32()),
-                    );
-                } else {
-                    for (iid, inst) in d.insts.iter_enumerated() {
-                        if inst.spec != cx.spec {
-                            continue;
-                        }
-                        let k = (inst.refs.start + r.as_u32()) as usize;
-                        if let Some(&target) = d.inst_refs.get(k)
-                            && d.insts.get(target).is_some_and(|t| t.spec != f.spec)
-                        {
-                            self.err_at(
-                                Some(cx),
-                                K::Structure,
-                                format!(
-                                    "inst{}: hierarchical call target has a different spec",
-                                    iid.as_u32()
-                                ),
-                            );
-                        }
-                    }
-                }
-            }
+            CallTarget::Hier(r) => match self.target_spec(cx.spec, target) {
+                Err((k, e)) => self.err_at(Some(cx), k, e),
+                Ok(Some(ts)) if ts != f.spec => self.err_at(
+                    Some(cx),
+                    K::Structure,
+                    format!(
+                        "hierarchical call target r{} has a different spec",
+                        r.as_u32()
+                    ),
+                ),
+                Ok(_) => {}
+            },
         }
         let Some(ops) = self.args_of(cx, args) else {
             return;

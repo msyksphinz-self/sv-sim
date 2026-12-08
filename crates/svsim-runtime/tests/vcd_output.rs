@@ -7,6 +7,7 @@
 
 #![allow(missing_docs)]
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -954,7 +955,8 @@ $var reg 8 ( own $end\n$upscope $end\n$upscope $end"
     ]));
     let d = r.out.diags();
     assert_eq!(d.len(), 2, "{d:?}");
-    assert!(d.iter().all(|x| x.code.0 == "RT0108"), "{d:?}");
+    // 引数の誤りは RT0106 (M1-T24 レビュー n-2)。
+    assert!(d.iter().all(|x| x.code.0 == "RT0106"), "{d:?}");
     assert_eq!(
         header(&r.file("dump.vcd")),
         "$scope module top $end\n$var reg 4 \" cnt $end\n$upscope $end"
@@ -1004,11 +1006,14 @@ fn var_declarations_with_types_and_ranges() {
     let c = tb.sig("c", top, SignalKind::Net, L1);
     tb.decl(c, wire(1));
     tb.alias(c, u, "c");
-    // 9: reg [1:1] s1 (1 ビットでも範囲を書けば出す)。
+    // 9: reg [1:1] s1 (1 ビットでも左端が 0 でなければ範囲を出す。Icarus の観察、V-49)。
     let s1 = tb.var("s1", top, L1);
     tb.decl(s1, decl(VcdVarType::Reg, Some((1, 1))));
     // 10: 宣言の情報の無い 4 値 32 ビット符号付きの変数 (推測で integer、範囲なし)。
     tb.var("g", top, VType::INTEGER);
+    // 11: reg [0:0] z0 (範囲は持つが [0:0] は出さない。V-49)。
+    let z0 = tb.var("z0", top, L1);
+    tb.decl(z0, decl(VcdVarType::Reg, Some((0, 0))));
     tb.proc(top, ProcKind::Initial, vec![dumpvars(vec![]), Op::Done]);
     let r = run(tb.build());
     assert!(r.out.diags().is_empty(), "{:?}", r.out.diags());
@@ -1032,6 +1037,7 @@ fn var_declarations_with_types_and_ranges() {
             "$var wire 1 ) c $end",
             "$var reg 1 * s1 [1:1] $end",
             "$var integer 32 + g $end",
+            "$var reg 1 , z0 $end",
             "$scope module u $end",
             "$var reg 4 ( o [3:0] $end",
             "$var wire 1 ) c $end",
@@ -1051,27 +1057,39 @@ fn var_key(line: &str) -> String {
     k.join(" ")
 }
 
-/// VCD のヘッダの (スコープの行の列, `$var` の行 (識別子コードを除く) の並べ替えた列)。
-/// Icarus の `$var` の順 (ネットが先、変数は名前の順) は sv-sim (`SignalId` 順) と違うので並べ替えて比べる。
-fn header_shape(text: &str) -> (Vec<String>, Vec<String>) {
+/// VCD のヘッダを「スコープの道筋 (`module top/module u`) → そのスコープの `$var` (識別子コードを除く)
+/// の並べ替えた列」にする (m-3: 変数がどのスコープにあるかまで比べる)。Icarus の `$var` の順 (ネットが先、
+/// 変数は名前の順) は sv-sim (`SignalId` 順) と違うので、スコープの中だけ並べ替える。変数の無いスコープも
+/// 道筋として残す。
+fn header_shape(text: &str) -> BTreeMap<String, Vec<String>> {
     let end = text.find("$enddefinitions").expect("no $enddefinitions");
-    let mut scopes = Vec::new();
-    let mut vars = Vec::new();
+    let mut path: Vec<String> = Vec::new();
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for l in text[..end].lines() {
         let l = l.trim();
-        if l.starts_with("$scope") || l.starts_with("$upscope") {
-            scopes.push(l.to_string());
+        if l.starts_with("$scope") {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            path.push(format!("{} {}", t[1], t[2]));
+            out.entry(path.join("/")).or_default();
+        } else if l.starts_with("$upscope") {
+            path.pop();
         } else if l.starts_with("$var") {
-            vars.push(var_key(l));
+            out.entry(path.join("/")).or_default().push(var_key(l));
         }
     }
-    vars.sort();
-    (scopes, vars)
+    for v in out.values_mut() {
+        v.sort();
+    }
+    out
 }
 
 /// 設計集の VCD の設計 (`$dumpvars(1, top)`) の最上位の宣言を、mirgen が作るはずの宣言の情報付きで並べ、
 /// ヘッダ (スコープと `$var` の種類・幅・名前・範囲) が Icarus の期待 VCD と同じになる (§21.7.2.1、
 /// M1-T24)。子のインスタンスとその別名は `$dumpvars(1, top)` では出ない。
+///
+/// これは `$var` の**書式**の確認であって、型から `VarDecl` への**写し方**の確認ではない (宣言の情報は
+/// top.v を見て手で書いた)。写し方の本当の確認は mirgen ができた後の差分テスト (T14b/T18 の受け入れ。
+/// plan.md §6.7 の写し方の表) で行う。
 #[test]
 fn design_headers_match_icarus() {
     type D = (&'static str, bool, i64);

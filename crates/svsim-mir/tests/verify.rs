@@ -754,6 +754,13 @@ fn with_child(fx: &mut Fx) {
     d.specs[MirSpecId::new(0)].n_refs = 1;
     d.insts[InstId::new(0)].refs = 0..1;
     d.inst_refs = vec![child];
+    // 子の局所番号 0 は親の信号 0 の別名 (子での名前。信号の参照の可視性の検査に要る)。
+    let nm = d.signals[SignalId::new(0)].name;
+    d.signals[SignalId::new(0)].aliases.push(SignalAlias {
+        inst: child,
+        name: nm,
+        decl: None,
+    });
 }
 
 fn rref(i: u32) -> InstTarget {
@@ -866,6 +873,90 @@ fn scope_and_signal_references() {
     }
     assert!(!ok.contains(&VerifyErrorKind::Structure), "{ok:?}");
     expect(&fx.d, VerifyErrorKind::Structure);
+}
+
+/// M1-T24 レビュー m-1: `$printtimescale` (§20.4.1) の引数はスコープだけ (信号の参照は置けない)。
+#[test]
+fn printtimescale_takes_only_a_scope() {
+    let fx = with_sys_task(
+        SysTaskId::PrintTimescale,
+        None,
+        vec![SysArg::Sig(SigRef::same(s(0)))],
+        b"",
+    );
+    expect(&fx.d, VerifyErrorKind::SysArgKind);
+}
+
+/// M1-T24 レビュー M-1: 信号の参照の解決先は、相手のインスタンスで名前を持つ信号 (宣言か別名)。
+#[test]
+fn signal_reference_must_be_visible_in_target() {
+    let arg = vec![
+        SysArg::Val(c(2)),
+        SysArg::Sig(SigRef {
+            inst: rref(0),
+            slot: s(0),
+        }),
+    ];
+    let mut fx = with_sys_task(SysTaskId::DumpVars, None, arg.clone(), b"");
+    with_child(&mut fx);
+    assert_eq!(kinds(&fx.d), vec![]);
+    // 別名を消すと、子から見て名前の無い信号 (親の信号 0) を指すことになる。
+    let mut fx = with_sys_task(SysTaskId::DumpVars, None, arg, b"");
+    with_child(&mut fx);
+    fx.d.signals[SignalId::new(0)].aliases.clear();
+    expect(&fx.d, VerifyErrorKind::Structure);
+    // 自分のインスタンスの信号 (宣言したインスタンス) は見える。
+    let fx = with_sys_task(
+        SysTaskId::DumpVars,
+        None,
+        vec![SysArg::Val(c(2)), SysArg::Sig(SigRef::same(s(5)))],
+        b"",
+    );
+    assert_eq!(kinds(&fx.d), vec![]);
+}
+
+/// M1-T24 レビュー m-2: 同じ特殊化の 2 つのインスタンスで、同じ参照 r が別の特殊化のインスタンスを
+/// 指すのはエラー (本体は特殊化ごとに 1 つなので、相手の特殊化は決まっていなければならない)。
+#[test]
+fn inst_ref_targets_must_share_a_spec() {
+    let scope_arg = |sc: usize| {
+        vec![
+            SysArg::Val(c(2)),
+            SysArg::Scope(ScopeRef {
+                inst: rref(0),
+                scope: MirScopeId::new(sc),
+            }),
+        ]
+    };
+    let mut fx = with_sys_task(SysTaskId::DumpVars, None, scope_arg(2), b"");
+    with_child(&mut fx);
+    assert_eq!(kinds(&fx.d), vec![]);
+    // 特殊化 2 (インスタンス 2) と、r0 がそれを指す特殊化 0 の 2 つ目のインスタンス (インスタンス 3)。
+    let d = &mut fx.d;
+    let sp2 = MirSpecId::new(2);
+    let root2 = d.scopes.push(ScopeInfo {
+        spec: sp2,
+        parent: None,
+        name: None,
+        kind: ScopeKind::Module,
+    });
+    let mut spec2 = d.specs[MirSpecId::new(1)].clone();
+    spec2.root_scope = root2;
+    d.specs.push(spec2);
+    let child1 = InstId::new(1);
+    let mut i2 = d.insts[child1].clone();
+    i2.spec = sp2;
+    let i2 = d.insts.push(i2);
+    let mut i3 = d.insts[InstId::new(0)].clone();
+    i3.refs = 1..2;
+    d.insts.push(i3);
+    d.inst_refs.push(i2);
+    let ks = kinds(&fx.d);
+    assert!(ks.contains(&VerifyErrorKind::Structure), "{ks:?}");
+    // 2 つ目のインスタンスも特殊化 1 のインスタンスを指せば通る。
+    fx.d.inst_refs[1] = child1;
+    // (インスタンス 2 は特殊化 2 のまま残るが、どこからも指されない)
+    assert_eq!(kinds(&fx.d), vec![]);
 }
 
 /// M1-T24: 宣言の情報 (§21.7.2.1) が型と合うこと。

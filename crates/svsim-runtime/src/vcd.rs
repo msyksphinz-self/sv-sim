@@ -35,13 +35,15 @@
 //!   (Icarus の `$dumpvars(1, top)` が関数のスコープを出さないことに合わせた。§21.7.1.2 はモジュールの
 //!   インスタンスで説明しているので要 VCS 確認)。
 //! - `$var` の種類と範囲 (§21.7.2.1) は MIR の宣言の情報 ([`svsim_mir::VarDecl`]。M1-T24) から出す
-//!   (`$var reg 8 ! q [7:0] $end`)。ポートコラプスの別名は子の宣言 ([`svsim_mir::SignalAlias::decl`]) で出す
+//!   (`$var reg 8 ! q [7:0] $end`)。範囲は幅が 2 以上か左端が 0 でないときだけ出す (`[0:0]` は出さない。
+//!   Icarus の観察、[要VCS確認 V-49]。`shown_range`)。ポートコラプスの別名は子の宣言 ([`svsim_mir::SignalAlias::decl`]) で出す
 //!   (Icarus と同じ)。宣言の情報が無い MIR (手で組んだテスト) では推測する: 4 値・符号付き・32 ビットの
 //!   変数は `integer`、それ以外の変数は `reg`、ネットは `wire`、範囲は出さない。
 //! - `$dumpvars` のスコープ・信号の引数は、backend が MIR の参照 ([`svsim_mir::ScopeRef`]・
 //!   [`svsim_mir::SigRef`]) をインスタンスまで解決して渡す ([`DumpTarget`]。M1-T24)。信号の引数は、その
 //!   インスタンスでの名前 (宣言、またはポートコラプスの別名) の変数だけを出す。同じ子のインスタンスの
 //!   2 つのポートが同じ信号にコラプスしている場合は、両方の名前を出す (どちらの名前かを MIR が持たない)。
+//!   出せない信号の引数 (メモリ・見えない信号) と不明なスコープは `RT0106` で警告して無視する。
 //! - unpacked 配列 (メモリ) は出さない (§21.7 の 4 状態 VCD は配列を扱わない。Icarus も出さない)。
 //! - `$dumpoff` の間の値 (§21.7.1.3): オフにした時刻に全変数 `x` を出す (実数・イベントは出さない)。
 //! - 名前の無いスコープ (SV の名前の無い `begin` の中の宣言) は `$scope` を作らず、中の変数は名前のある
@@ -61,9 +63,11 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use svsim_common::diag::DiagCode;
 use svsim_common::{Idx, Interner, WordArena};
 use svsim_mir::{InstId, MirDesign, MirScopeId, ScopeKind, SignalId, SignalKind, VType, VarDecl};
 
+use crate::codes::{RT0106, RT0108};
 use crate::sched::SimTime;
 use crate::systask::format::sym_name;
 
@@ -384,6 +388,13 @@ fn var_type(decl: Option<&VarDecl>, kind: SignalKind, ty: VType) -> (&'static st
     }
 }
 
+/// `$var` に出す範囲 (Icarus の観察どおり: 幅が 2 以上か、左端 (msb) が 0 でないときだけ出す。
+/// `reg [0:0]` は出さず、`reg [1:1]` は出す。[要VCS確認 V-49])。`VarDecl::range` は宣言どおりの値を持ち、
+/// 出すかどうかはここだけで決める (plan.md §6.7 の写し方の表)。
+fn shown_range(r: Option<(i64, i64)>) -> Option<(i64, i64)> {
+    r.filter(|&(m, l)| m != l || m != 0)
+}
+
 /// VCD に出す信号か (unpacked 配列・値の無いもの・幅 0 は出さない)。
 fn dumpable(design: &MirDesign, sig: SignalId) -> bool {
     let info = &design.signals[sig];
@@ -641,7 +652,7 @@ impl Hier {
             let _ = write!(out, "$var {ty} {size} ");
             push_code(out, v.sig);
             // §21.7.2.1: reference ::= identifier | identifier [ msb_index : lsb_index ]
-            match v.decl.and_then(|d| d.range) {
+            match v.decl.and_then(|d| shown_range(d.range)) {
                 Some((m, l)) => {
                     let _ = writeln!(out, " {} [{m}:{l}] $end", v.name);
                 }
@@ -849,20 +860,22 @@ impl VcdState {
     /// 関数のスコープも 1 段に数える (モジュールの説明の §21.7.1.2 と違いうる。Icarus に合わせた。
     /// 要 VCS 確認)。信号の対象は `levels` に関係なくその変数だけ。
     ///
-    /// 戻り値は警告の文の列 (呼ぶ側が `RT` の警告にする)。
+    /// 戻り値は警告 (コード, 文) の列 (呼ぶ側が警告にする)。使い方の誤り (ヘッダの後の呼び出し) は
+    /// `RT0108`、引数の誤り (メモリ・そのインスタンスに見えない信号・不明なスコープ) は `RT0106`。
     pub fn dumpvars(
         &mut self,
         design: &MirDesign,
         names: Option<&Interner>,
         levels: u32,
         targets: &[DumpTarget],
-    ) -> Vec<String> {
+    ) -> Vec<(DiagCode, String)> {
         let mut warns = Vec::new();
         if self.header_done {
             if !self.file_locked {
-                warns.push(
+                warns.push((
+                    RT0108,
                     "$dumpvars: called after the VCD header was written; ignored".to_string(),
-                );
+                ));
             }
             return warns;
         }
@@ -880,10 +893,13 @@ impl VcdState {
                             design.scopes.get(scope).is_some_and(|s| s.spec == i.spec)
                         });
                         if !ok {
-                            warns.push(format!(
-                                "$dumpvars: unknown scope #{} of instance #{}; ignored",
-                                scope.as_u32(),
-                                inst.as_u32()
+                            warns.push((
+                                RT0106,
+                                format!(
+                                    "$dumpvars: unknown scope #{} of instance #{}; ignored",
+                                    scope.as_u32(),
+                                    inst.as_u32()
+                                ),
                             ));
                             continue;
                         }
@@ -896,9 +912,12 @@ impl VcdState {
                                 || format!("#{}", sig.as_u32()),
                                 |si| sym_name(names, si.name),
                             );
-                            warns.push(format!(
-                                "$dumpvars: signal {what} cannot be dumped (memory or not visible \
-                                 in the instance); ignored"
+                            warns.push((
+                                RT0106,
+                                format!(
+                                    "$dumpvars: signal {what} cannot be dumped (memory or not \
+                                     visible in the instance); ignored"
+                                ),
                             ));
                         }
                     }

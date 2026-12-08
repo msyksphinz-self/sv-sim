@@ -321,7 +321,7 @@ fn vcd_task(cx: &mut RtCtx<'_>, id: SysTaskId, args: &[SysArgValue<'_>]) -> SysO
                 // 引数が全部無視されたら何も選ばない。
             } else {
                 let w = cx.vcd.dumpvars(design, names, levels, &targets);
-                warns.extend(w.into_iter().map(|w| (RT0108, w)));
+                warns.extend(w);
             }
         }
         // §21.7.1.3

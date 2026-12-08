@@ -520,6 +520,10 @@ pub fn elaborate(hir: Arc<Hir>, opts: &ElabOptions, diags: &mut DiagSink) -> Opt
 - **パラメータ** (§23.10.2, §6.20.2): 親の文脈で上書きの式を評価し、子の既定値の式を (上書き後の値を使って) 宣言順に評価する。`localparam` は上書き不可。型 (範囲・符号) の規則は §6.20.2 (未検証)。
 - **特殊化の共有**: パラメータ値の列が同じインスタンスは同じ `SpecId` を使う (型検査と MIR の本体を 1 回で済ませる、§5.1)。
 - **階層名** (§23.6): 下向きの参照を、そのインスタンスからたどって信号 (またはサブルーチン) に解決する。
+- **`HierTarget` の種類** (M1-T24 からの申し送り。T10/T12): `hier_refs` の解決先は、信号 (`tb.dut.cnt` の読み書き) とサブルーチン (`tb.dut.drive(...)`) に加えて、**インスタンスとその中のスコープ** (`$dumpvars(1, top.u1)`、`$dumpvars(1, top.u1.blk)`、`$printtimescale(top.u1)`、`$display(top.u1)`) と、**システムタスクの引数としての信号そのもの** (`$dumpvars(1, top.u1.q)`。値として読まない) を指せるようにする。形の案: `enum HierTarget { Signal { inst, decl }, Subr { inst, subr }, Scope { inst, scope /* None はモジュール自身 */ } }` (信号の引数は `Signal` を使い、MIR で値の参照にするか引数の参照にするかは mirgen が使う場所で決める)。
+  - **sema** (T10/T11) は、表の `ArgKind::ScopeOrSignal` の位置 (`$dumpvars` の 2 番目以降、`$printtimescale`) の名前を値として型検査せず (`NameCtx::ScopeArg`)、名前のまま elab に渡す。
+  - **elab** (T12) は、その名前を呼び出したインスタンスからたどってインスタンス (+ スコープ/信号) に解決し、インスタンスごとに `hier_refs` に入れる (mirgen はこれを `inst_refs` にする。§5.1)。
+  - **M1 の範囲**: 解決するのは下向きの階層参照だけ (§1.3 の表: 上向き参照は M2)。呼び出したモジュール自身の名前で始まる名前 (top の中の `$dumpvars(1, top)`、`$dumpvars(1, top.u1)`) は自分のインスタンスから始まる参照として扱う (自分自身は MIR の `InstTarget::Same`)。それ以外の上向き・他のトップからの参照は M1 では `UN` (M2)。
 - **再帰的なインスタンス化**の検出、深さの上限 (燃料) を設ける。
 - **timescale** (§3.14, §22.7): モジュールに `` `timescale`` が無ければ `--timescale` の値、それも無ければ既定値 (暫定 1s/1s、[要VCS確認 V-19])。一部のモジュールにだけ `` `timescale`` がある場合は警告 (VCS はエラーにするかもしれない、V-19)。
 
@@ -541,7 +545,8 @@ define_index!(pub struct MirSpecId;);  // 特殊化
 define_index!(pub struct ProcId;);     // プロセスの本体 (特殊化ごと)
 define_index!(pub struct ProcInstId;); // プロセスの実体 = (ProcId, InstId)。時刻 0 に起動する単位
 define_index!(pub struct FuncId;);     // 関数・タスク・合成関数の本体 (特殊化ごと)
-define_index!(pub struct InstRefId;);  // 特殊化の中の「別のインスタンスへの参照」(下向き階層のサブルーチン呼び出し)
+define_index!(pub struct InstRefId;);  // 特殊化の中の「別のインスタンスへの参照」(下向き階層のサブルーチン呼び出しと、
+                                       // システムタスクのスコープ・信号の引数。M1-T24。下の「下向き階層の…」を参照)
 define_index!(pub struct BlockId;); define_index!(pub struct TempId;); define_index!(pub struct AutoId;);
 define_index!(pub struct SensId;);  define_index!(pub struct DriverId;); define_index!(pub struct MirScopeId;);
 define_index!(pub struct FmtId;);
@@ -585,7 +590,7 @@ pub struct Storage { pub off: WordOffset, pub array: Option<ArrayLayout> }
 - **引き方**: `inst_slots[insts[inst].slots.start + slot]`。interp はスレッドの活性化 (§6.3) が持つ `inst` で引く。
 - **`LocalSigId` の番号付け規則** (mirgen が決める。決定的): (1) モジュールの信号の宣言 (変数、ネット、event、ポート) を HIR の宣言順、(2) static なサブルーチンの引数・戻り値・局所変数を `SubrId` 順 × 宣言順、(3) 下向きの階層参照を本体の出現順 (前順) に 1 つずつ。
 - **下向きの階層参照** (`tb.dut.cnt`) も `LocalSigId` を 1 つ使い、インスタンスごとに参照先の実体を `inst_slots` に入れる (ELAB の `Instance.hier_refs` から)。**ポートコラプス**で統合した信号は、子の `LocalSigId` が親の `SignalId` を指すだけで表せる (§5.6)。
-- **下向き階層のサブルーチン呼び出し** (`tb.dut.drive(...)`) は `InstRefId` を `inst_refs` で相手のインスタンスに変え、相手の特殊化の `FuncId` を呼ぶ。システムタスクのスコープ・信号の引数 (`$dumpvars(1, top.u1)`、`$printtimescale(top.u1)`) も同じ `InstRefId` で相手のインスタンスを指す (`InstTarget`。M1-T24。§5.2)。
+- **下向き階層のサブルーチン呼び出し** (`tb.dut.drive(...)`) は `InstRefId` を `inst_refs` で相手のインスタンスに変え、相手の特殊化の `FuncId` を呼ぶ。システムタスクのスコープ・信号の引数 (`$dumpvars(1, top.u1)`、`$printtimescale(top.u1)`) も同じ `InstRefId` で相手のインスタンスを指す (`InstTarget`。M1-T24。§5.2)。**信号の引数** (`$dumpvars(1, top.u1.q)`) は「その名前を持つインスタンスへの `InstTarget` + その特殊化での局所番号」(`SigRef`) で作り、規則 (3) の階層参照用のスロットは使わない (VCD は相手のインスタンスでの名前で出すため。検証器は、解決先の信号が相手のインスタンスで名前 (宣言か別名) を持つことを確かめる)。MIR の表現は任意の `InstId` を許すが、M1 の elab が作るのは下向きだけ (§4.5)。
 - **規模**: 表の大きさは Σ(インスタンスごとの信号数) 個の `SlotEntry` (8 バイト)。信号 1000 万の設計で約 80 MB。コードは特殊化の数だけ。
 - **`%m` とスコープ**: `ScopeInfo` は特殊化の中の相対スコープ (名前付きブロック、サブルーチン)。`%m` の表示は `insts[inst].hier_name` + 相対スコープの名前 (§6.4)。
 
@@ -1017,6 +1022,27 @@ impl Backend for Interp {
 - `$dumpfile`、`$dumpvars(levels, scope_or_signal...)` (引数なしは全部)、`$dumpon`/`$dumpoff` (オフの間は x を出す、§21.7.1、未検証)、`$dumpall`、`$dumpflush`、`$dumplimit`。
 - ヘッダ: `$date` (決定性のため固定文字列か省略。`--vcd-date` で現在時刻)、`$version sv-sim <版>`、`$timescale` (全体の精度)、`$scope module` / `$var` (`wire`/`reg`/`integer`/`real`/`event`/`time`、識別子コードは信号の番号から決定的に作る)、`$upscope`、`$enddefinitions`、`$dumpvars` の初期値。ポートコラプスで統合した信号は、各インスタンスのスコープに別名の `$var` として (同じ識別子コードで) 出す。
 - `$var` の種類と範囲 (M1-T24): `SignalInfo.decl` (`VarDecl`) の種類と宣言の範囲で出す (`$var reg 8 ! q [7:0] $end`)。別名は `SignalAlias.decl` (子の宣言。Icarus と同じ)。`decl: None` (手組みの MIR) は推測 (4 値・符号付き 32 ビットの変数は `integer`、他の変数は `reg`、ネットは `wire`、範囲なし)。
+- **型から `VarDecl` への写し方** (mirgen が作る。T14b/T14c。M1-T24 レビュー M-2)。Icarus の観察 (設計集の期待 VCD と、観察していないものは Icarus の記憶。下の「要確認」) に合わせ、VCS との違いは [要VCS確認 V-49]:
+
+  | 宣言 | `var_type` | `range` (宣言どおりの `(msb, lsb)`) |
+  |---|---|---|
+  | `reg [m:l]` / `reg` | `Reg` | `Some((m, l))` / `None` |
+  | `wire [m:l]` / `wire`、ネット宣言の代入 (`wire a = b;`) | `Wire` | 同上 |
+  | `tri`/`triand`/`trior`/`tri0`/`tri1`/`trireg`/`wand`/`wor`/`supply0`/`supply1` (M1 は多くが `UN`、M2) | 同名の種類 | 同上 |
+  | `uwire` (M2) | `Wire` (暫定) | 同上 |
+  | `integer` | `Integer` | `Some((31, 0))` (要 Icarus 確認) |
+  | `time` | `Time` | `Some((63, 0))` (要 Icarus 確認) |
+  | `real` / `realtime` | `Real` / `Realtime` | `None` |
+  | `event` | `Event` | `None` |
+  | ポート: `input`/`output`/`inout` の暗黙のネット、`output reg` | 子の宣言どおり (`Wire`/`Reg`) | 子の宣言の範囲 |
+  | **M3 で使う暫定** (M1 では SV の型は `UN`): `logic`/`bit` | `Reg` | 宣言の範囲 (無ければ `None`) |
+  | 同 `byte`/`shortint`/`int`/`longint` | `Integer` | `Some((w-1, 0))` |
+  | 同 `enum` | 基底の型の写し方 | 同左 |
+  | 同 packed struct/union、packed の多次元 (`[3:0][7:0]`) | `Reg` | 平らにして `Some((W-1, 0))` (W は全体の幅) |
+  - **範囲の出し方** (`$var` の側で決める。`VarDecl::range` は宣言どおりの値を持つ): 幅が 2 以上か、左端 (msb) が 0 でないときだけ `[msb:lsb]` を出す。`reg [0:0]` は出さず、`reg [1:1]` は出す (Icarus の観察どおり。[要VCS確認 V-49])。実装は `vcd.rs` の `shown_range`。
+  - **ポートコラプスの別名**: `SignalAlias.decl` は子の側の宣言 (例: 親の `wire [7:0] q` と子の `output reg [7:0] q` なら、親のスコープは `wire`、子のスコープは `reg`)。
+  - パラメータ (`parameter`) は M1 では信号にしないので `$var parameter` は出さない (Icarus が出すかは要確認)。
+  - 写し方の本当の確認は、mirgen ができた後に設計集の VCD の差分テスト (ヘッダを含む) で行う (T14b/T18 の受け入れ)。
 - `$dumpvars` の引数 (M1-T24): スコープは `SysArg::Scope(ScopeRef)`、信号は `SysArg::Sig(SigRef)` で、backend が実行しているインスタンスから相手のインスタンスを解決し (`inst_refs`)、`VcdState::dumpvars(design, names, levels, &[DumpTarget])` (`DumpTarget::Scope { inst, scope }` / `Signal { inst, sig }`) を呼ぶ。信号の引数はそのインスタンスでの名前 (宣言または別名) の変数だけを、`levels` に関係なく出す。
 - 値: 1 ビットは `0!`、ベクタは `b1010 !` (先頭の 0 は省略してよい、§21.7.2、未検証)、実数は `r1.5 !`。
 - **記録の時期**: 各時刻スロットの Postponed で、そのスロットで変化した信号の最終値だけを出す (同じスロット内のグリッチは出さない)。比較は「信号ごとの (時刻、最終値) の列」で行う (§9.3)。
@@ -1401,6 +1427,13 @@ M0 と同じ運用 (最大 4 本、波ごとにマネージャがレビュー・
 - **T9a**: `icarus-designs` の起動と成果物の取得を `gh api` の REST だけで行う手順を README に書く (GraphQL を使うサブコマンドは使わない)。`icarus-golden` は、`expected.icarus.txt` の無い設計を「未作成」として成果物だけ作って通す初回モードを持つ。
 - **T9b**: 設計集は §1.3 の「実行」の範囲だけを使う。競合を避ける (§9.2)。§9.2 の B-1 の設計 5 本は必須。期待出力は `icarus-designs` の成果物からマネージャが取り込む。手元に Icarus は無い (U-2) ので、構文は Verilog-2005 の範囲で慎重に書き、往復の回数を減らす。
 - **T10/T11**: automatic 変数をイベント式・`wait` の条件・`@*` の対象で参照するものを `UN` にする (N-2、T10 の名前解決の段階で検出してよい)。T11 は `effects` にシステム関数の副作用属性を含める (N-3)。sema のテストは CST を作るところから行ってよい (`svsim_preproc` と `svsim_syntax::parse_file` を直接呼ぶ小さな補助をテストの中に置く。driver には依存しない、R-11)。HIR の形を T10 で固め、T11 は HIR を変えない (必要なら報告)。
+- **T10/T11 (M1-T24 からの申し送り)**: `$dumpvars` の 2 番目以降と `$printtimescale` の引数 (表の `ArgKind::ScopeOrSignal`) は値として型検査せず、名前のまま (インスタンス・スコープ・信号の階層名として) elab に渡す (§4.5 の `HierTarget`)。`$printtimescale` の引数はスコープだけ (信号は MIR の検証器がエラーにする)。
+- **T12 (M1-T24 からの申し送り)**: `HierTarget` にインスタンス (+ スコープ・信号) を指す種類を足し、システムタスクのスコープ・信号の引数を呼び出したインスタンスから解決して `hier_refs` に入れる。M1 は下向きだけ (呼び出したモジュール自身の名前で始まる名前は自分から。それ以外の上向き・他のトップは `UN`)。§4.5。
+- **T14b/T14c (M1-T24 からの申し送り)**:
+  1. **スコープの引数** (`$dumpvars(n, top.u1)`、`$printtimescale(top.u1.blk)`、`$display(u1)`): 自分のインスタンスなら `ScopeRef::same(scope)` (モジュールそのものは `specs[spec].root_scope`)。他のインスタンスなら、階層パスごとに `InstRefId` を 1 つ割り当てて `n_refs` に数え、elab の解決結果 (`hier_refs`) をインスタンスごとに `inst_refs` に入れ、`ScopeRef { inst: InstTarget::Hier(r), scope: 相手の特殊化のスコープ }`。同じ `r` は、呼び出し元の特殊化のどのインスタンスから見ても同じ特殊化を指すこと (検証器が確かめる)。
+  2. **信号の引数** (`$dumpvars` の 2 番目以降で名前が信号): `SigRef { inst, slot }` の `slot` は**相手の特殊化の局所番号** (§5.1 規則 (3) の階層参照用スロットは使わない)。解決先の信号は相手のインスタンスで名前 (宣言か別名) を持つこと (検証器)。メモリを指してもよい (runtime が `RT0106` で警告して無視)。`$dumpvars`/`$printtimescale` のその位置には `Val` を置かない。`$printtimescale` には `Sig` を置かない。
+  3. **`SignalInfo.decl`**: §6.7 の写し方の表どおりに作る (`reg`→`Reg`、`wire`→`Wire`、`integer`→`Integer` + `[31:0]`、`time`→`Time` + `[63:0]`、`real`→`Real`、`realtime`→`Realtime`、`event`→`Event`。範囲は宣言の packed 範囲そのまま、スカラは `None`)。
+  4. **ポートコラプスの別名**: `SignalAlias { inst: 子, name: 子のポート名, decl: Some(子のポート宣言) }`。
 - **T13**: `SchedState` に `HashMap` を使わない (反復順が決定的でないため)。`BTreeMap` と `Vec` で書く。再レビューの指摘のうち T13 に関わるもの: N-1 (世代を ID の枠に `u64`)、N-4 (取り出しだけ LIFO)、N-6 (`proc_threads` の無効化、子 0 個の fork、temps の 0 埋め)、N-7 (`schedule_nba`/`trigger` の `Result`、`FuncOutcome`、Postponed の `SubrStatic`)、N-9 (`systask/mod.rs` の委譲先のシグネチャを確定)、N-10 (変化した信号の記録と VCD のフック)、N-12 (空きリストの区分、容量の使い回し)、N-14 (デルタの定義、溢れる遅延)、N-19 (`ValueRef` 等の型を §6.2 の方針で確定)、N-20 (`SysArgSlot.compare` を `$monitor` の比較に使う)。§6.2 の API 一覧から外れる変更が必要なら、実装の前にマネージャに報告する (T15a/T15b/T16 が同じ API に依存するため)。
 - **T14a**: `FormatSpec` は、sema の引数検査 (`SM` 診断) と runtime の書式化の両方から使える形にする。システムタスクの表には、M1 で実行するもの (§1.3) と、`UN` にするもの (ファイル I/O 等) の区別を持たせる。システム関数の表には副作用の属性 `SysFuncInfo.has_side_effects` (`$random`、`$value$plusargs` 等で真。N-3) を持たせ、sema の `TExpr.effects` が使う。検証器に N-13 の検査を入れる。`FrameLayout.class` (N-12) も定義する。
 - **T14c**: MIR の検証器 (T14a) を、生成したすべての MIR に対してテストで走らせる。`?:`/`&&`/`||` の下ろし方は `TExpr.effects` で分ける (R-8。`effects` は副作用のあるシステム関数を含む、N-3)。ノンブロッキングの代入内イベント制御は `UN`、ブロッキングのものは下ろす (N-11)。output/inout の書き戻し先の添字は呼び出し時に評価 (N-16)。`sens` が空の `WaitEvent` は警告 (N-2)。`SysArgSlot.compare` を決める (N-20)。

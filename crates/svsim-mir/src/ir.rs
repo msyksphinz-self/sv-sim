@@ -1287,8 +1287,9 @@ pub enum CaseKind {
 ///
 /// 呼び出し先 ([`Terminator::Call`]、[`CallTarget`]) と、システムタスクのスコープ・信号の引数
 /// ([`ScopeRef`]、[`SigRef`]。M1-T24) が使う。`Hier(r)` はインスタンスごとの表 `inst_refs` を
-/// [`MirDesign::inst_ref`] で引いて相手を決める (相手は下向きに限らない: elab が階層名を解決した結果の
-/// インスタンスを入れる)。
+/// [`MirDesign::inst_ref`] で引いて相手を決める。MIR の表現は任意の [`InstId`] を許すが、M1 の elab が
+/// 作るのは下向きの階層参照 (と、呼び出したインスタンス自身の名前で始まる名前の自分自身。`Same` で表す) だけ
+/// (上向き・他のトップからの参照は M2。plan.md §1.3、§4.5)。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum InstTarget {
     /// 自分と同じインスタンス。

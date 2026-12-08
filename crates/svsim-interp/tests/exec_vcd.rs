@@ -187,3 +187,63 @@ fn printtimescale_and_strobe_scope_references() {
     assert!(o.diags.is_empty(), "{:?}", o.diags);
     assert_eq!(o.stdout, "Time scale of (top.u2) is 1ns / 1ns\ntop.u2\n");
 }
+
+/// 同じ本体 (特殊化 1) を 2 つのインスタンス (`top.u1`・`top.u2`) で実行し、本体の中の `Hier(r)` が
+/// インスタンスごとに別の子 (`top.u3`・`top.u4`。同じ特殊化 3) に解決されること (M1-T24 レビュー m-2)。
+/// `$dumpvars(0, c)` (§21.7.1.2) と `$strobe(c)` の合成関数のスコープ (§21.2.2) の両方で確かめる。
+#[test]
+fn same_body_resolves_hier_ref_per_instance() {
+    let mut d = DesignB::new();
+    d.sig(L1); // s0 (top)
+    let sp1 = d.new_spec();
+    d.sig(L8); // s1 (u1)
+    let sp2 = d.new_spec();
+    d.sig(L8); // s2 (u2 → 特殊化 1)
+    let sp3 = d.new_spec();
+    d.sig(L8); // s3 (u3)
+    let sp4 = d.new_spec();
+    d.sig(L8); // s4 (u4 → 特殊化 3)
+    // u2 の参照 r0 は u4 を指す (u1 の r0 は u3)。
+    d.in_spec(sp2);
+    d.inst_ref(sp4);
+    d.in_spec(sp1);
+    let r = d.inst_ref(sp3);
+    // 名前付きスコープが無いので、特殊化 k の最上位のスコープは MirScopeId(k)。
+    let child = ScopeRef {
+        inst: InstTarget::Hier(r),
+        scope: MirScopeId::new(sp3 as usize),
+    };
+    let fmt = d.format(&[FmtArg::Value], FmtRadix::Dec);
+    let mut fb = BodyB::new();
+    fb.term(bb(0), Terminator::Return);
+    let sf = d.func(
+        FuncKind::SysArgs {
+            sys: SysTaskId::Strobe,
+            fmt: Some(fmt),
+            args: vec![SysArgSlot::Scope(child)],
+        },
+        fb,
+    );
+    let mut b = BodyB::new();
+    let lv = d.c(VType::INTEGER, 0);
+    b.sys_task(
+        bb(0),
+        SysTaskId::DumpVars,
+        None,
+        &[SysArg::Val(lv), SysArg::Scope(child)],
+    );
+    b.push(bb(0), Inst::Strobe { func: sf });
+    d.initial(b);
+    d.in_spec(0);
+    d.shared_specs.push((2, sp1));
+    d.shared_specs.push((4, sp3));
+    let (design, names, _) = d.build_full();
+    let o = run_two(Two { design, names });
+    assert!(o.diags.is_empty(), "{:?}", o.diags);
+    assert_eq!(o.stdout, "top.u3\ntop.u4\n");
+    assert_eq!(
+        header(&o.vcd),
+        "$scope module top $end\n$scope module u3 $end\n$var reg 8 $ s3 $end\n$upscope $end\n\
+$scope module u4 $end\n$var reg 8 % s4 $end\n$upscope $end\n$upscope $end"
+    );
+}

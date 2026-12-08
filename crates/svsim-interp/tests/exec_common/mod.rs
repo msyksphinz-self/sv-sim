@@ -226,7 +226,8 @@ pub struct DesignB {
     /// 命令 → ソースの位置 (ファイルは `t.v`。バイト位置の範囲)。
     pub spans: Vec<(InstLoc, u32, u32)>,
     /// (インスタンス k, 特殊化 s): インスタンス k を特殊化 s のインスタンスにする (同じモジュールの
-    /// 2 つ目のインスタンス。特殊化 k の信号の形は s と同じにしておく。M1-T24)。
+    /// 2 つ目のインスタンス。特殊化 k の信号の形と参照の数は s と同じにし、特殊化 k にはプロセスを置かない。
+    /// 特殊化 s のプロセスはインスタンス k でも起動する。M1-T24)。
     pub shared_specs: Vec<(u32, u32)>,
 }
 
@@ -644,6 +645,14 @@ impl DesignB {
             for s in signals.iter_mut() {
                 if s.inst == i {
                     s.scope = root_of(sp);
+                }
+            }
+            // 特殊化 sp のプロセスをインスタンス k でも起動する (同じ本体を 2 つのインスタンスで実行)。
+            for (p, pr) in procs.iter_enumerated() {
+                let pr: &Proc = pr;
+                if pr.spec.index() == sp as usize && !matches!(pr.kind, ProcKind::ForkChild { .. })
+                {
+                    proc_insts.push(ProcInst { proc: p, inst: i });
                 }
             }
         }
