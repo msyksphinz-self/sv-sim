@@ -68,7 +68,7 @@
 | M1-T20 | ivtest のマニフェストとアダプタ、Preprocess/Parse の計測 (波8) | implementer | done |
 | M1-T6e | ivtest の Parse の Fail 17 件の調査とパーサ修正 (Unexpected 9 → 1) | implementer | done |
 | M1-T6d | 空の `;` 項目の受理 (S-1 の Unexpected 2 件) | implementer | done |
-| M1-T11 | 型検査・定数評価 (波7) | implementer | review |
+| M1-T11 | 型検査・定数評価 (波7) — レビュー修正中 (M1-T11-fix) | implementer | review |
 | M1-T12 | エラボレーション (波8) | implementer | doing |
 | M1-T14b〜T19 | 波9〜12 (plan.md §13.2) | implementer | todo |
 | M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
@@ -219,6 +219,8 @@
 | 2026-12-10 | rustdoc | `RUSTDOCFLAGS=-D warnings cargo doc --workspace` が通らない箇所が 4 つあった (マネージャ修正)。以後エージェントの完了条件に cargo doc も入れる | マネージャ |
 | 2026-12-10 | T6e | ivtest の Parse の Unexpected 9 → 1 (残りは br_gh435 のプリプロセッサ起因)。sv-tests は不変 (S-1 129/154)。遅延 `#` の直後の基数付きリテラルはサイズだけを遅延にする (`#1 'h5` = 遅延 1・値 'h5、A.2.2.3)。sema/elab は遅延の直下の IntSize 単独の LiteralExpr を 10 進の符号なし整数として読むこと (T11/T12 に申し送り) | マネージャ |
 | 2026-12-10 | V-50〜V-52 | V-50: マクロ本体の `// comment \` で継続するか (br_gh435、現状は継続しない、§22.5.1)。V-51: 2 項の `~&`/`~|` を受理するか (現状 SY、Icarus は受理)。V-52: 文としての `#4'd5 ;` (現状 SY0001) | マネージャ |
+| 2026-12-10 | T11 レビュー | 修正後承認。major: パラメータの循環 (定数関数経由) の未診断、添字の probe が副作用のある呼び出しを畳み込む、出力ポートに左辺値でない式の未診断、比較・論理・選択の連鎖でスタックが 2 MiB を超える (2.2〜5.3 MiB、定数関数の再帰×深い式は 145 MiB)。STATUS の「最大 1.2 MiB」は誤りだった → M1-T11-fix で直し実測し直す | マネージャ |
+| 2026-12-10 | 診断の既定 | SM0122 (代入の切り詰めの警告) は既定で出さず lint オプションで有効 (VCS 互換)。書式の誤り・引数の不足は警告 (V-53)。連結の中のサイズなし定数は §11.4.12 どおりエラー (V-54) | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
