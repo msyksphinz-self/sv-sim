@@ -66,7 +66,7 @@
 | M1-T17 | VCD (波6) | implementer | done |
 | M1-T7 | driver/cli/コーパス runner (M1a 部分)、段階判定 (波7、M1-T7-fix 済み) | implementer | done |
 | M1-T20 | ivtest のマニフェストとアダプタ、Preprocess/Parse の計測 (波8) | implementer | done |
-| M1-T6e | ivtest の Parse の Fail 17 件の調査とパーサ修正 | implementer | doing |
+| M1-T6e | ivtest の Parse の Fail 17 件の調査とパーサ修正 (Unexpected 9 → 1) | implementer | done |
 | M1-T6d | 空の `;` 項目の受理 (S-1 の Unexpected 2 件) | implementer | done |
 | M1-T11 | 型検査・定数評価 (波7) | implementer | review |
 | M1-T12 | エラボレーション (波8) | implementer | doing |
@@ -217,6 +217,8 @@
 | 2026-12-10 | T18 への申し送り (T20) | ivtest の Skipped は discover の meta["skip"] と SkipMarked で実現し main.rs で Preprocess の runner を包んでいる。T18 で runners::pipeline() の中に移す (UVM の判定と一般化)。Simulate では meta["plusargs"] を使う | マネージャ |
 | 2026-12-10 | T11 | 取り込み済み (レビュー中)。上限の式で型検査+定数評価のスタックは最大 1.2 MiB (debug)。フロントエンド全体の必要量は約 1.2〜1.5 MiB → driver の DEFAULT_STACK_SIZE (256 MiB) は T18 で実測して見直す | マネージャ |
 | 2026-12-10 | rustdoc | `RUSTDOCFLAGS=-D warnings cargo doc --workspace` が通らない箇所が 4 つあった (マネージャ修正)。以後エージェントの完了条件に cargo doc も入れる | マネージャ |
+| 2026-12-10 | T6e | ivtest の Parse の Unexpected 9 → 1 (残りは br_gh435 のプリプロセッサ起因)。sv-tests は不変 (S-1 129/154)。遅延 `#` の直後の基数付きリテラルはサイズだけを遅延にする (`#1 'h5` = 遅延 1・値 'h5、A.2.2.3)。sema/elab は遅延の直下の IntSize 単独の LiteralExpr を 10 進の符号なし整数として読むこと (T11/T12 に申し送り) | マネージャ |
+| 2026-12-10 | V-50〜V-52 | V-50: マクロ本体の `// comment \` で継続するか (br_gh435、現状は継続しない、§22.5.1)。V-51: 2 項の `~&`/`~|` を受理するか (現状 SY、Icarus は受理)。V-52: 文としての `#4'd5 ;` (現状 SY0001) | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
