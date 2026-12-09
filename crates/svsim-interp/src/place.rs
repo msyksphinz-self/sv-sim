@@ -2,7 +2,7 @@
 //!
 //! # 置き場所の評価
 //! - 信号 ([`SigPlace`]): 局所番号をインスタンスの信号表 (`inst_slots`) で実体に変え (§5.1)、
-//!   unpacked 配列なら要素の添字を [`ArrayLayout::elem_offset`] で要素のワードオフセットにする
+//!   unpacked 配列なら要素の添字を [`ArrayLayout::elem_offset`](svsim_mir::ArrayLayout::elem_offset) で要素のワードオフセットにする
 //!   (添字の計算は `ArrayLayout` のメソッドだけで行う。U-5 の条件)。
 //! - automatic 変数 ([`AutoPlace`]): `up` 段だけ env をたどったフレームの、その段の本体の
 //!   `Body.autos` の置き場所 (fork の子は親のフレームを参照する。§9.3.2、Q-2)。

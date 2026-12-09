@@ -6,7 +6,7 @@
 //!
 //! | 分類 | 対象 | 条 | 場所 |
 //! |---|---|---|---|
-//! | 表示 | `$display`/`$write` (と b/o/h 版) | §21.2.1 | [`sys_task`]、[`format`] |
+//! | 表示 | `$display`/`$write` (と b/o/h 版) | §21.2.1 | [`sys_task`]、[`format`](mod@format) |
 //! | Postponed の表示 | `$strobe`/`$monitor` (と b/o/h 版)、`$monitoron`/`$monitoroff` | §21.2.2, §21.2.3 | [`run_postponed`] |
 //! | 文字列への書式化 | `$swrite` (と b/o/h 版)、`$sformat` | §21.3.3 | [`sys_task`] (出力先は書き戻しの引数) |
 //! | 制御 | `$finish`/`$stop` | §20.2 | [`sys_task`] |
