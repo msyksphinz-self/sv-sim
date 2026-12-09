@@ -284,6 +284,57 @@ fn s5_7_1_decimal_wide() {
     assert!(l.truncated);
 }
 
+/// M1-T25: 符号付きのサイズなし 10 進は、32 ビットを超えて広げるときに符号ビットを含める
+/// (§5.7.1: 基数なしの 10 進は符号付き)。2^31〜2^32−1 は従来どおり 32 ビット (負。V-11 の暫定決定)。
+/// 基数付き (`'d`、`'h`) のサイズなしは符号なしなので、値のビット数ちょうど。
+#[test]
+fn s5_7_1_unsized_decimal_sign_bit_t25() {
+    // (桁, 幅, 広げたか, 符号付きとしての値 (64 ビットに収まるときだけ))
+    let cases: [(&str, u32, bool, Option<i64>); 5] = [
+        ("2147483647", 32, false, Some(2_147_483_647)),
+        ("2147483648", 32, false, Some(-2_147_483_648)),
+        ("4294967295", 32, false, Some(-1)),
+        ("4294967296", 34, true, Some(4_294_967_296)),
+        ("9223372036854775807", 64, true, Some(i64::MAX)),
+    ];
+    for (digits, width, widened, val) in cases {
+        let l = parse_unsized_decimal(digits).unwrap();
+        assert_eq!(l.value.width(), width, "{digits}");
+        assert_eq!(l.widened_unsized, widened, "{digits}");
+        assert!(
+            l.signed && !l.sized && !l.truncated && !l.xz_extend,
+            "{digits}"
+        );
+        assert_eq!(l.value.to_i64(true), val, "{digits}");
+    }
+    // 2^64: 65 ビット + 符号ビット = 66。最上位 (符号) ビットは 0。
+    let l = parse_unsized_decimal("18446744073709551616").unwrap();
+    let mut want = LogicVec::zero(66);
+    want.set_bit(64, Logic::L1);
+    assert_eq!(l.value, want);
+    assert!(l.widened_unsized);
+    assert_eq!(l.value.bit(65), Logic::L0);
+    // 'sd も符号付きの 10 進なので同じ規則。
+    let l = ok(None, S, Radix::Dec, "4294967296");
+    assert_eq!(l.value.width(), 34);
+    assert!(l.signed && l.widened_unsized);
+    let l = ok(None, S, Radix::Dec, "4294967295");
+    assert_eq!(l.value, LogicVec::filled(32, Logic::L1));
+    assert!(!l.widened_unsized);
+    // 'd4294967296 (符号なし) は 33 ビットちょうど。
+    let l = ok(None, U, Radix::Dec, "4294967296");
+    let mut want = LogicVec::zero(33);
+    want.set_bit(32, Logic::L1);
+    assert_eq!(l.value, want);
+    assert!(!l.signed && l.widened_unsized);
+    // 'h1_0000_0000 (符号なし) は 33 ビットちょうど。'sh も 2/8/16 進は値のビット数ちょうど。
+    for signed in [U, S] {
+        let l = ok(None, signed, Radix::Hex, "1_0000_0000");
+        assert_eq!(l.value, want, "signed={signed}");
+        assert!(l.widened_unsized);
+    }
+}
+
 #[test]
 fn s5_7_1_unsized_decimal() {
     let l = parse_unsized_decimal("123").unwrap();
@@ -296,9 +347,9 @@ fn s5_7_1_unsized_decimal() {
     assert_eq!(l.value, LogicVec::from_u64(32, 0x8000_0000));
     assert!(l.signed && !l.widened_unsized);
     assert_eq!(l.value.to_i64(true), Some(-2_147_483_648));
-    // 2^32: 幅 33 [要VCS確認 V-11]
+    // 2^32: 33 ビット + 符号ビットで幅 34 (正のまま) [要VCS確認 V-11] (M1-T25)
     let l = parse_unsized_decimal("4294967296").unwrap();
-    let mut want = LogicVec::zero(33);
+    let mut want = LogicVec::zero(34);
     want.set_bit(32, Logic::L1);
     assert_eq!(l.value, want);
     assert!(l.widened_unsized);

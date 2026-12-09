@@ -132,9 +132,45 @@ fn s5_7_1_unsized_widen_vcs_v11() {
     let l = lit(None, false, Hex, "0_FFFF_FFFF");
     assert_eq!(l.value.width(), 32);
     assert!(!l.widened_unsized);
+    // 符号付きの 10 進は符号ビットを含めて 33 + 1 = 34 ビット (M1-T25)。
     let l = parse_unsized_decimal("4294967296").unwrap();
-    assert_eq!(l.value.width(), 33);
+    assert_eq!(l.value.width(), 34);
     assert!(l.widened_unsized && l.signed && !l.sized);
+}
+
+// M1-T25: §5.7.1 の基数なしの 10 進は符号付きなので、32 ビットを超えて広げるときは
+// 符号ビットを含める (値は正のまま)。2^31〜2^32−1 は 32 ビット (負。V-11 の暫定決定)。
+// 基数付きのサイズなしは符号なしで、値のビット数ちょうど。
+#[test]
+fn s5_7_1_unsized_decimal_sign_bit_t25() {
+    use num_bigint::BigInt;
+    let cases: [(&str, usize, bool, i128); 6] = [
+        ("2147483647", 32, false, 2_147_483_647),
+        ("2147483648", 32, false, -2_147_483_648),
+        ("4294967295", 32, false, -1),
+        ("4294967296", 34, true, 4_294_967_296),
+        ("9223372036854775807", 64, true, i64::MAX as i128),
+        ("18446744073709551616", 66, true, 1i128 << 64),
+    ];
+    for (digits, width, widened, val) in cases {
+        let l = parse_unsized_decimal(digits).unwrap();
+        assert_eq!(l.value.width(), width, "{digits}");
+        assert_eq!(l.widened_unsized, widened, "{digits}");
+        assert_eq!(l.value.to_bigint(true), Some(BigInt::from(val)), "{digits}");
+    }
+    // 'sd も符号付きの 10 進。
+    let l = lit(None, true, Dec, "4294967296");
+    assert_eq!(l.value.width(), 34);
+    assert!(l.widened_unsized);
+    // 'd4294967296 と 'h1_0000_0000 / 'sh1_0000_0000 は 33 ビットちょうど。
+    let l = lit(None, false, Dec, "4294967296");
+    assert_eq!(l.value.width(), 33);
+    assert!(l.widened_unsized);
+    for signed in [false, true] {
+        let l = lit(None, signed, Hex, "1_0000_0000");
+        assert_eq!(l.value.width(), 33);
+        assert!(l.widened_unsized);
+    }
 }
 
 // §5.7.1: 基数なしの 10 進は符号付きで 32 ビット。

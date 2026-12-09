@@ -147,7 +147,8 @@ fn significant_width(bits: &[RefLogic]) -> usize {
 /// - 10 進: 値が size に収まらなければ上位を切り詰める (`truncated`)。x/z/? は 1 桁のときだけ許し、
 ///   全ビットがその値になる。
 /// - サイズなし: 幅は 32 以上。32 ビットを超える値は必要な幅まで広げる (`widened_unsized`)
-///   [要VCS確認 V-11]。最左ビットが x/z なら `xz_extend`。
+///   [要VCS確認 V-11]。符号付きの 10 進 (`'sd`) は符号ビットを含めて「値のビット数 + 1」にする。
+///   最左ビットが x/z なら `xz_extend`。
 /// - size が 0 ならエラー。
 pub fn parse_based(
     size: Option<u32>,
@@ -192,8 +193,9 @@ pub fn parse_based(
         }
         None => {
             let need = significant_width(&bits);
-            let w = need.max(UNSIZED_WIDTH);
-            (w, false, need > UNSIZED_WIDTH)
+            // 符号付きの 10 進 (`'sd`) を 32 ビットを超えて広げるときは符号ビットを含める (M1-T25)。
+            let sign_bit = usize::from(signed && radix == RefRadix::Dec);
+            (unsized_width(need, sign_bit), false, need > UNSIZED_WIDTH)
         }
     };
     let value = RefVec(
@@ -211,14 +213,28 @@ pub fn parse_based(
     })
 }
 
+/// サイズなしリテラルの幅 (§5.7.1、[要VCS確認 V-11])。
+///
+/// 値のビット数 `need` が 32 以下なら 32 (2^31〜2^32−1 の符号付き 10 進は負になる。暫定、
+/// マネージャ決定)。32 を超えるなら `need + sign_bit` (符号付きの 10 進は `sign_bit = 1` で、
+/// 広げた値が正のままになる)。
+fn unsized_width(need: usize, sign_bit: usize) -> usize {
+    if need > UNSIZED_WIDTH {
+        need + sign_bit
+    } else {
+        UNSIZED_WIDTH
+    }
+}
+
 /// 基数なしの 10 進のサイズなし整数 (`123`) を解析する (§5.7.1)。
-/// 符号付きで、幅は 32 以上 (32 ビットを超えれば必要な幅まで広げる [要VCS確認 V-11])。
+/// 符号付きで、幅は 32 以上 (32 ビットを超えれば、符号ビットを含めて「値のビット数 + 1」まで
+/// 広げる [要VCS確認 V-11])。
 pub fn parse_unsized_decimal(digits: &str) -> Result<RefLiteral, String> {
     match dec_value(digits)? {
         DecValue::Unknown(_) => Err("x/z is not allowed in an unbased decimal number".to_string()),
         DecValue::Known(v) => {
             let need = v.bits() as usize;
-            let width = need.max(UNSIZED_WIDTH);
+            let width = unsized_width(need, 1);
             Ok(RefLiteral {
                 value: RefVec::from_biguint(width, &v),
                 signed: true,

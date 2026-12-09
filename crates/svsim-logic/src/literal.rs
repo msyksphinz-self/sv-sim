@@ -17,6 +17,9 @@
 //!   (後ろに `_` が続いてもよい) に許し、全ビットがその値になる (R-11)。
 //! - サイズなし: 幅は 32 以上。32 ビットを超える値は必要な幅まで広げて
 //!   [`Literal::widened_unsized`] を立てる (Verilator と同じ。[要VCS確認 V-11])。
+//!   符号付きの 10 進 (基数なしの `123` と `'sd`) を 32 ビットを超えて広げるときは、符号ビットを
+//!   含めて「値のビット数 + 1」にする (正の値のまま。例: `4294967296` は 34 ビット)。
+//!   符号なし (`'d`、`'h` など) は値のビット数ちょうど (`'h1_0000_0000` は 33 ビット)。
 //!   最左が x/z なら [`Literal::xz_extend`] を立てる (文脈幅への x/z の拡張は sema が行う)。
 //! - 符号付き (`'s`) でも、リテラルの段階では 0 (または最左の x/z) で左を埋める。符号拡張は文脈で行う。
 //! - サイズなし 10 進の 2^31〜2^32−1 は 32 ビットの符号付き (負の値) になる (暫定、マネージャ決定。
@@ -218,7 +221,7 @@ pub fn parse_based(
                     })
                 }
                 None => {
-                    let (value, widened) = decimal_unsized(digits, sig_digits)?;
+                    let (value, widened) = decimal_unsized(digits, sig_digits, signed)?;
                     Ok(Literal {
                         value,
                         signed,
@@ -235,13 +238,14 @@ pub fn parse_based(
 
 /// 基数なしの 10 進のサイズなし整数 (`123`) を解析する (§5.7.1)。
 ///
-/// 符号付きで、幅は 32 以上 (32 ビットを超えれば必要な幅まで広げる。[要VCS確認 V-11])。
-/// 2^31〜2^32−1 は 32 ビットに収まるので幅 32 のまま (符号付きとしては負。暫定)。
+/// 符号付きで、幅は 32 以上 (32 ビットを超えれば、符号ビットを含めて「値のビット数 + 1」まで
+/// 広げる。[要VCS確認 V-11])。2^31〜2^32−1 は 32 ビットに収まるので幅 32 のまま
+/// (符号付きとしては負。暫定)。
 pub fn parse_unsized_decimal(digits: &str) -> Result<Literal, LiteralError> {
     match scan_decimal(digits)? {
         DecScan::Unknown(_) => Err(LiteralError::UnknownInUnbasedDecimal),
         DecScan::Known { sig_digits } => {
-            let (value, widened) = decimal_unsized(digits, sig_digits)?;
+            let (value, widened) = decimal_unsized(digits, sig_digits, true)?;
             Ok(Literal {
                 value,
                 signed: true,
@@ -465,8 +469,14 @@ fn decimal_sized(digits: &str, size: u32) -> (LogicVec, bool) {
     (value, truncated)
 }
 
-/// サイズなしの 10 進。幅は max(32, 値のビット数)。32 を超えたかを返す。
-fn decimal_unsized(digits: &str, sig_digits: u64) -> Result<(LogicVec, bool), LiteralError> {
+/// サイズなしの 10 進。幅は max(32, 値のビット数)。ただし符号付き (`signed`) で値のビット数が
+/// 32 を超えるときは、符号ビットを 1 つ足して `値のビット数 + 1` にする (正の値のまま。§5.7.1)。
+/// 32 を超えたかを返す。
+fn decimal_unsized(
+    digits: &str,
+    sig_digits: u64,
+    signed: bool,
+) -> Result<(LogicVec, bool), LiteralError> {
     // 値 ≥ 10^(sig_digits-1) > 2^(3·(sig_digits-1)) なので、これが MAX_WIDTH 以上なら幅が足りない。
     let lower_bits = sig_digits.saturating_sub(1).saturating_mul(3);
     check_max(lower_bits)?;
@@ -483,7 +493,14 @@ fn decimal_unsized(digits: &str, sig_digits: u64) -> Result<(LogicVec, bool), Li
     let overflow = accumulate_decimal(digits, buf);
     debug_assert!(!overflow, "decimal_unsized: buffer too small");
     let need = words::bit_len(buf);
-    let width = need.max(u64::from(UNSIZED_WIDTH));
+    let widened = need > u64::from(UNSIZED_WIDTH);
+    // 2^31〜2^32−1 は 32 ビットのまま (符号付きなら負。暫定、マネージャ決定 V-11)。
+    // 32 ビットを超えて広げるときだけ、符号付きなら符号ビットを含める (M1-T25)。
+    let width = if widened {
+        need + u64::from(signed)
+    } else {
+        u64::from(UNSIZED_WIDTH)
+    };
     check_max(width)?;
     let width = width as u32;
     let mut value = LogicVec::zero(width);
@@ -492,7 +509,7 @@ fn decimal_unsized(digits: &str, sig_digits: u64) -> Result<(LogicVec, bool), Li
         let n = words_for(width).min(buf.len());
         pa[..n].copy_from_slice(&buf[..n]);
     }
-    Ok((value, need > u64::from(UNSIZED_WIDTH)))
+    Ok((value, widened))
 }
 
 #[cfg(test)]
@@ -543,14 +560,14 @@ mod tests {
 
     #[test]
     fn s5_7_1_decimal_large_unsized() {
-        // 2^64 (20 桁) → 幅 65。[要VCS確認 V-11]
+        // 2^64 (20 桁) → 65 ビット + 符号ビットで幅 66。[要VCS確認 V-11]
         let l = parse_unsized_decimal("18446744073709551616").unwrap();
-        assert_eq!(l.value.width(), 65);
+        assert_eq!(l.value.width(), 66);
         assert!(l.widened_unsized);
         assert_eq!(l.value.bit(64), Logic::L1);
         // 40 桁 → ヒープの作業領域を使う経路。
         let l = parse_unsized_decimal("1000000000000000000000000000000000000000").unwrap();
-        assert_eq!(l.value.width(), 130);
+        assert_eq!(l.value.width(), 131);
     }
 
     #[test]
