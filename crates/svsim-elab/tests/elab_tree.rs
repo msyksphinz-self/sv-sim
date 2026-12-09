@@ -251,11 +251,12 @@ fn ten_thousand_instances_one_spec() {
 #[test]
 fn body_diagnostics_once_per_module() {
     let e = elab(
-        "module m #(parameter A = 1) (); reg [7:0] r; initial r = 16'hffff; endmodule\n\
+        "module m #(parameter A = 1) (); reg [7:0] r; initial $display(\"%d %d\", r); endmodule\n\
          module top; m #(1) u1(); m #(2) u2(); endmodule\n",
     );
+    // SM0113 (書式と引数の数の不一致、警告。M1-T11-fix 以降は既定で出る。SM0122 は lint のときだけ)
     assert_eq!(
-        e.codes().iter().filter(|c| **c == "SM0122").count(),
+        e.codes().iter().filter(|c| **c == "SM0113").count(),
         1,
         "{}",
         e.dump()
