@@ -1,0 +1,462 @@
+//! ドライバ表と多重ドライバの検出 (plan.md §5.6、IEEE 1800-2023 §6.5、§10.3、§23.3.3)。
+
+use svsim_common::diag::{Diagnostic, Label};
+use svsim_common::source::Span;
+use svsim_common::{Idx, IndexVec};
+use svsim_mir::InstId;
+use svsim_sema::hir::{DeclId, DeclKind, DeclRole, ExprId, ExprKind, PortDir, StmtKind, SubrKind};
+use svsim_sema::typeck::{SelectKind, TExprId, TExprKind};
+
+use crate::codes;
+use crate::elab::Elab;
+use crate::walk::Writer;
+use crate::{Driver, DriverKind, DriverTable, HierTarget, SiteKey, TypedModule};
+
+/// (インスタンス, 宣言)。
+type InstDecl = (InstId, DeclId);
+
+/// 左辺値の書き込み先 1 個。
+#[derive(Clone, Copy, Debug)]
+enum LvTarget {
+    Local(DeclId),
+    Hier(ExprId),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LvPart {
+    target: LvTarget,
+    bits: Option<(u32, u32)>,
+    elem: Option<i64>,
+}
+
+/// 型付きの左辺値の木から書き込み先を集める (選択・連結をたどる。作業用の列で反復)。
+/// 定数のビット範囲と定数の添字の配列要素 (1 次元) だけを区別し、それ以外は宣言の全体。
+fn lv_parts(tm: &TypedModule, root: TExprId) -> Vec<LvPart> {
+    let mut out = Vec::new();
+    let mut work = vec![root];
+    while let Some(id) = work.pop() {
+        match &tm.texprs[id].kind {
+            TExprKind::Concat(v) => work.extend(v.iter().copied()),
+            TExprKind::Signal(_) | TExprKind::Hier(_) | TExprKind::Select { .. } => {
+                let mut cur = id;
+                let mut bits: Option<(u32, u32)> = None;
+                let mut elem: Option<i64> = None;
+                let mut exact = true;
+                let mut n_sel = 0;
+                let target = loop {
+                    match &tm.texprs[cur].kind {
+                        TExprKind::Signal(d) => break Some(LvTarget::Local(*d)),
+                        TExprKind::Hier(e) => break Some(LvTarget::Hier(*e)),
+                        TExprKind::Select { base, sel } => {
+                            n_sel += 1;
+                            match sel {
+                                SelectKind::BitsConst { lo, width } if n_sel == 1 => {
+                                    let lo0 = (*lo).max(0);
+                                    let hi = lo.saturating_add(i64::from(*width));
+                                    if hi <= lo0 {
+                                        bits = Some((0, 0));
+                                    } else {
+                                        let l = u32::try_from(lo0).unwrap_or(u32::MAX);
+                                        let w = u32::try_from(hi - lo0).unwrap_or(u32::MAX);
+                                        bits = Some((l, w));
+                                    }
+                                }
+                                SelectKind::Elem { index } if elem.is_none() => {
+                                    match &tm.texprs[*index].kind {
+                                        TExprKind::Const(c) => match tm.consts[*c].to_i64() {
+                                            Some(v) => elem = Some(v),
+                                            None => exact = false,
+                                        },
+                                        _ => exact = false,
+                                    }
+                                }
+                                _ => exact = false,
+                            }
+                            cur = *base;
+                        }
+                        _ => break None,
+                    }
+                };
+                // 配列の要素の中のビット選択 (`m[1][3:0]`) は要素とビットの両方を持つ。それ以外の
+                // 複雑な形は全体にする。
+                if n_sel > 2 {
+                    exact = false;
+                }
+                if let Some(target) = target {
+                    out.push(if exact {
+                        LvPart { target, bits, elem }
+                    } else {
+                        LvPart {
+                            target,
+                            bits: None,
+                            elem: None,
+                        }
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+impl Elab<'_, '_> {
+    fn lv_target(&self, inst: InstId, t: LvTarget) -> Option<(InstId, DeclId)> {
+        match t {
+            LvTarget::Local(d) => Some((inst, d)),
+            LvTarget::Hier(e) => {
+                let info = self.mods[self.specs[self.insts[inst].spec].module.index()].as_ref()?;
+                let k = *info.site_index.get(&SiteKey::Expr(e))?;
+                match self.insts[inst].hier_refs.get(k as usize)? {
+                    HierTarget::Signal { inst, decl } => Some((*inst, *decl)),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    fn typed(&self, inst: InstId) -> Option<&TypedModule> {
+        self.specs[self.insts[inst].spec].typed.as_ref()
+    }
+
+    /// 書き込み先 `root` (型付きの木) のドライバを足す。
+    #[allow(clippy::too_many_arguments)]
+    fn push_lv(
+        &self,
+        out: &mut Vec<Driver>,
+        inst: InstId,
+        tm: &TypedModule,
+        root: TExprId,
+        kind: DriverKind,
+        writer: InstId,
+        whole_port: bool,
+        span: Span,
+    ) {
+        for p in lv_parts(tm, root) {
+            if let Some((ti, d)) = self.lv_target(inst, p.target) {
+                out.push(Driver {
+                    inst: ti,
+                    decl: d,
+                    bits: p.bits,
+                    elem: p.elem,
+                    kind,
+                    writer,
+                    whole_port,
+                    span,
+                });
+            }
+        }
+    }
+
+    /// ドライバ表を作り、ネットの多重ドライバを `UN0302` にする。
+    pub(crate) fn build_drivers(&mut self) -> DriverTable {
+        let hir = self.hir;
+        let mut out: Vec<Driver> = Vec::new();
+        // ポートで全体同士をつないだ組 (ポートコラプスの候補)。
+        let mut pairs: Vec<(InstDecl, InstDecl)> = Vec::new();
+        for inst in self.insts.indices() {
+            let spec = self.insts[inst].spec;
+            let m = &hir.modules[self.specs[spec].module];
+            let Some(tm) = self.typed(inst) else { continue };
+            let Some(info) = self.mods[self.specs[spec].module.index()].clone() else {
+                continue;
+            };
+            // 連続代入 (§10.3)。
+            for (i, ca) in m.cont_assigns.iter().enumerate() {
+                if let Some(r) = tm.root(ca.lhs) {
+                    self.push_lv(
+                        &mut out,
+                        inst,
+                        tm,
+                        r,
+                        DriverKind::ContAssign(i as u32),
+                        inst,
+                        false,
+                        ca.span,
+                    );
+                }
+            }
+            // ネット宣言の代入 (§10.3.1)。
+            for (d, decl) in m.decls.iter_enumerated() {
+                if matches!(decl.kind, DeclKind::Net(_)) && decl.init.is_some() {
+                    out.push(Driver {
+                        inst,
+                        decl: d,
+                        bits: None,
+                        elem: None,
+                        kind: DriverKind::NetDeclAssign,
+                        writer: inst,
+                        whole_port: false,
+                        span: decl.span,
+                    });
+                }
+            }
+            // ポートの接続 (§23.3.3)。
+            let children = self.specs[spec].children.clone().unwrap_or_default();
+            for (k, cs) in children.iter().enumerate() {
+                let Some(cs) = cs else { continue };
+                let Some(child) = self.insts[inst].children.get(k).copied().flatten() else {
+                    continue;
+                };
+                let ctm = self.typed(child);
+                for c in &cs.port_conns {
+                    let Some(e) = c.expr else { continue };
+                    let port = &self.specs[cs.spec].ports[c.port as usize];
+                    let parent_whole = match m.exprs[e].kind {
+                        ExprKind::Name(d) => Some(d),
+                        _ => None,
+                    };
+                    let whole = parent_whole.is_some() && port.decl.is_some();
+                    if let (Some(pd), Some(cd)) = (parent_whole, port.decl) {
+                        pairs.push(((inst, pd), (child, cd)));
+                    }
+                    match c.dir {
+                        PortDir::Input => {
+                            let kind = DriverKind::PortIn {
+                                child,
+                                port: c.port,
+                            };
+                            if let Some(cd) = port.decl {
+                                out.push(Driver {
+                                    inst: child,
+                                    decl: cd,
+                                    bits: None,
+                                    elem: None,
+                                    kind,
+                                    writer: inst,
+                                    whole_port: whole,
+                                    span: c.span,
+                                });
+                            } else if let (Some(pe), Some(ctm)) = (port.expr, ctm)
+                                && let Some(r) = ctm.root(pe)
+                            {
+                                self.push_lv(&mut out, child, ctm, r, kind, inst, false, c.span);
+                            }
+                        }
+                        PortDir::Output => {
+                            if let Some(r) = tm.root(e) {
+                                self.push_lv(
+                                    &mut out,
+                                    inst,
+                                    tm,
+                                    r,
+                                    DriverKind::PortOut {
+                                        child,
+                                        port: c.port,
+                                    },
+                                    inst,
+                                    whole,
+                                    c.span,
+                                );
+                            }
+                        }
+                        PortDir::Inout => {} // M2 (sema が UN0211 済み)
+                    }
+                }
+            }
+            // 手続きの書き込み (変数)。
+            let wk = |w: Writer| match w {
+                Writer::Proc(i) => DriverKind::Proc(i),
+                Writer::Subr(s) => DriverKind::Subr(s),
+            };
+            for w in &info.writes {
+                let span = m.exprs[w.expr].span;
+                if w.memory {
+                    let t = match &m.exprs[w.expr].kind {
+                        ExprKind::Name(d) => Some((inst, *d)),
+                        ExprKind::HierName(_) => self.lv_target(inst, LvTarget::Hier(w.expr)),
+                        _ => None,
+                    };
+                    if let Some((ti, d)) = t {
+                        out.push(Driver {
+                            inst: ti,
+                            decl: d,
+                            bits: None,
+                            elem: None,
+                            kind: wk(w.writer),
+                            writer: inst,
+                            whole_port: false,
+                            span,
+                        });
+                    }
+                } else if let Some(r) = tm.root(w.expr) {
+                    self.push_lv(&mut out, inst, tm, r, wk(w.writer), inst, false, span);
+                }
+            }
+            // 階層名のタスクの output/inout の実引数 (§13.3)。
+            for &(st, wr) in &info.hier_task_calls {
+                let Some(&k) = info.site_index.get(&SiteKey::TaskCall(st)) else {
+                    continue;
+                };
+                let HierTarget::Subr { inst: ti, subr } = self.insts[inst].hier_refs[k as usize]
+                else {
+                    continue;
+                };
+                let tmod = self.module_of(ti);
+                if tmod.subrs[subr].kind != SubrKind::Task {
+                    continue;
+                }
+                let StmtKind::TaskCall { args, .. } = &m.stmts[st].kind else {
+                    continue;
+                };
+                for (a, f) in args.iter().zip(&tmod.subrs[subr].args) {
+                    if let DeclRole::SubrArg { dir, .. } = tmod.decls[*f].role
+                        && dir != PortDir::Input
+                        && let Some(r) = tm.root(*a)
+                    {
+                        let span = m.exprs[*a].span;
+                        self.push_lv(&mut out, inst, tm, r, wk(wr), inst, false, span);
+                    }
+                }
+            }
+        }
+        out.sort_by_key(|d| (d.inst, d.decl, d.writer, d.span));
+        self.check_multi_drivers(&out, &pairs);
+        DriverTable { drivers: out }
+    }
+
+    /// ネットの多重ドライバ (plan.md §5.6。M1 は `UN0302`)。lib.rs の doc の規則。
+    fn check_multi_drivers(&mut self, drivers: &[Driver], pairs: &[(InstDecl, InstDecl)]) {
+        let hir = self.hir;
+        // (インスタンス, 宣言) → 節点の番号。
+        let mut base: IndexVec<InstId, usize> = IndexVec::with_capacity(self.insts.len());
+        let mut n = 0usize;
+        for i in self.insts.iter() {
+            base.push(n);
+            n += hir.modules[self.specs[i.spec].module].decls.len();
+        }
+        let node = |i: InstId, d: DeclId| base[i] + d.index();
+        let mut uf = UnionFind::new(n);
+        for &((a, da), (b, db)) in pairs {
+            uf.union(node(a, da), node(b, db));
+        }
+        let mut size = vec![0u32; n];
+        let mut has_net = vec![false; n];
+        for inst in self.insts.indices() {
+            let m = self.module_of(inst);
+            for (d, decl) in m.decls.iter_enumerated() {
+                if !matches!(decl.kind, DeclKind::Var | DeclKind::Net(_)) {
+                    continue;
+                }
+                let r = uf.find(node(inst, d));
+                size[r] += 1;
+                if matches!(decl.kind, DeclKind::Net(_)) {
+                    has_net[r] = true;
+                }
+            }
+        }
+        // 組ごとのドライバ: 連続のドライバ (全体同士のポート接続を除く) と、手続きで書かれる変数
+        // (1 個として数える)。
+        struct Ent {
+            root: usize,
+            bits: Option<(u32, u32)>,
+            elem: Option<i64>,
+            span: Span,
+            inst: InstId,
+            decl: DeclId,
+        }
+        let mut ents: Vec<Ent> = Vec::new();
+        let mut last_var: Option<(InstId, DeclId)> = None;
+        for d in drivers {
+            let r = uf.find(node(d.inst, d.decl));
+            if !(has_net[r] || size[r] >= 2) {
+                continue;
+            }
+            match d.kind {
+                DriverKind::Proc(_) | DriverKind::Subr(_) => {
+                    if last_var == Some((d.inst, d.decl)) {
+                        continue;
+                    }
+                    last_var = Some((d.inst, d.decl));
+                    ents.push(Ent {
+                        root: r,
+                        bits: None,
+                        elem: None,
+                        span: d.span,
+                        inst: d.inst,
+                        decl: d.decl,
+                    });
+                }
+                _ if d.whole_port => {}
+                _ => ents.push(Ent {
+                    root: r,
+                    bits: d.bits,
+                    elem: d.elem,
+                    span: d.span,
+                    inst: d.inst,
+                    decl: d.decl,
+                }),
+            }
+        }
+        ents.sort_by_key(|e| (e.root, e.span, e.inst, e.decl));
+        let overlap = |a: &Ent, b: &Ent| {
+            let el = match (a.elem, b.elem) {
+                (Some(x), Some(y)) => x == y,
+                _ => true,
+            };
+            let bi = match (a.bits, b.bits) {
+                (Some((l1, w1)), Some((l2, w2))) => {
+                    u64::from(l1) < u64::from(l2) + u64::from(w2)
+                        && u64::from(l2) < u64::from(l1) + u64::from(w1)
+                }
+                _ => true,
+            };
+            el && bi
+        };
+        let mut i = 0;
+        while i < ents.len() {
+            let mut j = i;
+            while j < ents.len() && ents[j].root == ents[i].root {
+                j += 1;
+            }
+            'grp: for b in i + 1..j {
+                for a in i..b {
+                    if overlap(&ents[a], &ents[b]) {
+                        let tm = self.module_of(ents[b].inst);
+                        let nm = self.name(tm.decls[ents[b].decl].name);
+                        let (s1, s2) = (ents[a].span, ents[b].span);
+                        self.diags.emit(
+                            Diagnostic::error(format!(
+                                "`{nm}` has more than one driver; resolving multiple drivers is \
+                                 not supported yet (planned for M2)"
+                            ))
+                            .with_code(codes::UN0302)
+                            .with_label(Label::primary(s2, "another driver"))
+                            .with_label(Label::secondary(s1, "first driver")),
+                        );
+                        break 'grp;
+                    }
+                }
+            }
+            i = j;
+        }
+    }
+}
+
+/// 素集合 (反復の経路の半分化。再帰しない)。
+struct UnionFind {
+    parent: Vec<usize>,
+}
+
+impl UnionFind {
+    fn new(n: usize) -> Self {
+        UnionFind {
+            parent: (0..n).collect(),
+        }
+    }
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            self.parent[x] = self.parent[self.parent[x]];
+            x = self.parent[x];
+        }
+        x
+    }
+    fn union(&mut self, a: usize, b: usize) {
+        let (ra, rb) = (self.find(a), self.find(b));
+        if ra != rb {
+            // 小さい番号を根にする (決定的)。
+            let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
+            self.parent[hi] = lo;
+        }
+    }
+}

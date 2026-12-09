@@ -582,7 +582,9 @@ dependencies = [
  "svsim-common",
  "svsim-logic",
  "svsim-mir",
+ "svsim-preproc",
  "svsim-sema",
+ "svsim-syntax",
 ]
 
 [[package]]
