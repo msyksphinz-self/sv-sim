@@ -64,9 +64,10 @@
 | M1-T10 | HIR と名前解決 (波6、M1-T10-fix 済み) | implementer | done |
 | M1-T15b | インタプリタ (2) 呼び出し・fork・run_func (波6) | implementer | done |
 | M1-T17 | VCD (波6) | implementer | done |
-| M1-T7 | driver/cli/コーパス runner (M1a 部分)、段階判定 (波7) — レビュー修正中 (M1-T7-fix: include の外出し検査、corpus-parse CI、filelist ほか。レート制限で未着手、worktree w8-t7fix) | implementer | review |
+| M1-T7 | driver/cli/コーパス runner (M1a 部分)、段階判定 (波7、M1-T7-fix 済み) | implementer | done |
+| M1-T20 | ivtest のマニフェストとアダプタ、Preprocess/Parse の計測 (波8) | implementer | doing |
 | M1-T6d | 空の `;` 項目の受理 (S-1 の Unexpected 2 件) | implementer | done |
-| M1-T11 | 型検査・定数評価 (波7) — レート制限で中断、worktree w8-t11 に途中成果 (types.rs のみ) | implementer | doing |
+| M1-T11 | 型検査・定数評価 (波7) | implementer | doing |
 | M1-T12〜T20 | 波8〜12 (plan.md §13.2) | implementer | todo |
 | M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
 | M1-TR | テスト実行 | test-runner | todo |
@@ -208,6 +209,8 @@
 | 2026-12-09 | T7 レビュー | 修正後承認。major: include にチェックアウト外の検査が効かない (preproc に読み込みフック)、corpus-parse の CI ジョブの担当が無かった → どちらも M1-T7-fix に含める。マクロ展開の注記の 2 回目の使用の誤り (m-2) はパーサの診断にトークン位置が要るので後続 (syntax) | マネージャ |
 | 2026-12-09 | V-48 | 空の項目 `;` を 1364 でも警告 SY0007 で受理 (VCS 確認) | マネージャ |
 | 2026-12-09 | 作業時間の変更 | エージェント作業は JST 03:00〜20:00 (以前の 02:00〜08:00 を置き換え)。21:00 以降のユーザの作業のためにトークンを残す: 16:00 以降は新しいエージェントを起動せず、19:30 までに止める | ユーザ |
+| 2026-12-10 | T7-fix | 取り込み済み。include の拒否は PP0016 (入力ファイルは DR0007)。`` `include "/dev/null"`` だけはチェックアウト外でも許可 (sv-tests 5.6.4 で使用)。`+systemverilogext+` はフロントエンドのスレッドのスレッドローカルで実現 (preproc の default_keywords が関数ポインタのため) → バックログ: default_keywords をクロージャにして置き換える。S-1 は 129/154 (83.8%)。corpus-parse CI ジョブは未実行 (初回の workflow_dispatch で jq・rev 取り出し・成果物を確認、プッシュ後) | マネージャ |
+| 2026-12-10 | マクロ注記の近似 | 同じマクロを複数回使い 2 回目以降の展開の中でだけエラーが出ると、注記が 1 回目の使用位置を指す。直すには svsim-syntax のパーサの診断にトークンの位置を持たせる (後続) | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
