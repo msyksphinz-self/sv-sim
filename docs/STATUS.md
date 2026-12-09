@@ -68,8 +68,9 @@
 | M1-T20 | ivtest のマニフェストとアダプタ、Preprocess/Parse の計測 (波8) | implementer | done |
 | M1-T6e | ivtest の Parse の Fail 17 件の調査とパーサ修正 | implementer | doing |
 | M1-T6d | 空の `;` 項目の受理 (S-1 の Unexpected 2 件) | implementer | done |
-| M1-T11 | 型検査・定数評価 (波7) | implementer | doing |
-| M1-T12〜T20 | 波8〜12 (plan.md §13.2) | implementer | todo |
+| M1-T11 | 型検査・定数評価 (波7) | implementer | review |
+| M1-T12 | エラボレーション (波8) | implementer | doing |
+| M1-T14b〜T19 | 波9〜12 (plan.md §13.2) | implementer | todo |
 | M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
 | M1-TR | テスト実行 | test-runner | todo |
 
@@ -214,6 +215,8 @@
 | 2026-12-10 | マクロ注記の近似 | 同じマクロを複数回使い 2 回目以降の展開の中でだけエラーが出ると、注記が 1 回目の使用位置を指す。直すには svsim-syntax のパーサの診断にトークンの位置を持たせる (後続) | マネージャ |
 | 2026-12-10 | T20 | 取り込み済み。ivtest 1769 ケース (normal 1517、CE 227、CO 24、RE 1)、Skipped 6 (SV 世代 3、-f/-y 3)。Preprocess AsExpected 1754/1769、Parse 1669/1769 (94.3%)、panic 0・Timeout 0。ライセンス GPL-2.0-or-later (取得のみ)。上流の一覧に重複 2 件 → CI では discover --strict を使わず --expect-count 1769。`-D__ICARUS_UNSIZED__` は付けない | マネージャ |
 | 2026-12-10 | T18 への申し送り (T20) | ivtest の Skipped は discover の meta["skip"] と SkipMarked で実現し main.rs で Preprocess の runner を包んでいる。T18 で runners::pipeline() の中に移す (UVM の判定と一般化)。Simulate では meta["plusargs"] を使う | マネージャ |
+| 2026-12-10 | T11 | 取り込み済み (レビュー中)。上限の式で型検査+定数評価のスタックは最大 1.2 MiB (debug)。フロントエンド全体の必要量は約 1.2〜1.5 MiB → driver の DEFAULT_STACK_SIZE (256 MiB) は T18 で実測して見直す | マネージャ |
+| 2026-12-10 | rustdoc | `RUSTDOCFLAGS=-D warnings cargo doc --workspace` が通らない箇所が 4 つあった (マネージャ修正)。以後エージェントの完了条件に cargo doc も入れる | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
