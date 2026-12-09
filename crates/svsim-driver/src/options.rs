@@ -1,8 +1,11 @@
 //! コマンドラインのオプションと filelist の解釈 (plan.md §7.1)。
 //!
 //! VCS と同じ綴りのオプション (`-f`/`-F`、`+incdir+`、`+define+`、`-v`/`-y`/`+libext+`、`-top`、
-//! `-timescale=`、`-sverilog`、`-l`) と、独自のオプション (`--jobs` 等) を読む。
-//! 値を取るオプションは `--opt v` と `--opt=v` の両方を受ける (VCS の綴りのものは VCS の形だけ)。
+//! `-timescale=`、`-sverilog`、`-l`、`+systemverilogext+`、`+verilog2001ext+`) と、独自のオプション
+//! (`--jobs` 等) を読む。値を取るオプションは `--opt v` と `--opt=v` の両方を受ける (`-j 4`/`-j=4` も)。
+//! VCS の綴りのものは VCS の形だけ。`--help`/`-h` は [`Options::help`] を立てる。
+//! - `+systemverilogext+<ext>` はその拡張子のファイルを 1800-2023 のキーワード表、`+verilog2001ext+<ext>` は
+//!   1364-2001 の表で読む ([`Options::ext_keywords`]。`-sverilog` や拡張子の既定より優先)。
 //!
 //! - 意味の無い VCS のオプション ([`IGNORED_VCS_FLAGS`]) は警告 (`DR0005`) して無視する (PLAN §10.4)。
 //! - それ以外の `-` で始まる未知のオプションは使い方の誤り ([`UsageError`]、終了コード 2)。
@@ -20,6 +23,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use svsim_common::diag::Diagnostic;
+use svsim_syntax::keywords::KeywordVersion;
 
 use crate::codes;
 use crate::filelist::{self, FilelistError};
@@ -41,9 +45,10 @@ pub const IGNORED_VCS_FLAGS: &[&str] = &[
     "-notice",
     "-line",
     "-q",
+    "-debug",
     "-debug_all",
     "-debug_pp",
-    "-debug_access*",
+    "-debug_acc*",
     "-debug_region*",
     "-timescale_override*",
     "+v2k",
@@ -53,10 +58,16 @@ pub const IGNORED_VCS_FLAGS: &[&str] = &[
     "+nospecify",
     "+notimingcheck",
     "-Mdir=*",
+    // ライブラリの探索の細かい指定 (-v/-y/+libext+ 以外。M1 では意味を持たない)
+    "+librescan",
+    "+nolibcell",
+    "+liborder",
+    "+libverbose",
 ];
 
 /// 意味の無い VCS のオプションのうち、値を 1 つ取るもの。
-pub const IGNORED_VCS_OPTIONS_WITH_VALUE: &[&str] = &["-o", "-ntb_opts"];
+pub const IGNORED_VCS_OPTIONS_WITH_VALUE: &[&str] =
+    &["-o", "-ntb_opts", "-assert", "-cm", "-cm_dir", "-cm_name"];
 
 /// 診断の表示形式 (`--diag-format`)。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -133,6 +144,11 @@ pub struct Options {
     pub dump_hier: bool,
     /// `--dump` (`svsim mir`、M1b)。
     pub dump: bool,
+    /// 拡張子ごとのキーワード表 (`+systemverilogext+<ext>` は 1800-2023、`+verilog2001ext+<ext>` は
+    /// 1364-2001。指定順。後の指定が優先)。拡張子は先頭の `.` を除いて持つ。
+    pub ext_keywords: Vec<(String, KeywordVersion)>,
+    /// `--help` / `-h` が指定された (使い方を出して終了コード 0)。
+    pub help: bool,
 }
 
 impl Default for Options {
@@ -162,6 +178,8 @@ impl Default for Options {
             dump_cst: false,
             dump_hier: false,
             dump: false,
+            ext_keywords: Vec::new(),
+            help: false,
         }
     }
 }
@@ -281,7 +299,7 @@ fn parse_words(
         let a = words[i].as_str();
         // `--opt=value` の形を分ける (独自のオプションだけ)
         let (name, inline) = match a.split_once('=') {
-            Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
+            Some((n, v)) if n.starts_with("--") || n == "-j" => (n, Some(v.to_string())),
             _ => (a, None),
         };
         let value = |i: &mut usize, ctx: &Ctx<'_>| -> Result<String, UsageError> {
@@ -373,6 +391,7 @@ fn parse_words(
             "--dump-cst" if inline.is_none() => o.dump_cst = true,
             "--dump-hier" if inline.is_none() => o.dump_hier = true,
             "--dump" if inline.is_none() => o.dump = true,
+            "--help" | "-h" if inline.is_none() => o.help = true,
             _ => {
                 if let Some(rest) = a.strip_prefix("+incdir+") {
                     for d in plus_list(rest) {
@@ -385,6 +404,20 @@ fn parse_words(
                             None => (d.to_string(), None),
                         };
                         o.defines.push((n, v));
+                    }
+                } else if let Some(rest) = a.strip_prefix("+systemverilogext+") {
+                    for e in plus_list(rest) {
+                        o.ext_keywords.push((
+                            e.trim_start_matches('.').to_string(),
+                            KeywordVersion::V1800_2023,
+                        ));
+                    }
+                } else if let Some(rest) = a.strip_prefix("+verilog2001ext+") {
+                    for e in plus_list(rest) {
+                        o.ext_keywords.push((
+                            e.trim_start_matches('.').to_string(),
+                            KeywordVersion::V1364_2001,
+                        ));
                     }
                 } else if let Some(rest) = a.strip_prefix("+libext+") {
                     o.libext.extend(plus_list(rest).map(str::to_string));
@@ -454,10 +487,11 @@ fn read_filelist(
         out.diags.push(d);
     }
     let words: Vec<String> = words.into_iter().map(|w| w.text).collect();
+    // -F の中は filelist のディレクトリ、-f の中は (入れ子の深さに依らず) カレントディレクトリ (m-4)
     let new_base = if relative_to_list {
         path.parent().map(Path::to_path_buf).unwrap_or_default()
     } else {
-        ctx.base.clone()
+        PathBuf::new()
     };
     let saved_base = std::mem::replace(&mut ctx.base, new_base);
     let saved_origin = ctx.origin.replace(shown);
@@ -691,5 +725,79 @@ mod tests {
         assert_eq!(p.diags[0].code, Some(codes::DR0004));
         // 無い filelist は使い方の誤り
         assert!(parse_args(&args(&["-f", "/nonexistent/x.f"]), &no_env).is_err());
+    }
+
+    // m-6: 拡張子ごとのキーワード表、ライブラリ・カバレッジ等の VCS オプションの無視、-j=4、--help
+    #[test]
+    fn vcs_ext_and_more_ignored_options() {
+        let p = parse_args(
+            &args(&[
+                "+systemverilogext+.vs+svi",
+                "+verilog2001ext+.v01",
+                "+librescan",
+                "+nolibcell",
+                "-debug_acc+all",
+                "-debug",
+                "-debug_all",
+                "-assert",
+                "svaext",
+                "-cm",
+                "line+cond",
+                "-cm_dir",
+                "cov.vdb",
+                "-cm_name",
+                "t1",
+                "-j=4",
+                "a.vs",
+            ]),
+            &no_env,
+        )
+        .unwrap();
+        let o = &p.options;
+        assert_eq!(o.files, [PathBuf::from("a.vs")]);
+        assert_eq!(
+            o.ext_keywords,
+            [
+                ("vs".to_string(), KeywordVersion::V1800_2023),
+                ("svi".to_string(), KeywordVersion::V1800_2023),
+                ("v01".to_string(), KeywordVersion::V1364_2001)
+            ]
+        );
+        assert_eq!(o.jobs, 4);
+        assert_eq!(p.diags.len(), 9, "{:?}", p.diags);
+        assert!(p.diags.iter().all(|d| d.code == Some(codes::DR0005)));
+        assert!(!o.help);
+        assert!(
+            parse_args(&args(&["--help"]), &no_env)
+                .unwrap()
+                .options
+                .help
+        );
+        assert!(
+            parse_args(&args(&["-h", "a.v"]), &no_env)
+                .unwrap()
+                .options
+                .help
+        );
+        // 値の無い -assert は使い方の誤り
+        assert!(parse_args(&args(&["-assert"]), &no_env).is_err());
+    }
+
+    // m-4: -F の中の -f の中身はカレントディレクトリが基準 (-f の filelist 自体は -F の基準で探す)
+    #[test]
+    fn f_inside_capital_f_is_cwd_relative() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/outer.f"), "o.v\n-f inner.f\n").unwrap();
+        std::fs::write(root.join("sub/inner.f"), "i.v\n+incdir+inc\n").unwrap();
+        let outer = root.join("sub/outer.f").display().to_string();
+        let p = parse_args(&args(&["-F", &outer]), &no_env).unwrap();
+        assert!(p.diags.is_empty(), "{:?}", p.diags);
+        assert_eq!(
+            p.options.files,
+            [root.join("sub").join("o.v"), PathBuf::from("i.v")]
+        );
+        assert_eq!(p.options.incdirs, [PathBuf::from("inc")]);
     }
 }

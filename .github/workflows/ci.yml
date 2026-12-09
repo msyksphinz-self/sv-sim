@@ -15,7 +15,7 @@ on:
   push:
   pull_request:
   schedule:
-    # proptest-long を毎日 (UTC 18:00 = JST 03:00) 実行する
+    # proptest-long と corpus-parse を毎日 (UTC 18:00 = JST 03:00) 実行する
     - cron: "0 18 * * *"
   workflow_dispatch:
     # icarus-designs (M1-T9a) が使う。手順は scripts/difftest/README.md (gh api の REST で起動する)
@@ -26,7 +26,7 @@ on:
         default: ""
         type: string
       icarus_only:
-        description: "Run only the Icarus jobs (icarus-designs, icarus-vcs-check); skip proptest-long and corpus-fetch"
+        description: "Run only the Icarus jobs (icarus-designs, icarus-vcs-check); skip proptest-long, corpus-fetch and corpus-parse"
         required: false
         default: false
         type: boolean
@@ -175,6 +175,74 @@ jobs:
       # 厳格モード: 解析エラー・警告が 1 件でもあるか、件数が 1028 でなければ失敗 (M1 plan.md §8.6 K-1、M1-T21)
       - name: Discover sv-tests (strict, 1028 cases)
         run: cargo corpus discover sv-tests --strict --expect-count 1028
+
+  # コーパスの段階評価 (docs/milestones/M1/plan.md §9.4 の corpus-parse、§10.2 P-2・S-1・S-5、M1-T7-fix)。
+  # 定期 + 手動。sv-tests を取得し (キャッシュは corpus-fetch と同じキー)、
+  # (1) 変異テスト S-5 を 1 万件版まで (sv-tests のファイルを種に加える)、
+  # (2) Preprocess/Parse の段階評価を実行して summary.json を成果物にし、jq で下限を検査する。
+  #   - 落とす: P-2 (Preprocess の段階判定の AsExpected >= 897)、panic 0、Timeout 0
+  #   - 落とさない: S-1 (部分集合 m1 の Parse) は目標の扱いをユーザに確認中なので、数値を出すだけ
+  corpus-parse:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.icarus_only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install --no-self-update
+          rustup show
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Set corpus cache directory
+        run: echo "SVSIM_CORPUS_CACHE=$HOME/.cache/svsim/corpus" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/svsim/corpus
+          key: corpus-${{ runner.os }}-${{ hashFiles('corpus/manifest.toml') }}
+      - run: cargo build --release -p svsim-corpus --locked
+      - name: Fetch sv-tests
+        run: |
+          cargo run --release -p svsim-corpus --locked -- fetch sv-tests
+          rev=$(awk '/^name = "sv-tests"/{f=1} f && /^rev = /{gsub(/"/, "", $3); print $3; exit}' corpus/manifest.toml)
+          test -n "$rev"
+          echo "SVTESTS_DIR=$SVSIM_CORPUS_CACHE/sv-tests/$rev/tests" >> "$GITHUB_ENV"
+      - name: Mutation test S-5 (1000 + 10000 inputs, sv-tests as seeds)
+        run: |
+          test -d "$SVTESTS_DIR"
+          SVSIM_MUTATE_DIR="$SVTESTS_DIR" cargo test --release -p svsim-driver --test mutate --locked -- --include-ignored --nocapture
+      - name: Run sv-tests (Preprocess, Parse)
+        run: cargo run --release -p svsim-corpus --locked -- run sv-tests --out "$RUNNER_TEMP/corpus-results"
+      - name: Check P-2, panic 0, Timeout 0 (fail); report S-1 (no fail)
+        run: |
+          set -eu
+          out="$RUNNER_TEMP/corpus-results"
+          jq '.stage_verdicts' "$out/summary.json"
+          jq '.subsets' "$out/summary.json"
+          jq -r '.early_fail[] | "early_fail: \(.id) \(.stage) \(.category)"' "$out/summary.json"
+          panics=$(jq -s '[.[] | .stages[] | select(.outcome == "Fail" and .category == "panic")] | length' "$out/results.jsonl")
+          timeouts=$(jq -s '[.[] | .stages[] | select(.outcome == "Timeout")] | length' "$out/results.jsonl")
+          p2=$(jq '.stage_verdicts.preprocess.as_expected' "$out/summary.json")
+          s1=$(jq '.subsets.m1.stage_verdicts.parse.as_expected // 0' "$out/summary.json")
+          s1_den=$(jq '.subsets.m1.stage_verdicts.parse | if . == null then 0 else (.as_expected + .unexpected + .early_fail + .undetermined) end' "$out/summary.json")
+          echo "panic=$panics timeout=$timeouts P-2 preprocess as_expected=$p2 (>= 897)"
+          echo "S-1 (report only): subset m1 parse as_expected=$s1 / $s1_den"
+          {
+            echo "### corpus-parse (sv-tests)"
+            echo "- panic: $panics, Timeout: $timeouts"
+            echo "- P-2 Preprocess AsExpected: $p2 (>= 897)"
+            echo "- S-1 m1 Parse AsExpected: $s1 / $s1_den (report only)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          test "$panics" -eq 0
+          test "$timeouts" -eq 0
+          test "$p2" -ge 897
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: corpus-parse-results
+          path: ${{ runner.temp }}/corpus-results/
+          if-no-files-found: warn
 
   # 差分テストの期待出力 (docs/milestones/M1/plan.md §9.1, §9.4、タスク M1-T9a、TC40)。
   # 設計集 (tests/designs) を Icarus で実行して期待出力を作り直し、コミット済みのものと一致するかを

@@ -55,7 +55,7 @@ use svsim_syntax::keywords::KeywordVersion;
 use svsim_syntax::token::{ExpnId, TokenStream};
 
 pub use engine::{PREDEFINED_COVERAGE_MACROS, Preprocessor};
-pub use options::{PreprocOptions, default_keywords_for_path, sverilog_keywords};
+pub use options::{PreprocOptions, ReadHook, default_keywords_for_path, sverilog_keywords};
 pub use render::{render_include_trace, render_spellings, render_text, render_tokens};
 pub use state::{
     DefaultNettype, DirectiveState, DirectiveStateTable, IncludeTrace, PragmaRecord, TimeUnit,
@@ -135,6 +135,13 @@ pub enum PreprocError {
         /// 大きさ (バイト)。
         size: u64,
     },
+    /// 読み込みのフック ([`ReadHook`]) が拒否した (チェックアウトの外を指す等)。
+    Rejected {
+        /// パス。
+        path: PathBuf,
+        /// フックの返した理由。
+        message: String,
+    },
 }
 
 impl fmt::Display for PreprocError {
@@ -146,6 +153,9 @@ impl fmt::Display for PreprocError {
                 "{}: file too large ({size} bytes; the limit is 4 GiB)",
                 path.display()
             ),
+            PreprocError::Rejected { path, message } => {
+                write!(f, "{}: {message}", path.display())
+            }
         }
     }
 }
@@ -154,7 +164,7 @@ impl std::error::Error for PreprocError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             PreprocError::Io { error, .. } => Some(error),
-            PreprocError::TooLarge { .. } => None,
+            PreprocError::TooLarge { .. } | PreprocError::Rejected { .. } => None,
         }
     }
 }

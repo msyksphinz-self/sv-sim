@@ -127,7 +127,7 @@ fn subsets_dir(default_manifest: Option<&Path>) -> Option<PathBuf> {
         .map(|corpus| corpus.join("subsets"))
 }
 
-/// `<dir>/<entry>-<規則>.txt` を読む (規則の名前の順)。1 行に 1 つのケース ID (空行と `#` の行は無視)。
+/// `<dir>/<entry>-<規則>.txt` を読む (規則の名前の順)。規則の名前は英数字と `_` だけ。1 行に 1 つのケース ID (空行と `#` の行は無視)。
 fn load_subsets(dir: &Path, entry: &str) -> Result<Vec<(String, BTreeSet<String>)>, Error> {
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -138,11 +138,12 @@ fn load_subsets(dir: &Path, entry: &str) -> Result<Vec<(String, BTreeSet<String>
         .filter_map(Result::ok)
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let rule = name
-                .strip_prefix(&prefix)?
-                .strip_suffix(".txt")?
-                .to_string();
-            Some((rule, e.path()))
+            let rule = name.strip_prefix(&prefix)?.strip_suffix(".txt")?;
+            // 規則の名前は英数字と `_` だけ (`-` を含まない)。エントリ `sv` に `sv-tests-m1.txt` が
+            // 当たらないように (`sv-` の後が `tests-m1` になり `-` を含むので除かれる)
+            let valid =
+                !rule.is_empty() && rule.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            valid.then(|| (rule.to_string(), e.path()))
         })
         .collect();
     names.sort();
@@ -546,6 +547,12 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        // 接頭辞が別のエントリに当たらない (エントリ `sv` に sv-tests-m1.txt は当たらない)
+        assert!(load_subsets(d.path(), "sv").unwrap().is_empty());
+        std::fs::write(d.path().join("sv-m1.txt"), "q\n").unwrap();
+        let v = load_subsets(d.path(), "sv").unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].0, "m1");
         assert_eq!(
             subsets_dir(Some(Path::new("/r/corpus/manifest.toml"))),
             Some(PathBuf::from("/r/corpus/subsets"))

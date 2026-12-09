@@ -12,7 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 svsim-driver.workspace = true
-clap.workspace = true
 
 [lints]
 workspace = true

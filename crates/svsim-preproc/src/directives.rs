@@ -789,7 +789,7 @@ impl Preprocessor<'_> {
             );
             return;
         }
-        let text = match read_source(&path) {
+        let text = match read_source(&path, self.opts.read_hook.as_ref()) {
             Ok(t) => t,
             Err(e) => {
                 self.error(

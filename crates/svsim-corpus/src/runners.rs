@@ -8,14 +8,16 @@
 //! 結果の決め方 ([`outcome_of`]):
 //! 1. 燃料切れ (`PP0007`、`SY0006`) があれば `Timeout` (壁時計は使わない。結果は実行環境の速さに依らない)。
 //! 2. エラー診断が無ければ `Pass`。
-//! 3. 最初のエラー診断 (決定的な順序で最初のもの) が `UN` のコードなら `Unsupported { feature }`、
+//! 3. 最初のエラー診断 (発行順で最初のもの。[`FrontendOutput::first_emitted_error`]) が `UN` のコードなら
+//!    `Unsupported { feature }`、
 //!    それ以外は `Fail { category: <コード>, message: <その診断 1 行> }`。
 //!
 //! - UVM のケース (`:tags:` に `uvm`) は Preprocess の前に `Skipped { reason: "uvm library not available" }`。
 //! - driver の panic は `catch_unwind` で捕まえて `Fail { category: "panic" }` にする。
-//! - ファイルはチェックアウトの外に出ないことを検査してから読む (driver の読み込みのフックに
-//!   [`CheckoutGuard`] を渡す。M1 plan.md §8.6)。include したファイルの読み込みはプリプロセッサが行うので、
-//!   この検査の対象外 (svsim-preproc にフックが無い。報告事項)。
+//! - ファイルはチェックアウトの外に出ないことを検査してから読む (driver とプリプロセッサの読み込みのフックに
+//!   [`CheckoutGuard`] を渡す。M1 plan.md §8.6)。入力ファイルの拒否は `DR0007`、include したファイルの
+//!   拒否は `PP0016` (include のファイルが読めない) になる。チェックアウト自体が無ければ
+//!   `Fail { category: "checkout-missing" }`。
 //! - メッセージの中のチェックアウトのパスは取り除く (結果がキャッシュの場所に依らないように)。
 //! - `include "..."` の探索の (1) カレントディレクトリは、チェックアウトのディレクトリにする
 //!   (プロセスの作業ディレクトリに依らないように)。
@@ -41,7 +43,7 @@ use svsim_corpus::stage::{
 use svsim_corpus::subset::SubsetRule;
 use svsim_driver::frontend::{FrontStage, FrontendConfig, FrontendOutput, run_frontend};
 use svsim_driver::output::one_line;
-use svsim_preproc::PreprocOptions;
+use svsim_preproc::{PreprocOptions, ReadHook};
 use svsim_syntax::keywords::KeywordVersion;
 use svsim_syntax::lexer::lex_file;
 use svsim_syntax::token::{Punct, TokenKind};
@@ -82,8 +84,9 @@ impl StageRunner for FrontendRunner {
         let cfg = match config_for(case, env) {
             Ok(c) => c,
             Err(e) => {
+                // チェックアウトのディレクトリが無い・読めない (ケースの誤りではなく環境の問題)
                 return StageOutcome::Fail {
-                    category: "DR0007".into(),
+                    category: CHECKOUT_MISSING.into(),
                     message: strip_checkout(&e.to_string(), env),
                 };
             }
@@ -97,6 +100,12 @@ impl StageRunner for FrontendRunner {
         }
     }
 }
+
+/// チェックアウトのディレクトリが無い・読めない (検査の準備ができない) ときの `Fail` の分類。
+pub const CHECKOUT_MISSING: &str = "checkout-missing";
+
+/// チェックアウトの外でも読んでよい唯一のファイル (中身は空)。
+pub const DEV_NULL: &str = "/dev/null";
 
 /// panic の内容を文字列にする。
 fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
@@ -121,19 +130,28 @@ pub fn config_for(case: &TestCase, env: &RunEnv) -> Result<FrontendConfig, Error
             None => (d.clone(), None),
         })
         .collect();
+    let hook = Arc::new(move |p: &Path| {
+        // `/dev/null` は中身が空と決まっているので、チェックアウトの外でも許す
+        // (sv-tests の 5.6.4--compiler-directives-include が `include "/dev/null"` を使う)
+        if p == Path::new(DEV_NULL) {
+            return Ok(Vec::new());
+        }
+        guard.read(p).map_err(|e| e.to_string())
+    });
     let preproc = PreprocOptions {
         cwd: root.clone(),
         incdirs: case.incdirs.iter().map(|d| root.join(d)).collect(),
         defines,
+        // include したファイルにもチェックアウトの外に出ない検査を効かせる (M1-T7-fix M-1)
+        read_hook: Some(ReadHook(hook.clone())),
         ..PreprocOptions::default()
     };
-    let hook = move |p: &Path| guard.read(p).map_err(|e| e.to_string());
     Ok(FrontendConfig {
         files: case.files.iter().map(|f| root.join(f)).collect(),
         preproc,
         // ケースはコーパスの側で並列に実行するので、ケースの中のパースは 1 スレッド
         jobs: 1,
-        read_hook: Some(Arc::new(hook)),
+        read_hook: Some(hook),
         ..FrontendConfig::default()
     })
 }
@@ -147,7 +165,10 @@ pub fn outcome_of(out: &FrontendOutput, env: &RunEnv) -> StageOutcome {
     if timeout {
         return StageOutcome::Timeout;
     }
-    let Some(d) = out.first_error() else {
+    // 最初のエラーは発行順 (入力を先頭から読んで最初に出会ったもの。include の中身は include の位置)。
+    // 並べ替えた順 (ファイル ID の順) だと、include したファイルの中の UN が include する側の後ろの
+    // SY より後になってしまう (M1-T7-fix m-1)。
+    let Some(d) = out.first_emitted_error.as_ref() else {
         return StageOutcome::Pass;
     };
     let code = d.code.map_or("error", |c| c.0);
@@ -182,6 +203,8 @@ fn strip_checkout(msg: &str, env: &RunEnv) -> String {
         let prefix = format!("{}/", r.display());
         if prefix.len() > 1 {
             s = s.replace(&prefix, "");
+            // 区切りの付かない言及 (「… is outside the checkout <dir>」) は名前に置き換える
+            s = s.replace(&prefix[..prefix.len() - 1], "<checkout>");
         }
     }
     s
@@ -401,6 +424,102 @@ mod tests {
         };
         match pp.run(&case(&["link.v"], None), &env) {
             StageOutcome::Fail { category, .. } => assert_eq!(category, "DR0007"),
+            o => panic!("{o:?}"),
+        }
+    }
+
+    // M1-T7-fix M-1: include したファイルもチェックアウトの外を読まない (`../..` と外を指すシンボリックリンク)
+    #[cfg(unix)]
+    #[test]
+    fn include_outside_checkout_is_rejected() {
+        let top = tempfile::tempdir().unwrap();
+        std::fs::write(top.path().join("x.vh"), "`define OUT 1\n").unwrap();
+        let co = top.path().join("w").join("co");
+        std::fs::create_dir_all(&co).unwrap();
+        std::fs::write(
+            co.join("dotdot.v"),
+            "`include \"../../x.vh\"\nmodule m; endmodule\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(top.path().join("x.vh"), co.join("link.vh")).unwrap();
+        std::fs::write(
+            co.join("sym.v"),
+            "`include \"link.vh\"\nmodule m; endmodule\n",
+        )
+        .unwrap();
+        std::fs::write(co.join("in.vh"), "`define IN 1\n").unwrap();
+        std::fs::write(co.join("ok.v"), "`include \"in.vh\"\nmodule m; endmodule\n").unwrap();
+        let env = RunEnv {
+            checkout_dir: co.clone(),
+        };
+        let pp = FrontendRunner {
+            stage: Stage::Preprocess,
+        };
+        assert_eq!(pp.run(&case(&["ok.v"], None), &env), StageOutcome::Pass);
+        for f in ["dotdot.v", "sym.v"] {
+            match pp.run(&case(&[f], None), &env) {
+                StageOutcome::Fail { category, message } => {
+                    assert_eq!(category, "PP0016", "{f}: {message}");
+                    assert!(message.contains("outside the checkout"), "{f}: {message}");
+                }
+                o => panic!("{f}: {o:?}"),
+            }
+        }
+        // `/dev/null` だけは外でも許す (中身は空)
+        std::fs::write(
+            co.join("null.v"),
+            "`include \"/dev/null\"\nmodule m; endmodule\n",
+        )
+        .unwrap();
+        assert_eq!(pp.run(&case(&["null.v"], None), &env), StageOutcome::Pass);
+        // メッセージにチェックアウトの絶対パスを残さない
+        if let StageOutcome::Fail { message, .. } = pp.run(&case(&["sym.v"], None), &env) {
+            assert!(!message.contains(&co.display().to_string()), "{message}");
+        }
+        // driver の API でも同じ (フックは PreprocOptions に入っている)
+        let cfg = config_for(&case(&["sym.v"], None), &env).unwrap();
+        assert!(cfg.preproc.read_hook.is_some());
+    }
+
+    // M1-T7-fix m-1: 最初のエラーは発行順。include した h.vh の中の UN0001 が、include する側の後ろの行の
+    // SY0001 より先 (並べ替えた順ではファイル ID の小さい inc.sv の SY0001 が先になる)
+    #[test]
+    fn first_error_is_in_emission_order() {
+        let (_d, env) = setup(&[
+            ("h.vh", "module h; logic a; endmodule\n"),
+            ("inc.sv", "`include \"h.vh\"\nmodule m; wire 1; endmodule\n"),
+        ]);
+        let cfg = config_for(&case(&["inc.sv"], None), &env).unwrap();
+        let out = run_frontend(&cfg, FrontStage::Parse);
+        assert_eq!(out.first_error().unwrap().code.unwrap().0, "SY0001");
+        assert_eq!(
+            out.first_emitted_error.as_ref().unwrap().code.unwrap().0,
+            "UN0001"
+        );
+        let pa = FrontendRunner {
+            stage: Stage::Parse,
+        };
+        assert!(
+            matches!(
+                pa.run(&case(&["inc.sv"], None), &env),
+                StageOutcome::Unsupported { .. }
+            ),
+            "{:?}",
+            pa.run(&case(&["inc.sv"], None), &env)
+        );
+    }
+
+    // nit: チェックアウトが無いのは DR0007 (外を指す) ではなく checkout-missing
+    #[test]
+    fn missing_checkout() {
+        let env = RunEnv {
+            checkout_dir: PathBuf::from("/nonexistent/checkout/dir"),
+        };
+        let pp = FrontendRunner {
+            stage: Stage::Preprocess,
+        };
+        match pp.run(&case(&["a.v"], None), &env) {
+            StageOutcome::Fail { category, .. } => assert_eq!(category, CHECKOUT_MISSING),
             o => panic!("{o:?}"),
         }
     }

@@ -24,9 +24,9 @@
 //! 通る最小のスタックを 128/256/512/1024/1536/2048 KiB で探した): `max_expr_depth` (2048) ちょうどの
 //! 左結合の連鎖は 128 KiB 以下 (Pratt のループ)、括弧 256 段と連鎖の組み合わせは 1 MiB 以下、
 //! `max_nesting` (512) ちょうどの呼び出しの入れ子 `f(f(...))` (パーサの最悪の形) は 1.5 MiB 以下。
-//! sema の lowering は上限の式で約 3.2 MiB (M1-T10 のレビューの測定、マネージャからの情報)。typeck・consteval・elab・mirgen も式の木を再帰でたどるので、M1b (M1-T18) で
+//! sema の lowering は上限の式で最大 952 KiB (M1-T10-fix 後の測定、debug。マネージャからの情報)。typeck・consteval・elab・mirgen も式の木を再帰でたどるので、M1b (M1-T18) で
 //! 全段を通して測り直し、「全段の最大の 8 倍以上」(plan.md §7.1) になるようこの定数を決め直す。
-//! 256 MiB は現時点の既知の最大 (約 3.2 MiB) の 80 倍。
+//! 256 MiB は現時点の既知の最大 (パーサの約 1.5 MiB) の 170 倍。
 //!
 //! panic はこの関数の呼び出し元に伝わる (`resume_unwind`)。コーパスの runner は `catch_unwind` で
 //! 捕まえる (plan.md §8.1)。
@@ -100,6 +100,8 @@ pub struct FrontendConfig {
     pub stack_size: usize,
     /// 読み込みのフック (無ければ `std::fs::read`)。大きさの検査はフックの前に行う。
     pub read_hook: Option<ReadHook>,
+    /// 拡張子ごとのキーワード表 (`+systemverilogext+`、`+verilog2001ext+`。[`keyword_version_for`])。
+    pub ext_keywords: Vec<(String, KeywordVersion)>,
 }
 
 impl std::fmt::Debug for FrontendConfig {
@@ -126,6 +128,7 @@ impl Default for FrontendConfig {
             max_errors: DEFAULT_MAX_ERRORS,
             stack_size: DEFAULT_STACK_SIZE,
             read_hook: None,
+            ext_keywords: Vec::new(),
         }
     }
 }
@@ -156,6 +159,7 @@ impl FrontendConfig {
             parse,
             jobs: o.jobs,
             max_errors: o.max_errors,
+            ext_keywords: o.ext_keywords.clone(),
             ..FrontendConfig::default()
         }
     }
@@ -176,6 +180,10 @@ pub struct FrontendOutput {
     pub completed: Option<FrontStage>,
     /// `max_errors` で打ち切ったか。
     pub hit_max_errors: bool,
+    /// 発行順 (並べ替える前の順) で最初のエラー診断。プリプロセスは処理の順 (include の中身は include の
+    /// 位置で)、パースはファイルの順・トークンの順に発行するので、「入力を先頭から読んで最初に出会った
+    /// エラー」になる。コーパスの `Unsupported` の判定に使う (M1-T7-fix m-1)。
+    pub first_emitted_error: Option<Diagnostic>,
 }
 
 impl FrontendOutput {
@@ -193,7 +201,9 @@ impl FrontendOutput {
         exit_code_of(&self.diags)
     }
 
-    /// 最初のエラー診断 (決定的な順序で最初のもの)。
+    /// 最初のエラー診断 (決定的な順序 ([`DiagSink::into_sorted`]) で最初のもの。ファイル ID と位置の順なので、
+    /// include したファイルの中の診断は include する側の診断より後になる)。発行順の最初は
+    /// [`FrontendOutput::first_emitted_error`]。
     pub fn first_error(&self) -> Option<&Diagnostic> {
         self.diags.iter().find(|d| d.severity == Severity::Error)
     }
@@ -258,7 +268,9 @@ pub fn run_frontend_here(cfg: &FrontendConfig, upto: FrontStage) -> FrontendOutp
     // 2. プリプロセス
     if completed.is_some() && upto >= FrontStage::Preprocess {
         {
-            let mut pp = Preprocessor::new(cfg.preproc.clone(), &mut sm, &mut sink);
+            let mut pp_opts = cfg.preproc.clone();
+            let _ctx = ExtKeywordsCtx::enter(cfg, &mut pp_opts);
+            let mut pp = Preprocessor::new(pp_opts, &mut sm, &mut sink);
             for &id in &ids {
                 out_files.push(pp.process_source(id));
             }
@@ -274,7 +286,7 @@ pub fn run_frontend_here(cfg: &FrontendConfig, upto: FrontStage) -> FrontendOutp
         let versions: Vec<KeywordVersion> = cfg
             .files
             .iter()
-            .map(|p| (cfg.preproc.default_keywords)(p))
+            .map(|p| keyword_version_for(p, &cfg.ext_keywords, cfg.preproc.default_keywords))
             .collect();
         let results = parse_all(&out_files, &versions, cfg);
         for (pf, (tree, diags)) in out_files.iter().zip(results) {
@@ -285,6 +297,11 @@ pub fn run_frontend_here(cfg: &FrontendConfig, upto: FrontStage) -> FrontendOutp
         hit_max_errors = check_max_errors(&mut sink, cfg.max_errors, FrontStage::Parse);
     }
 
+    let first_emitted_error = sink
+        .diagnostics()
+        .iter()
+        .find(|d| d.severity == Severity::Error)
+        .cloned();
     FrontendOutput {
         sm,
         files: out_files,
@@ -292,6 +309,63 @@ pub fn run_frontend_here(cfg: &FrontendConfig, upto: FrontStage) -> FrontendOutp
         diags: sink.into_sorted(),
         completed,
         hit_max_errors,
+        first_emitted_error,
+    }
+}
+
+/// ファイル `path` のキーワード表の版: 拡張子が `exts` にあればその版 (後の指定が優先)、無ければ `base`
+/// (`-sverilog` か拡張子の既定。plan.md §3.1)。`+systemverilogext+`/`+verilog2001ext+` (M1-T7-fix m-6)。
+pub fn keyword_version_for(
+    path: &Path,
+    exts: &[(String, KeywordVersion)],
+    base: fn(&Path) -> KeywordVersion,
+) -> KeywordVersion {
+    let ext = path.extension().and_then(|e| e.to_str());
+    exts.iter()
+        .rev()
+        .find(|(e, _)| Some(e.as_str()) == ext)
+        .map_or_else(|| base(path), |(_, v)| *v)
+}
+
+/// 拡張子の表と、それに無い拡張子の既定 ([`EXT_KEYWORDS`] の中身)。
+type ExtKeywordsState = (Vec<(String, KeywordVersion)>, fn(&Path) -> KeywordVersion);
+
+thread_local! {
+    /// プリプロセッサの `default_keywords` (関数ポインタで状態を持てない) に拡張子の表を渡すための、
+    /// フロントエンドのスレッドの状態 ([`ExtKeywordsCtx`])。
+    static EXT_KEYWORDS: std::cell::RefCell<Option<ExtKeywordsState>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// [`EXT_KEYWORDS`] を見る `default_keywords`。
+fn ext_aware_keywords(path: &Path) -> KeywordVersion {
+    EXT_KEYWORDS.with(|c| match &*c.borrow() {
+        Some((exts, base)) => keyword_version_for(path, exts, *base),
+        None => default_keywords_for_path(path),
+    })
+}
+
+/// 拡張子の表があるとき、このスレッドの間だけプリプロセッサの `default_keywords` を差し替える。
+/// 落とすと元に戻す。
+struct ExtKeywordsCtx(bool);
+
+impl ExtKeywordsCtx {
+    fn enter(cfg: &FrontendConfig, opts: &mut PreprocOptions) -> ExtKeywordsCtx {
+        if cfg.ext_keywords.is_empty() {
+            return ExtKeywordsCtx(false);
+        }
+        let base = opts.default_keywords;
+        EXT_KEYWORDS.with(|c| *c.borrow_mut() = Some((cfg.ext_keywords.clone(), base)));
+        opts.default_keywords = ext_aware_keywords;
+        ExtKeywordsCtx(true)
+    }
+}
+
+impl Drop for ExtKeywordsCtx {
+    fn drop(&mut self) {
+        if self.0 {
+            EXT_KEYWORDS.with(|c| *c.borrow_mut() = None);
+        }
     }
 }
 
@@ -448,7 +522,12 @@ pub fn effective_jobs(jobs: usize) -> usize {
 /// 診断の主ラベルの span と同じ span を持つ、展開の中のトークンを探して、その展開の入れ子の注記
 /// ([`expansion_notes`]) を診断の注記の先頭に足す。同じマクロを何度も使うと同じ span のトークンが複数
 /// あるので、診断の発行順 (= おおむねトークンの順) に、前の診断で見つけた位置の次から先を優先して探す
-/// (無ければ先頭から)。同じトークンに 2 件の診断があると、2 件目は後ろの同じ綴りの展開に付きうる (近似)。
+/// (無ければ先頭から)。これは近似で、次の場合に誤った展開を指しうる:
+/// - 同じトークンに 2 件の診断があると、2 件目は後ろの同じ綴りの展開に付く。
+/// - 同じマクロを 2 回以上使い、2 回目以降の展開の中でだけエラーが出ると、span が同じ 1 回目の展開の
+///   トークンが先に見つかるので、1 回目の使用位置を指す (M1-T7 レビュー m-2)。
+///
+/// 正確にするには、パーサの診断にトークンの位置 (添字) を持たせる必要がある (svsim-syntax の変更)。
 /// 長さ 0 の span (閉じ記号の挿入の位置) は、その位置で終わるトークンか、そこから始まるトークンを探す。
 /// 主ラベルがマクロ展開の仮想ファイル (連結・文字列化の結果) の中にある診断は、`render_human` が
 /// 仮想ファイルから展開の注記を作るので、ここでは足さない。

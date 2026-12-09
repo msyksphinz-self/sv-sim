@@ -482,7 +482,7 @@ impl<'a> Preprocessor<'a> {
     /// # Errors
     /// ファイルが読めない、または 4 GiB 以上のとき。
     pub fn process_file(&mut self, path: &Path) -> Result<PreprocessedFile, PreprocError> {
-        let text = read_source(path)?;
+        let text = read_source(path, self.opts.read_hook.as_ref())?;
         let id = self.sm.add_file(FileOrigin::Disk(path.to_path_buf()), text);
         Ok(self.process_source(id))
     }
@@ -1100,14 +1100,24 @@ pub(crate) fn keep_flags(f: TokenFlags, mask: TokenFlags) -> TokenFlags {
     out
 }
 
-/// ファイルを読む (4 GiB 以上は誤り。plan.md §7.1 R-24)。
-pub(crate) fn read_source(path: &Path) -> Result<Vec<u8>, PreprocError> {
+/// ファイルを読む (4 GiB 以上は誤り。plan.md §7.1 R-24)。`hook` があればそれで読む
+/// ([`crate::options::ReadHook`]。拒否は [`PreprocError::Rejected`])。
+pub(crate) fn read_source(
+    path: &Path,
+    hook: Option<&crate::options::ReadHook>,
+) -> Result<Vec<u8>, PreprocError> {
     if let Ok(m) = std::fs::metadata(path)
         && m.len() > u64::from(u32::MAX)
     {
         return Err(PreprocError::TooLarge {
             path: path.to_path_buf(),
             size: m.len(),
+        });
+    }
+    if let Some(h) = hook {
+        return (h.0)(path).map_err(|message| PreprocError::Rejected {
+            path: path.to_path_buf(),
+            message,
         });
     }
     std::fs::read(path).map_err(|error| PreprocError::Io {

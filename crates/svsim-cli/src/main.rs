@@ -2,7 +2,7 @@
 //!
 //! M1a (M1-T7): `preprocess` と `parse`。`run`/`elab`/`mir` は M1-T18 で足す (今は使い方の誤り)。
 //!
-//! オプションは VCS の綴り (`-f`、`+incdir+` 等) を含むので、clap ではなく
+//! オプションは VCS の綴り (`-f`、`+incdir+` 等) を含むので、汎用の引数解析器ではなく
 //! [`svsim_driver::options::parse_args`] で読む。終了コードは plan.md §7.2
 //! (0 = 正常、1 = コンパイルエラー、2 = 使い方の誤り、3 = 実行時エラー)。
 
@@ -27,8 +27,9 @@ options (VCS spelling):
   +incdir+<dir>[+<dir>...]     +define+<NAME>[=<val>][+...]
   -v <file> / -y <dir> / +libext+<ext>[+...]
   -top <name>   -timescale=<u>/<p>   -sverilog   -l <logfile>
+  +systemverilogext+<ext>   +verilog2001ext+<ext>
 options (sv-sim):
-  --diag-format human|json   --jobs <n>   --max-errors <n> (default 1000)   --fuel <n>
+  --diag-format human|json   --jobs <n> (-j <n>, -j=<n>)   --max-errors <n> (default 1000)   --fuel <n>
   --vcd <file>   --max-delta <n>   --max-call-depth <n>   --max-frame-words <n>
   --sched-order fifo|reverse|shuffle:<seed>
 ";
@@ -74,6 +75,13 @@ fn run(args: &[String]) -> CommandOutput {
         Ok(p) => p,
         Err(e) => return usage_error(&e.0),
     };
+    if parsed.options.help {
+        // `svsim parse --help` 等: 使い方を出して終了コード 0
+        return CommandOutput {
+            stdout: USAGE.to_string(),
+            ..CommandOutput::default()
+        };
+    }
     let out = match cmd.as_str() {
         "preprocess" => preprocess_command(&parsed),
         "parse" => parse_command(&parsed),
@@ -126,5 +134,11 @@ mod tests {
         assert_eq!(h.exit_code, 0);
         assert!(h.stdout.contains("preprocess"));
         assert!(run(&s(&["--version"])).stdout.starts_with("svsim "));
+        // m-6: サブコマンドの後の --help も使い方を出して 0
+        for c in ["parse", "preprocess"] {
+            let h = run(&s(&[c, "--help"]));
+            assert_eq!(h.exit_code, 0);
+            assert!(h.stdout.starts_with("usage: svsim"), "{}", h.stdout);
+        }
     }
 }

@@ -336,3 +336,28 @@ fn empty_item_warning_follows_file_keyword_version() {
     assert_eq!(sy0007(vec![sv.clone()]), 0);
     assert_eq!(sy0007(vec![v, sv]), 2);
 }
+
+// M1-T7-fix m-6: +systemverilogext+ / +verilog2001ext+ でファイルの拡張子ごとのキーワード表を選ぶ
+#[test]
+fn keyword_version_by_extension_option() {
+    let d = tempfile::tempdir().unwrap();
+    // `logic` は 1364 では識別子、1800 ではキーワード
+    let vs = write(d.path(), "a.vs", "module m; wire logic; endmodule\n");
+    let sv = write(d.path(), "b.sv", "module n; wire logic; endmodule\n");
+    let run = |extra: &[&str], f: &Path| {
+        let mut args: Vec<String> = extra.iter().map(|x| x.to_string()).collect();
+        args.push(f.display().to_string());
+        parse_command(&parse_args(&args, &|_| None).unwrap())
+    };
+    assert_eq!(run(&[], &vs).exit_code, 0);
+    let o = run(&["+systemverilogext+.vs"], &vs);
+    assert_eq!(o.exit_code, 1, "{}", o.stderr);
+    assert_eq!(run(&[], &sv).exit_code, 1);
+    let o = run(&["+verilog2001ext+sv"], &sv);
+    assert_eq!(o.exit_code, 0, "{}", o.stderr);
+    // -sverilog より拡張子の指定が優先
+    let o = run(&["-sverilog", "+verilog2001ext+.vs"], &vs);
+    assert_eq!(o.exit_code, 0, "{}", o.stderr);
+    // ファイルの外に効かない (スレッドの状態が残らない): 次の実行は既定の表
+    assert_eq!(run(&[], &sv).exit_code, 1);
+}

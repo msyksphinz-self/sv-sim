@@ -2,7 +2,8 @@
 //!
 //! - 区切りは空白と改行。
 //! - 注釈: 行注釈 `//`、ブロック注釈 `/* */` (行をまたいでよい)、行頭 (前の空白は可) の `#` から行末まで
-//!   ([要VCS確認 V-39] の暫定: `#` で始まる行は行注釈)。
+//!   ([要VCS確認 V-39] の暫定: `#` で始まる行は行注釈)。`//` と `/*` は**語の先頭**にあるときだけ注釈にする
+//!   (語の途中の `//` はパスの一部。`${ROOT}//rtl/a.v` を壊さない。M1-T7-fix m-3、[要VCS確認 V-39] に追記)。
 //! - 環境変数 `$VAR`・`${VAR}` を展開する (`VAR` は `[A-Za-z_][A-Za-z0-9_]*`)。未定義はエラー
 //!   (`DR0003`、STATUS M1-TP Q-8)。`$` の後が名前でなければ `$` はそのまま。
 //! - 引用符は特別扱いしない (空白を含むパスは書けない。暫定)。
@@ -99,15 +100,13 @@ pub fn split_words(
             }
             continue;
         }
-        if b == b'/' && text.get(i + 1) == Some(&b'/') {
-            flush(&mut cur, cur_line, &mut words, &mut errors);
+        if b == b'/' && cur.is_empty() && text.get(i + 1) == Some(&b'/') {
             while i < n && text[i] != b'\n' {
                 i += 1;
             }
             continue;
         }
-        if b == b'/' && text.get(i + 1) == Some(&b'*') {
-            flush(&mut cur, cur_line, &mut words, &mut errors);
+        if b == b'/' && cur.is_empty() && text.get(i + 1) == Some(&b'*') {
             let start_line = line;
             i += 2;
             let mut closed = false;
@@ -224,10 +223,17 @@ mod tests {
                 ("h.v".into(), 5)
             ]
         );
-        // 語の途中の // も注釈
-        assert_eq!(words("a.v//x"), vec![("a.v".into(), 1)]);
-        // 語の途中の /* */ は区切り
-        assert_eq!(words("a/**/b"), vec![("a".into(), 1), ("b".into(), 1)]);
+        // m-3: 語の途中の // と /* は注釈ではない (パスの一部)
+        assert_eq!(words("a.v//x"), vec![("a.v//x".into(), 1)]);
+        assert_eq!(words("a/**/b"), vec![("a/**/b".into(), 1)]);
+        assert_eq!(
+            words("${E}//rtl/a.v // c\n/x/*.v /*c*/y.v"),
+            vec![
+                ("e//rtl/a.v".into(), 1),
+                ("/x/*.v".into(), 2),
+                ("y.v".into(), 2)
+            ]
+        );
     }
 
     // V-39 の暫定: 行頭の # は行注釈。語の途中・行の途中の # は普通の文字

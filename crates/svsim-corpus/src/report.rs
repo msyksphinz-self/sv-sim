@@ -577,6 +577,26 @@ mod tests {
         for (r, w) in rs.iter().zip(want_final) {
             assert_eq!(r.verdict, w, "{}", r.id);
         }
+        // ケースごとの段階判定 (test-plan §6.2 の表の P と Pa の列。None は対象外)
+        use Verdict::{AsExpected as A, EarlyFail as EF, Undetermined as U, Unexpected as X};
+        let want_stage: [(Option<Verdict>, Option<Verdict>); 12] = [
+            (Some(A), Some(A)),
+            (Some(A), Some(X)),
+            (Some(A), None),
+            (Some(X), None),
+            (Some(A), Some(A)),
+            (Some(EF), Some(U)),
+            (Some(A), Some(EF)),
+            (Some(A), Some(A)),
+            (Some(A), Some(U)),
+            (None, None),
+            (Some(U), Some(U)),
+            (Some(A), Some(X)),
+        ];
+        for (r, (p, pa)) in rs.iter().zip(want_stage) {
+            assert_eq!(r.stage_verdict(P), p, "{} Preprocess", r.id);
+            assert_eq!(r.stage_verdict(Pa), pa, "{} Parse", r.id);
+        }
         let s = Summary::new("e", "r", &rs);
         assert_eq!(
             s.stage_verdicts.preprocess,
