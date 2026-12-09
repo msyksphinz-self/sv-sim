@@ -241,3 +241,155 @@ pub fn ek(m: &ModuleDef, e: ExprId) -> &ExprKind {
 pub fn st(m: &ModuleDef, s: StmtId) -> &Stmt {
     &m.stmts[s]
 }
+
+// ------------------------------------------------------------------------------------------------
+// 型検査の補助 (M1-T11: typeck_*.rs、consteval_*.rs)
+// ------------------------------------------------------------------------------------------------
+
+use svsim_mir::VType;
+use svsim_sema::hir::StmtKind;
+use svsim_sema::typeck::{
+    ConvKind, NoHier, SelectKind, TExprId, TExprKind, TyCx, TyOptions, typeck_module,
+};
+
+/// 型の短い表記: `u8` (4 値の符号なし 8 ビット)、`s16`、2 値は末尾に `'`、`real`、`event`。
+pub fn ty_str(t: VType) -> String {
+    match t {
+        VType::Int {
+            width,
+            signed,
+            four_state,
+        } => format!(
+            "{}{width}{}",
+            if signed { "s" } else { "u" },
+            if four_state { "" } else { "'" }
+        ),
+        VType::Real => "real".into(),
+        VType::Event => "event".into(),
+        VType::Void => "void".into(),
+    }
+}
+
+/// 型付きの式を `op:ty(子, …)` の形の文字列にする (ゴールド用)。
+pub fn texpr_str(cx: &TyCx<'_>, interner: &Interner, id: TExprId) -> String {
+    let x = cx.texpr(id);
+    let t = ty_str(x.ty);
+    let p = |i: &TExprId| texpr_str(cx, interner, *i);
+    let (op, kids): (String, Vec<String>) = match &x.kind {
+        TExprKind::Const(_) => ("c".into(), vec![]),
+        TExprKind::Signal(d) => (
+            interner.resolve(cx.module.decls[*d].name).to_owned(),
+            vec![],
+        ),
+        TExprKind::Hier(_) => ("hier".into(), vec![]),
+        TExprKind::Unary { op, arg } => (format!("{op:?}").to_lowercase(), vec![p(arg)]),
+        TExprKind::Binary { op, lhs, rhs } => {
+            (format!("{op:?}").to_lowercase(), vec![p(lhs), p(rhs)])
+        }
+        TExprKind::Shift { op, value, amount } => {
+            (format!("{op:?}").to_lowercase(), vec![p(value), p(amount)])
+        }
+        TExprKind::Pow { base, exp } => ("pow".into(), vec![p(base), p(exp)]),
+        TExprKind::Compare {
+            op,
+            lhs,
+            rhs,
+            signed,
+        } => (
+            format!(
+                "{}.{}",
+                format!("{op:?}").to_lowercase(),
+                if *signed { "s" } else { "u" }
+            ),
+            vec![p(lhs), p(rhs)],
+        ),
+        TExprKind::Logical { op, lhs, rhs } => (
+            format!("l{}", format!("{op:?}").to_lowercase()),
+            vec![p(lhs), p(rhs)],
+        ),
+        TExprKind::LogNot { arg } => ("lnot".into(), vec![p(arg)]),
+        TExprKind::Reduce { op, arg } => (
+            format!("r{}", format!("{op:?}").to_lowercase()),
+            vec![p(arg)],
+        ),
+        TExprKind::Cond { c, t, e } => ("cond".into(), vec![p(c), p(t), p(e)]),
+        TExprKind::Concat(v) => ("cat".into(), v.iter().map(p).collect()),
+        TExprKind::Repl { count, items } => (format!("rep{count}"), items.iter().map(p).collect()),
+        TExprKind::Select { base, sel } => match sel {
+            SelectKind::Elem { index } => ("elem".into(), vec![p(base), p(index)]),
+            SelectKind::BitsConst { lo, width } => (format!("sel{lo}+{width}"), vec![p(base)]),
+            SelectKind::BitsDyn { lo, width } => (format!("dsel+{width}"), vec![p(base), p(lo)]),
+        },
+        TExprKind::MinTypMax { chosen } => ("mtm".into(), vec![p(chosen)]),
+        TExprKind::Call { args, .. } => ("call".into(), args.iter().map(p).collect()),
+        TExprKind::SysCall { func, args } => (
+            func.name().to_owned(),
+            args.iter()
+                .map(|a| a.map_or("-".into(), |i| p(&i)))
+                .collect(),
+        ),
+        TExprKind::Conv { arg, kind } => (
+            match kind {
+                ConvKind::Extend { signed: true } => "sext".into(),
+                ConvKind::Extend { signed: false } => "zext".into(),
+                ConvKind::Truncate => "trunc".into(),
+                ConvKind::ToReal { signed: true } => "s2real".into(),
+                ConvKind::ToReal { signed: false } => "u2real".into(),
+                ConvKind::RealToInt => "real2int".into(),
+                ConvKind::ToFourState => "to4".into(),
+                ConvKind::ToTwoState => "to2".into(),
+            },
+            vec![p(arg)],
+        ),
+        TExprKind::Error => ("ERR".into(), vec![]),
+    };
+    if kids.is_empty() {
+        format!("{op}:{t}")
+    } else {
+        format!("{op}:{t}({})", kids.join(", "))
+    }
+}
+
+/// モジュール `m` を型付けして `f` に渡す。型検査の診断は `Lowered::diags` とは別に `f` の中で見る。
+pub fn with_typeck<R>(l: &Lowered, m: &str, f: impl FnOnce(&mut TyCx<'_>) -> R) -> R {
+    with_typeck_opts(l, m, TyOptions::default(), f)
+}
+
+/// 設定付きの [`with_typeck`]。
+pub fn with_typeck_opts<R>(
+    l: &Lowered,
+    m: &str,
+    opts: TyOptions,
+    f: impl FnOnce(&mut TyCx<'_>) -> R,
+) -> R {
+    let md = l.module(m);
+    let mut cx = TyCx::new(md, &l.interner, &NoHier, opts);
+    typeck_module(&mut cx);
+    f(&mut cx)
+}
+
+/// 型検査の診断のコード。
+pub fn ty_codes(cx: &TyCx<'_>) -> Vec<&'static str> {
+    cx.diagnostics()
+        .iter()
+        .map(|d| d.code.map_or("-", |c| c.0))
+        .collect()
+}
+
+/// モジュールの文のうち、代入の右辺と、システムタスクの最初の引数の型付きの木を出現順に。
+pub fn stmt_roots(cx: &TyCx<'_>) -> Vec<TExprId> {
+    let m = cx.module;
+    let mut out = Vec::new();
+    for s in m.stmts.iter() {
+        match &s.kind {
+            StmtKind::Assign { rhs, .. } => out.extend(cx.root(*rhs)),
+            StmtKind::SysTask { args, .. } => {
+                if let Some(Some(a)) = args.first() {
+                    out.extend(cx.root(*a));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}

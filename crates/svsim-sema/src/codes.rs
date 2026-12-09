@@ -57,6 +57,50 @@ pub const SM0022: DiagCode = DiagCode("SM0022");
 /// ネットの宣言に変数の型 (`real`、`integer`、`time`、`reg` 等) を書いた (§6.7、1364-2005 A.2.1.3)。
 pub const SM0023: DiagCode = DiagCode("SM0023");
 
+// ---- 型検査・定数評価 (M1-T11、plan.md §4.2〜§4.4) ----
+
+/// 実数のオペランドに使えない演算子 (`%`、ビット演算、縮約、シフト、`===`/`!==`、連結・複製の要素、
+/// 整数を要するシステム関数の引数。IEEE 1800-2023 §11.4 表 11-1、§6.12)。
+pub const SM0101: DiagCode = DiagCode("SM0101");
+/// 値として使えない名前・型 (名前付きイベントを値に使った、unpacked 配列を添字なしで使った。§6.17、§7.4)。
+pub const SM0102: DiagCode = DiagCode("SM0102");
+/// 利用者の関数・タスクの呼び出しの引数の個数が宣言と違う (§13.5)。
+pub const SM0103: DiagCode = DiagCode("SM0103");
+/// 選択の誤り (実数の選択、変数・ネット・パラメータ以外の選択、選択の数が多すぎる、定数でない部分選択の
+/// 範囲、範囲の向きの逆転、幅が正でない `+:`/`-:`。§11.5.1、§6.12)。
+pub const SM0104: DiagCode = DiagCode("SM0104");
+/// 複製の回数の誤り (負、X/Z、実数、回数 0 を他の要素の無い場所で使った。§11.4.12.1、R-32)。
+pub const SM0105: DiagCode = DiagCode("SM0105");
+/// 幅が `MAX_WIDTH` (2^24) を超える、またはリテラルのサイズが 0 (§5.7.1、§6.9.1。M0 U-6、持ち越し作業)。
+pub const SM0106: DiagCode = DiagCode("SM0106");
+/// 定数式でなければならない位置に定数でない式 (パラメータの値、範囲、複製の回数、部分選択の範囲。§11.2.1)。
+pub const SM0107: DiagCode = DiagCode("SM0107");
+/// 定数評価の誤り (範囲・回数の X/Z、範囲が整数でない、定数関数の中で使えない文。§11.2.1、§13.4.3)。
+pub const SM0108: DiagCode = DiagCode("SM0108");
+/// 定数関数の呼び出しの深さが上限を超えた (plan.md §4.2、R-7。既定 256)。
+pub const SM0109: DiagCode = DiagCode("SM0109");
+/// 定数関数の評価で燃料が尽きた (無限ループの疑い。plan.md §4.2)。
+pub const SM0110: DiagCode = DiagCode("SM0110");
+/// 非 ANSI のポート宣言とネット・変数の宣言で範囲が違う (§23.2.2.1)。
+pub const SM0111: DiagCode = DiagCode("SM0111");
+/// イベント式・イベントの起動の誤り (実数・名前付きイベントの `posedge`/`negedge`、`->` の対象が
+/// 名前付きイベントでない。§9.4.2、§15.5.1)。
+pub const SM0112: DiagCode = DiagCode("SM0112");
+/// 表示系のシステムタスクの書式の誤り (変換指定の誤り、引数の不足。§21.2.1。暫定でエラー)。
+pub const SM0113: DiagCode = DiagCode("SM0113");
+/// 階層名の型が分からない (エラボが解決できなかった。§23.6)。
+pub const SM0114: DiagCode = DiagCode("SM0114");
+/// 型の誤り (実数・イベントに packed の範囲、イベントへの代入など。§6.12、§6.17)。
+pub const SM0115: DiagCode = DiagCode("SM0115");
+/// 警告: サイズ付きリテラルの値がサイズに収まらず切り詰めた (§5.7.1。暫定 [V-18])。
+pub const SM0120: DiagCode = DiagCode("SM0120");
+/// 警告: サイズなしリテラルが 32 ビットを超えた (§5.7.1。暫定 [V-11])。
+pub const SM0121: DiagCode = DiagCode("SM0121");
+/// 警告: 代入で右辺が左辺の幅に切り詰められる (§11.6.1、§10.7。右辺が演算を含まない形のときだけ。暫定)。
+pub const SM0122: DiagCode = DiagCode("SM0122");
+/// 警告: ポートの接続の幅が違う (§23.3.3)。
+pub const SM0123: DiagCode = DiagCode("SM0123");
+
 /// M2 のネットの型 (`wand`、`wor`、`tri0`、`tri1`、`trireg`、`supply0`、`supply1`、`triand`、
 /// `trior`、`uwire`。§6.7)。
 pub const UN0201: DiagCode = DiagCode("UN0201");
@@ -98,6 +142,9 @@ pub const UN0216: DiagCode = DiagCode("UN0216");
 /// 作らないため未対応とする。マネージャ決定 2026-12-07。M3)。
 pub const UN0217: DiagCode = DiagCode("UN0217");
 
+/// M1 で実行しない書式の変換指定 (`%v %u %z %l %p` 等。§21.2.1。M3)。
+pub const UN0218: DiagCode = DiagCode("UN0218");
+
 /// この crate の全診断コード。一意性は svsim-driver の単体テストで全 crate の表を集めて検査する (plan.md §2.7)。
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
@@ -105,7 +152,8 @@ pub const ALL: &[DiagCode] = &[
     SM0001, SM0002, SM0003, SM0004, SM0005, SM0006, SM0007, SM0008, SM0009, SM0010, SM0011, SM0012,
     SM0013, SM0014, SM0015, SM0016, SM0017, SM0018, SM0019, SM0020, SM0021, SM0022, SM0023, UN0201,
     UN0202, UN0203, UN0204, UN0205, UN0206, UN0207, UN0208, UN0209, UN0210, UN0211, UN0212, UN0213,
-    UN0214, UN0215, UN0216, UN0217,
+    UN0214, UN0215, UN0216, UN0217, UN0218, SM0101, SM0102, SM0103, SM0104, SM0105, SM0106, SM0107,
+    SM0108, SM0109, SM0110, SM0111, SM0112, SM0113, SM0114, SM0115, SM0120, SM0121, SM0122, SM0123,
 ];
 
 #[cfg(test)]
@@ -116,7 +164,7 @@ mod tests {
     fn codes_unique_and_well_formed() {
         let mut v: Vec<&str> = ALL.iter().map(|c| c.0).collect();
         for c in &v {
-            assert!(c.starts_with("SM00") || c.starts_with("UN02"), "{c}");
+            assert!(c.starts_with("SM0") || c.starts_with("UN02"), "{c}");
             assert_eq!(c.len(), 6);
         }
         let n = v.len();
