@@ -16,3 +16,20 @@ sparse = []                                       # 空なら全体を取得す�
 [entry.discover]
 kind = "sv-tests"                                 # アダプタ: sv-tests のメタデータを解釈する
 root = "tests"
+
+[[entry]]
+name = "ivtest"
+description = "Icarus Verilog の回帰テスト (ivtest)。M1 は取得と計測のみ (M1 plan.md §8.5、Q-4)"
+# ライセンス: ivtest/COPYING は GNU GPL Version 2 (June 1991) の全文。個々のファイルと一覧の注記は
+# "version 2 of the License, or (at your option) any later version" (2026-12-10、M1-T20 で確認)。
+# 取得するだけでリポジトリに取り込まない (CLAUDE.md §3、M1 plan.md §8.5、U-8)。
+license = "GPL-2.0-or-later"
+tags = ["regression"]
+[entry.source]
+git = "https://github.com/steveicarus/iverilog"
+rev = "dfeee909ed9f20b4870dd93423156c0170c0e1ff"   # タグ v13_0 のコミット。必ず 40 桁のコミット ID
+submodules = []
+sparse = ["ivtest/"]                              # ivtest/ だけを取り出す
+[entry.discover]
+kind = "ivtest"                                   # アダプタ: regress-vlg.list を解釈する (src/ivtest.rs)
+root = "ivtest"

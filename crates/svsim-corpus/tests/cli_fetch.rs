@@ -46,13 +46,18 @@ fn list_shows_default_and_extra_entries() {
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     let out = stdout(&o);
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.len(), 2, "{out}");
+    // 既定のマニフェストの sv-tests と ivtest (M1-T20)、追加のマニフェストの demo
+    assert_eq!(lines.len(), 3, "{out}");
     assert!(
         lines[0].starts_with(&format!("sv-tests\t{SV_TESTS_REV}\tnot-cached\t")),
         "{out}"
     );
+    assert!(
+        lines[1].starts_with("ivtest\tdfeee909ed9f20b4870dd93423156c0170c0e1ff\tnot-cached\t"),
+        "{out}"
+    );
     assert_eq!(
-        lines[1],
+        lines[2],
         format!("demo\t{}\tnot-cached\ttest corpus", fx.rev1)
     );
 }

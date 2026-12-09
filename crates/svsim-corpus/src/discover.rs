@@ -1,6 +1,10 @@
 //! テストケースの列挙 (plan.md §7.3、タスク M0-T13)。
 //!
-//! M0 のアダプタは `sv-tests` だけ ([`DiscoverKind::SvTests`])。
+//! アダプタは `sv-tests` ([`DiscoverKind::SvTests`]。M0) と `ivtest` ([`DiscoverKind::Ivtest`]。
+//! [`crate::ivtest`]、M1-T20)。
+//!
+//! アダプタは、M1 では評価しないと決めたケースに `Skipped` の印 ([`SKIP_META_KEY`]) を付けられる。
+//! 印は [`SkipMarked`] で包んだ runner が `Skipped` にする。
 //!
 //! # sv-tests アダプタ
 //!
@@ -59,7 +63,7 @@ use serde::Serialize;
 use crate::Error;
 use crate::manifest::{DiscoverKind, Entry};
 use crate::paths::{RelPathError, check_rel_path, join_normalized};
-use crate::stage::Stage;
+use crate::stage::{RunEnv, Stage, StageOutcome, StageRunner};
 
 /// 列挙したテストケース 1 件。
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -188,6 +192,9 @@ impl Discovery {
 pub fn discover_entry(entry: &Entry, checkout_dir: &Path) -> Result<Discovery, Error> {
     match entry.discover.kind {
         DiscoverKind::SvTests => discover_sv_tests(&entry.name, checkout_dir, &entry.discover.root),
+        DiscoverKind::Ivtest => {
+            crate::ivtest::discover_ivtest(&entry.name, checkout_dir, &entry.discover.root)
+        }
     }
 }
 
@@ -203,23 +210,57 @@ pub fn filter_cases(cases: Vec<TestCase>, patterns: &[String]) -> Vec<TestCase> 
         .collect()
 }
 
+/// 「実行せずに `Skipped` にする」印のメタデータのキー。値が理由 ([`skip_reason`])。
+///
+/// アダプタが、そのケースを M1 では評価しないと列挙の時点で決めたときに付ける
+/// (ivtest の SystemVerilog のケースなど。M1 plan.md §8.5)。sv-tests の `:skip:` は sv-tests の
+/// キーでないので無視される ([`is_sv_tests_key`]) から、sv-tests のケースには付かない。
+pub const SKIP_META_KEY: &str = "skip";
+
+/// ケースに付いた `Skipped` の印の理由 ([`SKIP_META_KEY`])。
+pub fn skip_reason(case: &TestCase) -> Option<&str> {
+    case.meta.get(SKIP_META_KEY).map(String::as_str)
+}
+
+/// ケースに [`SKIP_META_KEY`] の印があれば、中の runner を呼ばずに
+/// `Skipped { reason: <印の理由> }` を返す runner。印が無ければ中の runner に任せる。
+///
+/// パイプラインは `Pass` 以外の結果で止まるので、最初の段階 (Preprocess) の runner を包めば
+/// ケース全体が `Skipped` になる。段階判定では UVM 以外の `Skipped` は `Undetermined`
+/// (分母に入る。M1 plan.md §8.2 の表の 3 行目)。
+pub struct SkipMarked {
+    inner: Box<dyn StageRunner>,
+}
+
+impl SkipMarked {
+    /// `inner` を包む。担当する段階は `inner` と同じ。
+    pub fn new(inner: Box<dyn StageRunner>) -> SkipMarked {
+        SkipMarked { inner }
+    }
+}
+
+impl StageRunner for SkipMarked {
+    fn stage(&self) -> Stage {
+        self.inner.stage()
+    }
+
+    fn run(&self, case: &TestCase, env: &RunEnv) -> StageOutcome {
+        match skip_reason(case) {
+            Some(reason) => StageOutcome::Skipped {
+                reason: reason.to_string(),
+            },
+            None => self.inner.run(case, env),
+        }
+    }
+}
+
 /// sv-tests アダプタ。`root` はチェックアウトからの相対パス (マニフェストの `discover.root`)。
 pub fn discover_sv_tests(
     entry_name: &str,
     checkout_dir: &Path,
     root: &Path,
 ) -> Result<Discovery, Error> {
-    let root_abs = checkout_dir.join(root);
-    // root がシンボリックリンク等でチェックアウトの外を指していないこと
-    let canon_checkout = fs::canonicalize(checkout_dir).map_err(|e| Error::io(checkout_dir, e))?;
-    let canon_root = fs::canonicalize(&root_abs).map_err(|e| Error::io(&root_abs, e))?;
-    if !canon_root.starts_with(&canon_checkout) || !canon_root.is_dir() {
-        return Err(Error::Other(format!(
-            "discover.root `{}` is not a directory inside {}",
-            root.display(),
-            checkout_dir.display()
-        )));
-    }
+    let root_abs = checked_root(checkout_dir, root)?;
 
     let mut d = Discovery::default();
     let walker = walkdir::WalkDir::new(&root_abs)
@@ -289,6 +330,23 @@ pub fn discover_sv_tests(
     Ok(d)
 }
 
+/// `discover.root` を検査して、チェックアウトと結合したパスを返す。
+///
+/// root がシンボリックリンク等でチェックアウトの外を指すか、ディレクトリでなければエラー。
+pub(crate) fn checked_root(checkout_dir: &Path, root: &Path) -> Result<PathBuf, Error> {
+    let root_abs = checkout_dir.join(root);
+    let canon_checkout = fs::canonicalize(checkout_dir).map_err(|e| Error::io(checkout_dir, e))?;
+    let canon_root = fs::canonicalize(&root_abs).map_err(|e| Error::io(&root_abs, e))?;
+    if !canon_root.starts_with(&canon_checkout) || !canon_root.is_dir() {
+        return Err(Error::Other(format!(
+            "discover.root `{}` is not a directory inside {}",
+            root.display(),
+            checkout_dir.display()
+        )));
+    }
+    Ok(root_abs)
+}
+
 /// ファイル名が `*.sv` (大文字小文字を区別しない) か。
 fn has_sv_extension(name: &[u8]) -> bool {
     name.len() >= 3 && name[name.len() - 3..].eq_ignore_ascii_case(b".sv")
@@ -306,7 +364,7 @@ fn utf8_rel(p: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn read_text(p: &Path) -> Result<String, String> {
+pub(crate) fn read_text(p: &Path) -> Result<String, String> {
     let f = fs::File::open(p).map_err(|e| format!("cannot open: {e}"))?;
     let mut buf = Vec::new();
     f.take(MAX_FILE_SIZE + 1)

@@ -32,7 +32,7 @@ use svsim_corpus::discover::{self, Discovery};
 use svsim_corpus::fetch::{self, FetchOptions, FetchStatus};
 use svsim_corpus::manifest::ManifestOptions;
 use svsim_corpus::report::{self, Summary};
-use svsim_corpus::stage::RunEnv;
+use svsim_corpus::stage::{RunEnv, Stage};
 use svsim_corpus::subset::{self, SubsetRule};
 use svsim_corpus::{Error, Manifest, cache, manifest};
 
@@ -316,7 +316,14 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
                 println!("filter: {} of {all} cases selected", cases.len());
             }
             // M1a: Preprocess と Parse の runner (Elaborate 以降は NotImplemented)
-            let pipeline = runners::pipeline();
+            let mut pipeline = runners::pipeline();
+            // M1-T20: アダプタが付けた Skipped の印 (ivtest の SV のケース等) は Preprocess の前に
+            // Skipped にする (パイプラインは Pass 以外で止まるので、最初の段階を包めば足りる)
+            pipeline.register(Box::new(discover::SkipMarked::new(Box::new(
+                runners::FrontendRunner {
+                    stage: Stage::Preprocess,
+                },
+            ))));
             let env = RunEnv {
                 checkout_dir: checkout,
             };

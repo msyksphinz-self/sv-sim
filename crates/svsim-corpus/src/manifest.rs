@@ -89,12 +89,15 @@ pub struct Discover {
 pub enum DiscoverKind {
     /// CHIPS Alliance sv-tests のメタデータ (`:name:` 等) を解釈する。
     SvTests,
+    /// Icarus Verilog の ivtest の一覧 (`regress-vlg.list`) を解釈する ([`crate::ivtest`]。M1 plan.md §8.5)。
+    Ivtest,
 }
 
 impl fmt::Display for DiscoverKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             DiscoverKind::SvTests => f.write_str("sv-tests"),
+            DiscoverKind::Ivtest => f.write_str("ivtest"),
         }
     }
 }
@@ -576,5 +579,22 @@ root = "tests"
         assert_eq!(e.discover.kind, DiscoverKind::SvTests);
         assert_eq!(e.discover.root, PathBuf::from("tests"));
         assert!(default_manifest_path().is_some());
+    }
+
+    /// TC59: ivtest のエントリ (M1 plan.md §8.5)。v13_0 のコミット、`ivtest/` だけの sparse、
+    /// `ivtest/COPYING` (GPL v2、ファイルの注記は "or any later version") を確認したライセンス。
+    #[test]
+    fn repository_manifest_has_ivtest() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/manifest.toml");
+        let m = Manifest::load_file(&p).unwrap();
+        let e = m.get("ivtest").expect("ivtest entry");
+        assert_eq!(e.source.git, "https://github.com/steveicarus/iverilog");
+        assert_eq!(e.source.rev, "dfeee909ed9f20b4870dd93423156c0170c0e1ff");
+        assert_eq!(e.source.sparse, vec!["ivtest/".to_string()]);
+        assert!(e.source.submodules.is_empty());
+        assert_eq!(e.license, "GPL-2.0-or-later");
+        assert_eq!(e.discover.kind, DiscoverKind::Ivtest);
+        assert_eq!(e.discover.kind.to_string(), "ivtest");
+        assert_eq!(e.discover.root, PathBuf::from("ivtest"));
     }
 }
