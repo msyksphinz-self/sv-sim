@@ -906,6 +906,10 @@ fn ident_item(p: &mut Parser<'_>, m: Marker) -> CompletedMarker {
 
 /// 本体のポート宣言 (§23.2.2.1、A.2.1.2。関数・タスクの旧形式の引数宣言 A.2.7 tf_item_declaration も):
 /// `direction [net_type] [DataType] Declarator {',' Declarator} ';'`。
+///
+/// 型の位置の識別子 (`input foo_t a;`、1800-2023 A.2.1.2 の net_port_type / variable_port_type、
+/// A.2.7 tf_port_declaration の data_type の type_identifier) は SystemVerilog の利用者定義の型
+/// (§6.18) なので `UN0001` (その識別子を `Unsupported` にして、宣言子は普通に読む)。
 fn port_decl(p: &mut Parser<'_>, m: Marker) -> CompletedMarker {
     p.bump(); // input | output | inout
     if types::is_net_type(p.current()) {
@@ -913,7 +917,11 @@ fn port_decl(p: &mut Parser<'_>, m: Marker) -> CompletedMarker {
     } else if p.at_kw(K::Var) {
         unsupported_token(p, "SystemVerilog `var` port", "M3");
     }
-    types::data_type_or_implicit(p);
+    if p.at_ident() && is_ident(p.nth(1)) {
+        unsupported_token(p, "SystemVerilog user-defined port type", "M3");
+    } else {
+        types::data_type_or_implicit(p);
+    }
     declarator(p);
     while p.eat_punct(Punct::Comma) {
         declarator(p);

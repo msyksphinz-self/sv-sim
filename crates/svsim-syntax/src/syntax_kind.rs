@@ -82,6 +82,8 @@ define_syntax_kinds! {
     /// リテラル (§5.7〜§5.9)。子はリテラルのトークン: `UnsizedDecimal` / `RealLit` / `StringLit` /
     /// `TimeLit` / `UnbasedUnsized`、または基数付きの数値 `[IntSize] IntBase IntDigits`
     /// (§5.7.1。空白を挟んでよいので 2〜3 トークン)。
+    /// [`SyntaxKind::Delay`] の直下では `IntSize` 1 トークンだけのこともある (`#1 'h5` の `1`。値は 10 進の
+    /// 符号なし整数として読む。A.2.2.3 delay_value は unsigned_number だけなので、後ろの基数は次の式に属する)。
     LiteralExpr,
     /// 括弧 `( Expr )` (A.8.4)。子: `'(' Expr ')'`。中身が min:typ:max なら `Expr` は [`SyntaxKind::MinTypMaxExpr`]。
     ParenExpr,
@@ -119,6 +121,8 @@ define_syntax_kinds! {
     Range,
     /// 遅延 (§9.4.1 delay_control、A.2.2.3 delay3/delay2/delay_value)。
     /// 子: `'#' (LiteralExpr | NameExpr | '(' MinTypMaxExpr-or-Expr {',' Expr} ')')`。
+    /// 括弧の無い数値は基数を含まない (`#1 'h5` は遅延 `1` と式 `'h5`。`LiteralExpr` の子は
+    /// `UnsizedDecimal`・`IntSize` (1 トークン)・`RealLit`・`TimeLit`、または互換のための `IntBase IntDigits`)。
     Delay,
     /// 駆動強度 `(strong0, weak1)` (§28.11、A.2.2.2)。子: `'(' strength ',' strength ')'` (キーワード)。構文のみ (M2)。
     /// ゲートの強度は `pullup (pull1)` のように 1 個でもよい (§28.10、A.3.1 pullup_strength):

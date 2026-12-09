@@ -48,7 +48,7 @@ pub fn is_net_type(kind: TokenKind) -> bool {
 }
 
 /// Verilog の変数の型キーワード (`reg integer time real realtime event`、§6.8、§6.11、§6.12、§15.5)。
-fn is_var_type_kw(kind: TokenKind) -> bool {
+pub(super) fn is_var_type_kw(kind: TokenKind) -> bool {
     use Keyword as K;
     matches!(
         kind,
@@ -58,7 +58,7 @@ fn is_var_type_kw(kind: TokenKind) -> bool {
 
 /// SystemVerilog の単純な型キーワード (§6.11 の整数型、§6.12 `shortreal`、§6.16 `string`、§6.14 `chandle`)。
 /// `DataType` の中で `UN` にして、その後の範囲・宣言子は普通に読む。
-fn is_sv_simple_type_kw(kind: TokenKind) -> bool {
+pub(super) fn is_sv_simple_type_kw(kind: TokenKind) -> bool {
     use Keyword as K;
     matches!(
         kind,

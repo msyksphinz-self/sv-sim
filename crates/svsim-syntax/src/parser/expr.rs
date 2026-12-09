@@ -486,7 +486,7 @@ fn sv_postfix(p: &mut Parser<'_>, e: CompletedExpr) -> CompletedExpr {
                 p.bump();
                 // `pkg::f(x)`、`obj.method(x)` の引数
                 if p.at_punct(Punct::LParen) {
-                    arg_list(p);
+                    arg_list(p, false);
                 }
             }
         }
@@ -681,7 +681,7 @@ fn name_or_call(p: &mut Parser<'_>) -> CompletedExpr {
     let m = name.precede(p);
     attr::attributes(p);
     let d = if p.at_punct(Punct::LParen) {
-        arg_list(p)
+        arg_list(p, false)
     } else {
         p.error("expected `(` after the attributes of a function call");
         0
@@ -690,11 +690,14 @@ fn name_or_call(p: &mut Parser<'_>) -> CompletedExpr {
 }
 
 /// システムタスク・関数の呼び出し `$f`、`$f(a, , b)` (§20, §21、A.8.2 system_tf_call)。
+///
+/// 最初の引数がデータ型 (`$bits(integer)`、`$bits(logic [3:0])`。1800-2023 A.8.2
+/// `system_tf_identifier ( data_type [, expression] )`、§20.6.2) なら SystemVerilog (`UN0001`)。
 fn system_call(p: &mut Parser<'_>) -> CompletedExpr {
     let m = p.start();
     p.bump();
     let d = if p.at_punct(Punct::LParen) {
-        arg_list(p)
+        arg_list(p, true)
     } else {
         0
     };
@@ -704,7 +707,9 @@ fn system_call(p: &mut Parser<'_>) -> CompletedExpr {
 /// 引数の並び `( a, , b )` (A.8.2 list_of_arguments) を `ArgList` にする。引数の深さの最大を返す。
 ///
 /// 空の引数は `EmptyArg` (子なし)。`()` は引数 0 個。名前付きの引数 `.a(x)` は SystemVerilog (`UN`)。
-fn arg_list(p: &mut Parser<'_>) -> u32 {
+/// `system` (システムタスク・関数の呼び出し) なら、最初の引数のデータ型を `Unsupported` にする
+/// ([`system_call`])。
+fn arg_list(p: &mut Parser<'_>, system: bool) -> u32 {
     let m = p.start();
     let r = p.nested(|p| {
         p.bump(); // (
@@ -712,8 +717,11 @@ fn arg_list(p: &mut Parser<'_>) -> u32 {
         if p.eat_punct(Punct::RParen) {
             return depth;
         }
+        let mut first = true;
         loop {
-            if p.at_punct(Punct::Comma) || p.at_punct(Punct::RParen) {
+            if system && first && at_type_arg(p) {
+                type_arg(p);
+            } else if p.at_punct(Punct::Comma) || p.at_punct(Punct::RParen) {
                 let e = p.start();
                 e.complete(p, SyntaxKind::EmptyArg);
             } else if p.at_punct(Punct::Dot) {
@@ -739,6 +747,7 @@ fn arg_list(p: &mut Parser<'_>) -> u32 {
             } else {
                 p.skip_until(ARG_STOP, TokenSet::EMPTY);
             }
+            first = false;
             if !p.eat_punct(Punct::Comma) {
                 break;
             }
@@ -749,6 +758,38 @@ fn arg_list(p: &mut Parser<'_>) -> u32 {
     let d = r.unwrap_or(1);
     m.complete(p, SyntaxKind::ArgList);
     d
+}
+
+/// システム関数の最初の引数がデータ型 (A.8.2 system_tf_call の `data_type`) を始めるなら `true`。
+/// 型のキーワード (Verilog の変数型 `reg integer time real realtime event`、SystemVerilog の型) で、
+/// キャスト `integer'(x)` (§6.24.1) でないもの。式としては読めないので、ここで分ける。
+fn at_type_arg(p: &Parser<'_>) -> bool {
+    use Keyword as K;
+    let k = p.current();
+    let is_type_kw = super::types::is_var_type_kw(k)
+        || super::types::is_sv_simple_type_kw(k)
+        || matches!(k, TokenKind::Kw(K::Struct | K::Union | K::Enum));
+    is_type_kw && !p.nth_at(1, TokenKind::Punct(Punct::Apostrophe))
+}
+
+/// システム関数のデータ型の引数 (1800-2023 A.8.2、§20.6.2 `$bits(integer)` 等) を `UN0001` にして、
+/// 次の `,`・`)` (括弧の外) までを `Unsupported` ノードにする。
+fn type_arg(p: &mut Parser<'_>) {
+    let u = p.start();
+    unsupported_diag(
+        p,
+        "SystemVerilog data type argument of a system function",
+        "M3",
+    );
+    p.bump(); // 型のキーワード (`reg` 等は ARG_STOP のモジュール項目の始まりに入るので先に消費する)
+    while !p.at_eof() && !p.at_set(ARG_STOP) {
+        if is_group_open(p.current()) {
+            skip_group(p);
+        } else {
+            p.bump();
+        }
+    }
+    u.complete(p, SyntaxKind::Unsupported);
 }
 
 /// 括弧の式 `( e )`、`( a : b : c )` (A.8.4、§11.11)。
@@ -1003,11 +1044,15 @@ pub fn delay(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     let m = p.start();
     p.bump(); // #
     match p.current() {
-        TokenKind::UnsizedDecimal
-        | TokenKind::RealLit
-        | TokenKind::TimeLit
-        | TokenKind::IntSize
-        | TokenKind::IntBase => {
+        TokenKind::UnsizedDecimal | TokenKind::IntSize => {
+            // A.2.2.3 delay_value の数値は unsigned_number だけ (基数付きの数値は無い)。`#1 'h5` は
+            // 遅延 `1` の後に式 `'h5` が続くと読む (lexer はサイズと `'` の間の空白を許すので
+            // `1` を `IntSize` にするが、ここではサイズにしない。§5.7.1、A.8.7)。`#4'd5` も同じ。
+            let n = p.start();
+            p.bump();
+            p.complete_expr(n, SyntaxKind::LiteralExpr, 0);
+        }
+        TokenKind::RealLit | TokenKind::TimeLit | TokenKind::IntBase => {
             literal(p);
         }
         TokenKind::Ident | TokenKind::EscapedIdent => {
