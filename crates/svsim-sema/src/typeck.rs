@@ -36,10 +36,12 @@
 //! - 整数リテラル (文字列リテラルを含む) は 4 値。
 //! - 変換ノードの順は「幅の変換 → 2/4 値の変換」。
 //! - `===`/`!==` を含む比較の結果の 2/4 値はオペランドの 2/4 値に従う。
-//! - 代入の切り詰めの警告 (`SM0122`) は右辺が演算を含まない形 (名前、選択、連結、複製、サイズ付き
-//!   リテラル、関数呼び出し) のときだけ出す (`a = a + 1` のような 32 ビットの定数による幅の広がりで
-//!   警告しないため)。
-//! - 書式の誤り (`$display("%d %d", a)`) はエラー (`SM0113`)。
+//! - 代入の切り詰めの警告 (`SM0122`) は lint 相当で、[`TyOptions::lint`] が真のときだけ出す (VCS は
+//!   既定で出さない)。出すのは右辺が演算を含まない形 (名前、選択、連結、複製、サイズ付きリテラル、
+//!   関数呼び出し) のときだけ (`a = a + 1` のような 32 ビットの定数による幅の広がりで警告しないため)。
+//!   ポートの幅の違い (`SM0123`、§23.3.3) は既定で出す。
+//! - 書式の誤り (`$display("%d %d", a)`) は警告 (`SM0113`、[要VCS確認 V-53])。
+//! - 連結・複製の要素のサイズなしの定数 (`{1, a}`) はエラー (`SM0117`、§11.4.12、[要VCS確認 V-54])。
 //! - 非 ANSI のポートで片方だけに範囲がある (`output [7:0] q; reg q;`) ときは、範囲のある方を使う。
 //!
 //! # 深さ
@@ -420,6 +422,12 @@ pub struct TyOptions {
     pub max_call_depth: u32,
     /// 定数評価 1 回の燃料 (実行する文とループの回数)。
     pub const_fuel: u64,
+    /// 定数評価の入れ子の上限 (式の評価と文の実行の入れ子を、定数関数の呼び出しをまたいで合計した数)。
+    /// Rust の再帰で評価するので、2 MiB のスレッドで溢れない値を実測で決めた (`tests/typeck_stack.rs`)。
+    /// 超えたら `SM0109`。
+    pub max_eval_depth: u32,
+    /// lint 相当の警告 (代入の切り詰め `SM0122`) を出す。既定は出さない (VCS は既定で出さない)。
+    pub lint: bool,
 }
 
 impl Default for TyOptions {
@@ -427,9 +435,14 @@ impl Default for TyOptions {
         TyOptions {
             max_call_depth: 256,
             const_fuel: 1_000_000,
+            max_eval_depth: DEFAULT_MAX_EVAL_DEPTH,
+            lint: false,
         }
     }
 }
+
+/// [`TyOptions::max_eval_depth`] の既定値。
+pub const DEFAULT_MAX_EVAL_DEPTH: u32 = 3072;
 
 #[derive(Clone, Debug)]
 enum Slot<T> {
@@ -459,6 +472,8 @@ pub struct TyCx<'a> {
     param_over: HashMap<DeclId, ConstValue>,
     param_vals: Vec<Slot<ConstValue>>,
     subr_state: Vec<u8>,
+    /// 循環を診断したパラメータ (§6.20.2: パラメータは自分自身に依存できない)。
+    param_cycle: HashSet<DeclId>,
     diags: DiagSink,
 }
 
@@ -547,6 +562,7 @@ impl<'a> TyCx<'a> {
             param_over: HashMap::new(),
             param_vals: vec![Slot::Empty; module.decls.len()],
             subr_state: vec![0; module.subrs.len()],
+            param_cycle: HashSet::new(),
             diags: DiagSink::new(),
         }
     }
@@ -751,7 +767,13 @@ impl<'a> TyCx<'a> {
     pub fn decl_type(&mut self, d: DeclId) -> DeclType {
         match &self.decl_types[d.index()] {
             Slot::Done(t) => return t.clone(),
-            Slot::Busy => return DeclType::error(),
+            Slot::Busy => {
+                if matches!(self.module.decls[d].kind, DeclKind::Param { .. }) {
+                    self.param_cycle_hit(d);
+                    return DeclType::scalar(VType::INTEGER);
+                }
+                return DeclType::error();
+            }
             Slot::Empty => {}
         }
         self.decl_types[d.index()] = Slot::Busy;
@@ -895,7 +917,13 @@ impl<'a> TyCx<'a> {
             }
             Ok(ConstValue::Str(s)) => {
                 let v = LogicVec::from_string_bytes(8 * (s.len().max(1) as u32), &s);
-                v.to_i64(false)
+                match v.to_i64(false) {
+                    Some(x) => Some(x),
+                    None => {
+                        self.error(codes::SM0108, span, format!("{what} is too large"));
+                        None
+                    }
+                }
             }
             Ok(ConstValue::Real(_)) => {
                 self.error(codes::SM0108, span, format!("{what} must be an integer"));
@@ -926,8 +954,9 @@ impl<'a> TyCx<'a> {
                 codes::SM0109,
                 sp,
                 format!(
-                    "constant function call depth exceeds the limit ({})",
-                    self.opts.max_call_depth
+                    "constant evaluation is nested too deeply (limits: {} constant function calls, \
+                     {} nested expressions and statements)",
+                    self.opts.max_call_depth, self.opts.max_eval_depth
                 ),
             ),
             ConstError::FuelExhausted(sp) => self.error(
@@ -935,6 +964,12 @@ impl<'a> TyCx<'a> {
                 sp,
                 "constant function evaluation did not finish (fuel exhausted)",
             ),
+            ConstError::Unsupported(sp, msg) if msg == crate::consteval::UNSUPPORTED_ARRAY => self
+                .error(
+                    codes::UN0219,
+                    sp,
+                    format!("unsupported: {msg} (planned for M3)"),
+                ),
             ConstError::Unsupported(sp, msg) => self.error(
                 codes::SM0108,
                 sp,
@@ -947,7 +982,12 @@ impl<'a> TyCx<'a> {
     pub fn param_value(&mut self, d: DeclId) -> ConstValue {
         match &self.param_vals[d.index()] {
             Slot::Done(v) => return v.clone(),
-            Slot::Busy => return ConstValue::int(LogicVec::zero(32), true),
+            Slot::Busy => {
+                // 循環 (自分の値の計算の途中で自分を参照した。定数関数を経由する場合を含む)。
+                // 型 (decl_type の Busy) と同じ 32 ビット符号付きの誤り値にそろえる。
+                self.param_cycle_hit(d);
+                return ConstValue::int(LogicVec::zero(32), true);
+            }
             Slot::Empty => {}
         }
         self.param_vals[d.index()] = Slot::Busy;
@@ -958,8 +998,33 @@ impl<'a> TyCx<'a> {
         v
     }
 
+    /// パラメータの循環を 1 回だけ診断する (`SM0116`)。
+    #[cold]
+    #[inline(never)]
+    fn param_cycle_hit(&mut self, d: DeclId) {
+        if self.param_cycle.insert(d) {
+            let n = self.name(d).to_owned();
+            let sp = self.module.decls[d].span;
+            self.error(
+                codes::SM0116,
+                sp,
+                format!("the value of parameter `{n}` depends on itself (§6.20.2)"),
+            );
+        }
+    }
+
     #[inline(never)]
     fn compute_param(&mut self, d: DeclId) -> (DeclType, ConstValue) {
+        let (t, v) = self.compute_param_inner(d);
+        if self.param_cycle.contains(&d) {
+            // 循環したパラメータは、型と同じ幅の 0 (誤り値) にする。
+            return (t.clone(), ConstValue::zero_of(t.vtype));
+        }
+        (t, v)
+    }
+
+    #[inline(never)]
+    fn compute_param_inner(&mut self, d: DeclId) -> (DeclType, ConstValue) {
         let m = self.module;
         let decl = &m.decls[d];
         let ty = &decl.ty;
@@ -1259,22 +1324,28 @@ impl<'a> TyCx<'a> {
     fn emit_leaf(&mut self, e: ExprId, t: VType) -> TExprId {
         let id = self.own(e);
         if self.xz_lits.contains(&id) {
-            // §5.7.1: 最左が x/z のサイズなしリテラルは、文脈の幅まで x/z で広げる。
-            if let (Some(tw), Some(w)) = (t.width(), self.texprs[id].ty.width())
-                && tw > w
-                && let TExprKind::Const(c) = self.texprs[id].kind
-                && let ConstValue::Int { v, signed } = &self.consts[c]
-            {
-                let nv = v.resize(tw, true);
-                let signed = *signed;
-                let sp = self.texprs[id].span;
-                let nid = self.push_const(
-                    ConstValue::Int { v: nv, signed },
-                    VType::int(tw, signed, true),
-                    sp,
-                );
-                return self.coerce(nid, t);
-            }
+            return self.emit_xz(id, t);
+        }
+        self.coerce(id, t)
+    }
+
+    /// §5.7.1: 最左が x/z のサイズなしリテラルは、文脈の幅まで x/z で広げる。
+    #[inline(never)]
+    fn emit_xz(&mut self, id: TExprId, t: VType) -> TExprId {
+        if let (Some(tw), Some(w)) = (t.width(), self.texprs[id].ty.width())
+            && tw > w
+            && let TExprKind::Const(c) = self.texprs[id].kind
+            && let ConstValue::Int { v, signed } = &self.consts[c]
+        {
+            let nv = v.resize(tw, true);
+            let signed = *signed;
+            let sp = self.texprs[id].span;
+            let nid = self.push_const(
+                ConstValue::Int { v: nv, signed },
+                VType::int(tw, signed, true),
+                sp,
+            );
+            return self.coerce(nid, t);
         }
         self.coerce(id, t)
     }
@@ -1442,7 +1513,7 @@ impl<'a> TyCx<'a> {
                 };
                 let t = VType::int(sw.max(lw), ss, sf);
                 let id = self.emit(rhs, t);
-                if warn && sw > lw && self.is_simple(rhs) {
+                if warn && self.opts.lint && sw > lw && self.is_simple(rhs) {
                     self.warn(
                         codes::SM0122,
                         sp,
@@ -1496,8 +1567,23 @@ impl<'a> TyCx<'a> {
         id
     }
 
+    /// 自己決定のノードの振り分け。式の木の深さだけ再帰しうるので、このフレームは小さく保ち、
+    /// 種類ごとの処理には式の ID だけを渡す。
     #[inline(never)]
     fn own_compute(&mut self, e: ExprId) -> TExprId {
+        match own_class(&self.module.exprs[e].kind) {
+            OwnClass::Leaf => self.own_leaf(e),
+            OwnClass::Unary => self.own_unary(e),
+            OwnClass::Compare => self.own_compare(e),
+            OwnClass::Logical => self.own_logical(e),
+            OwnClass::Select => self.own_select(e),
+            OwnClass::Other => self.own_other(e),
+            OwnClass::Ctx => self.emit_self(e),
+        }
+    }
+
+    #[inline(never)]
+    fn own_leaf(&mut self, e: ExprId) -> TExprId {
         let m = self.module;
         let x = &m.exprs[e];
         let sp = x.span;
@@ -1509,37 +1595,21 @@ impl<'a> TyCx<'a> {
             ExprKind::StrLit(raw) => self.own_str(raw, sp),
             ExprKind::Name(d) => self.own_name(*d, sp),
             ExprKind::HierName(p) => self.own_hier(p, e, sp),
-            ExprKind::Unary {
-                op: UnaryOp::Plus | UnaryOp::Minus | UnaryOp::BitNot,
-                ..
-            } => self.emit_self(e),
-            ExprKind::Unary { op, arg } => self.own_unary(*op, *arg, sp),
-            ExprKind::Binary {
-                op:
-                    BinaryOp::Add
-                    | BinaryOp::Sub
-                    | BinaryOp::Mul
-                    | BinaryOp::Div
-                    | BinaryOp::Mod
-                    | BinaryOp::Pow
-                    | BinaryOp::BitAnd
-                    | BinaryOp::BitOr
-                    | BinaryOp::BitXor
-                    | BinaryOp::BitXnor
-                    | BinaryOp::Shl
-                    | BinaryOp::Shr
-                    | BinaryOp::AShl
-                    | BinaryOp::AShr,
-                ..
-            } => self.emit_self(e),
-            ExprKind::Binary { op, lhs, rhs } => self.own_binary(*op, *lhs, *rhs, sp),
+            _ => self.err_node(LOGIC1, sp),
+        }
+    }
+
+    #[inline(never)]
+    fn own_other(&mut self, e: ExprId) -> TExprId {
+        let m = self.module;
+        let x = &m.exprs[e];
+        let sp = x.span;
+        match &x.kind {
             ExprKind::Concat(items) => self.own_concat(items, sp),
             ExprKind::Repl { count, items } => self.own_repl(*count, items, sp),
-            ExprKind::Index { .. } | ExprKind::Slice { .. } => self.own_select(e),
             ExprKind::Call { callee, args } => self.own_call(callee, args, e),
             ExprKind::SysCall { func, args } => self.own_syscall(*func, args, sp),
-            ExprKind::Cond { .. } | ExprKind::MinTypMax { .. } => self.emit_self(e),
-            ExprKind::Error => self.err_node(LOGIC1, sp),
+            _ => self.err_node(LOGIC1, sp),
         }
     }
 
@@ -1665,9 +1735,22 @@ impl<'a> TyCx<'a> {
         }
     }
 
+    /// `!`、縮約 (§11.4.7、§11.4.9)。オペランドは自己決定。
     #[inline(never)]
-    fn own_unary(&mut self, op: UnaryOp, arg: ExprId, sp: Span) -> TExprId {
+    fn own_unary(&mut self, e: ExprId) -> TExprId {
+        let ExprKind::Unary { arg, .. } = self.module.exprs[e].kind else {
+            unreachable!()
+        };
         let a = self.emit_self(arg);
+        self.push_unary(e, a)
+    }
+
+    #[inline(never)]
+    fn push_unary(&mut self, e: ExprId, a: TExprId) -> TExprId {
+        let ExprKind::Unary { op, .. } = self.module.exprs[e].kind else {
+            unreachable!()
+        };
+        let sp = self.espan(e);
         let at = self.texprs[a].ty;
         let ty = VType::int(1, false, fs(at));
         if op == UnaryOp::LogNot {
@@ -1688,44 +1771,67 @@ impl<'a> TyCx<'a> {
         self.push(TExprKind::Reduce { op: rop, arg: a }, ty, sp)
     }
 
+    /// `&&`、`||` (§11.4.7)。オペランドは自己決定。
     #[inline(never)]
-    fn own_binary(&mut self, op: BinaryOp, l: ExprId, r: ExprId, sp: Span) -> TExprId {
-        use BinaryOp as B;
-        if matches!(op, B::LogAnd | B::LogOr) {
-            let a = self.emit_condition(l);
-            let b = self.emit_condition(r);
-            let f = fs(self.texprs[a].ty) || fs(self.texprs[b].ty);
-            let lop = if op == B::LogAnd {
-                LogicalOp::And
-            } else {
-                LogicalOp::Or
-            };
-            return self.push(
-                TExprKind::Logical {
-                    op: lop,
-                    lhs: a,
-                    rhs: b,
-                },
-                VType::int(1, false, f),
-                sp,
-            );
-        }
-        let cop = match op {
-            B::Eq => CompareOp::Eq,
-            B::Ne => CompareOp::Ne,
-            B::CaseEq => CompareOp::CaseEq,
-            B::CaseNe => CompareOp::CaseNe,
-            B::Lt => CompareOp::Lt,
-            B::Le => CompareOp::Le,
-            B::Gt => CompareOp::Gt,
-            B::Ge => CompareOp::Ge,
-            // 文脈決定の演算は emit が扱う (own_compute が振り分けるのでここには来ない)。
-            _ => return self.err_node(LOGIC1, sp),
+    fn own_logical(&mut self, e: ExprId) -> TExprId {
+        let ExprKind::Binary { lhs, rhs, .. } = self.module.exprs[e].kind else {
+            unreachable!()
         };
-        // §11.6.1: 比較のオペランドは max(L(i), L(j)) に揃える (比較の中だけ)。
-        let a = self.sd(l);
-        let b = self.sd(r);
-        let c = combine(a, b);
+        let a = self.emit_condition(lhs);
+        let b = self.emit_condition(rhs);
+        self.push_logical(e, a, b)
+    }
+
+    #[inline(never)]
+    fn push_logical(&mut self, e: ExprId, a: TExprId, b: TExprId) -> TExprId {
+        let ExprKind::Binary { op, .. } = self.module.exprs[e].kind else {
+            unreachable!()
+        };
+        let sp = self.espan(e);
+        let f = fs(self.texprs[a].ty) || fs(self.texprs[b].ty);
+        let lop = if op == BinaryOp::LogAnd {
+            LogicalOp::And
+        } else {
+            LogicalOp::Or
+        };
+        self.push(
+            TExprKind::Logical {
+                op: lop,
+                lhs: a,
+                rhs: b,
+            },
+            VType::int(1, false, f),
+            sp,
+        )
+    }
+
+    /// 比較 (§11.4.4、§11.4.5)。§11.6.1: オペランドは max(L(i), L(j)) に揃える (比較の中だけ)。
+    #[inline(never)]
+    fn own_compare(&mut self, e: ExprId) -> TExprId {
+        let ExprKind::Binary { lhs, rhs, .. } = self.module.exprs[e].kind else {
+            unreachable!()
+        };
+        let a = self.sd(lhs);
+        let b = self.sd(rhs);
+        self.compare_finish(e, combine(a, b))
+    }
+
+    #[inline(never)]
+    fn compare_finish(&mut self, e: ExprId, c: VType) -> TExprId {
+        let ExprKind::Binary { op, lhs, rhs } = self.module.exprs[e].kind else {
+            unreachable!()
+        };
+        let sp = self.espan(e);
+        let cop = match op {
+            BinaryOp::Eq => CompareOp::Eq,
+            BinaryOp::Ne => CompareOp::Ne,
+            BinaryOp::CaseEq => CompareOp::CaseEq,
+            BinaryOp::CaseNe => CompareOp::CaseNe,
+            BinaryOp::Lt => CompareOp::Lt,
+            BinaryOp::Le => CompareOp::Le,
+            BinaryOp::Gt => CompareOp::Gt,
+            _ => CompareOp::Ge,
+        };
         if is_real(c) && matches!(cop, CompareOp::CaseEq | CompareOp::CaseNe) {
             self.error(
                 codes::SM0101,
@@ -1734,8 +1840,8 @@ impl<'a> TyCx<'a> {
             );
             return self.err_node(LOGIC1, sp);
         }
-        let x = self.emit(l, c);
-        let y = self.emit(r, c);
+        let x = self.emit(lhs, c);
+        let y = self.emit(rhs, c);
         self.push(
             TExprKind::Compare {
                 op: cop,
@@ -1760,6 +1866,19 @@ impl<'a> TyCx<'a> {
                 && self.count(*count) == Some(0)
             {
                 continue; // §11.4.12.1: 回数 0 の複製は無視する
+            }
+            if let ExprKind::IntLit(l) = &m.exprs[it].kind
+                && !matches!(&**l, IntLit::Based { size: Some(_), .. })
+            {
+                // §11.4.12: 連結の要素にサイズなしの定数は使えない [要VCS確認 V-54]。
+                let sp = self.espan(it);
+                self.error(
+                    codes::SM0117,
+                    sp,
+                    "an unsized constant cannot be an operand of a concatenation (§11.4.12)",
+                );
+                bad = true;
+                continue;
             }
             let id = self.emit_self(it);
             let t = self.texprs[id].ty;
@@ -1921,105 +2040,165 @@ impl<'a> TyCx<'a> {
 
     // ---- 選択 (§11.5) ----
 
+    /// 選択 (§11.5)。`a[i][j]…` の連鎖を根の名前から順に適用する。添字の型付けで再帰するので、
+    /// 再帰の経路 (`own_select` → `select_apply` → `select_step` → `select_operands`) のフレームを
+    /// 小さく保ち、重い処理 (定数の判定、位置の計算) は再帰しない関数に分ける。
     #[inline(never)]
     fn own_select(&mut self, e: ExprId) -> TExprId {
-        let m = self.module;
-        let mut chain = Vec::new();
-        let mut cur = e;
-        while let ExprKind::Index { base, .. } | ExprKind::Slice { base, .. } = &m.exprs[cur].kind {
-            chain.push(cur);
-            cur = *base;
+        let (chain, root) = select_chain(self.module, e);
+        match self.select_root(root, e) {
+            Ok((node, dt)) => self.select_apply(e, &chain, node, &dt),
+            Err(id) => id,
         }
-        chain.reverse();
+    }
+
+    /// 選択の根 (変数・ネット・パラメータ・階層名) のノードと型。誤りなら診断して誤りのノード。
+    #[inline(never)]
+    fn select_root(&mut self, cur: ExprId, e: ExprId) -> Result<(TExprId, DeclType), TExprId> {
+        let m = self.module;
         let rsp = m.exprs[cur].span;
-        let (mut node, dt) = match &m.exprs[cur].kind {
+        let esp = m.exprs[e].span;
+        match &m.exprs[cur].kind {
             ExprKind::Name(d) => match m.decls[*d].kind {
                 DeclKind::Param { .. } => {
                     let v = self.param_value(*d);
                     let dt = self.decl_type(*d);
-                    (self.push_const(v, dt.vtype, rsp), dt)
+                    Ok((self.push_const(v, dt.vtype, rsp), dt))
                 }
                 DeclKind::Var | DeclKind::Net(_) => {
                     let dt = self.decl_type(*d);
-                    (self.push(TExprKind::Signal(*d), dt.vtype, rsp), dt)
+                    Ok((self.push(TExprKind::Signal(*d), dt.vtype, rsp), dt))
                 }
                 DeclKind::Event => {
                     self.error(codes::SM0104, rsp, "a named event cannot be selected");
-                    return self.err_node(LOGIC1, m.exprs[e].span);
+                    Err(self.err_node(LOGIC1, esp))
                 }
-                DeclKind::Genvar => return self.err_node(LOGIC1, m.exprs[e].span),
+                DeclKind::Genvar => Err(self.err_node(LOGIC1, esp)),
             },
             ExprKind::HierName(p) => match self.hier.signal(p) {
-                Some(dt) => (self.push(TExprKind::Hier(cur), dt.vtype, rsp), dt),
+                Some(dt) => Ok((self.push(TExprKind::Hier(cur), dt.vtype, rsp), dt)),
                 None => {
                     self.error(
                         codes::SM0114,
                         rsp,
                         "cannot determine the type of this hierarchical name",
                     );
-                    return self.err_node(LOGIC1, m.exprs[e].span);
+                    Err(self.err_node(LOGIC1, esp))
                 }
             },
-            ExprKind::Error => return self.err_node(LOGIC1, m.exprs[e].span),
+            ExprKind::Error => Err(self.err_node(LOGIC1, esp)),
             _ => {
                 self.error(
                     codes::SM0104,
                     rsp,
                     "only a variable, net or parameter can be selected",
                 );
-                return self.err_node(LOGIC1, m.exprs[e].span);
-            }
-        };
-        let nu = dt.unpacked.len();
-        for (k, &s) in chain.iter().enumerate() {
-            let ssp = m.exprs[s].span;
-            if k < nu {
-                match &m.exprs[s].kind {
-                    ExprKind::Index { index, .. } => {
-                        let i = self.emit_index(*index);
-                        node = self.push(
-                            TExprKind::Select {
-                                base: node,
-                                sel: SelectKind::Elem { index: i },
-                            },
-                            dt.vtype,
-                            ssp,
-                        );
-                    }
-                    _ => {
-                        self.error(
-                            codes::SM0104,
-                            ssp,
-                            "a part-select of an unpacked array is not allowed",
-                        );
-                        return self.err_node(LOGIC1, ssp);
-                    }
-                }
-            } else if k == nu {
-                node = self.packed_select(node, &dt, s);
-            } else {
-                self.error(
-                    codes::SM0104,
-                    ssp,
-                    "too many selects (a bit-select or part-select cannot be selected again)",
-                );
-                return self.err_node(LOGIC1, ssp);
+                Err(self.err_node(LOGIC1, esp))
             }
         }
+    }
+
+    #[inline(never)]
+    fn select_apply(
+        &mut self,
+        e: ExprId,
+        chain: &[ExprId],
+        mut node: TExprId,
+        dt: &DeclType,
+    ) -> TExprId {
+        let nu = dt.unpacked.len();
+        for (k, &s) in chain.iter().enumerate() {
+            node = match self.select_step(k, nu, s, node, dt) {
+                Ok(n) => n,
+                Err(x) => return x,
+            };
+        }
         if chain.len() < nu {
-            let sp = m.exprs[e].span;
-            self.error(
-                codes::SM0102,
-                sp,
-                "an array must be fully indexed to be used as a value",
-            );
-            return self.err_node(dt.vtype, sp);
+            return self.select_not_indexed(e, dt.vtype);
         }
         node
     }
 
+    #[cold]
+    #[inline(never)]
+    fn select_not_indexed(&mut self, e: ExprId, t: VType) -> TExprId {
+        let sp = self.espan(e);
+        self.error(
+            codes::SM0102,
+            sp,
+            "an array must be fully indexed to be used as a value",
+        );
+        self.err_node(t, sp)
+    }
+
+    /// 連鎖の `k` 番目の選択 `s` を `node` に適用する。
+    #[inline(never)]
+    fn select_step(
+        &mut self,
+        k: usize,
+        nu: usize,
+        s: ExprId,
+        node: TExprId,
+        dt: &DeclType,
+    ) -> Result<TExprId, TExprId> {
+        if k > nu {
+            return Err(self.select_error(
+                s,
+                "too many selects (a bit-select or part-select cannot be selected again)",
+            ));
+        }
+        if k < nu && !matches!(self.module.exprs[s].kind, ExprKind::Index { .. }) {
+            return Err(self.select_error(s, "a part-select of an unpacked array is not allowed"));
+        }
+        let (li, ri) = self.select_operands(s);
+        if k < nu {
+            Ok(self.push_elem(node, li, dt.vtype, s))
+        } else {
+            Ok(self.packed_select(node, dt, s, li, ri))
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn select_error(&mut self, s: ExprId, msg: &str) -> TExprId {
+        let sp = self.espan(s);
+        self.error(codes::SM0104, sp, msg.to_owned());
+        self.err_node(LOGIC1, sp)
+    }
+
+    /// 選択の添字 (と部分選択の右・幅) を型付けする。
+    #[inline(never)]
+    fn select_operands(&mut self, s: ExprId) -> (TExprId, Option<TExprId>) {
+        match self.module.exprs[s].kind {
+            ExprKind::Index { index, .. } => (self.emit_index(index), None),
+            ExprKind::Slice { left, right, .. } => {
+                let l = self.emit_index(left);
+                let r = self.emit_index(right);
+                (l, Some(r))
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline(never)]
+    fn push_elem(&mut self, node: TExprId, i: TExprId, t: VType, s: ExprId) -> TExprId {
+        let sp = self.espan(s);
+        self.push(
+            TExprKind::Select {
+                base: node,
+                sel: SelectKind::Elem { index: i },
+            },
+            t,
+            sp,
+        )
+    }
+
     /// 定数かどうかを調べる (診断しない)。
     fn probe(&mut self, id: TExprId) -> Probe {
+        // 副作用のある呼び出しを含む式は畳み込まない (評価を消さないため)。
+        if self.texprs[id].effects {
+            return Probe::NotConst;
+        }
         match eval_const(self, id) {
             Ok(ConstValue::Int { v, signed }) => {
                 if v.has_unknown() {
@@ -2047,7 +2226,14 @@ impl<'a> TyCx<'a> {
     }
 
     #[inline(never)]
-    fn packed_select(&mut self, node: TExprId, dt: &DeclType, s: ExprId) -> TExprId {
+    fn packed_select(
+        &mut self,
+        node: TExprId,
+        dt: &DeclType,
+        s: ExprId,
+        li: TExprId,
+        ri: Option<TExprId>,
+    ) -> TExprId {
         let m = self.module;
         let ssp = m.exprs[s].span;
         let Some(b) = dt.select_bounds() else {
@@ -2062,8 +2248,8 @@ impl<'a> TyCx<'a> {
         let bf = fs(dt.vtype);
         let clamp = |x: i128| x.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
         match &m.exprs[s].kind {
-            ExprKind::Index { index, .. } => {
-                let i = self.emit_index(*index);
+            ExprKind::Index { .. } => {
+                let i = li;
                 let sel = match self.probe(i) {
                     Probe::Known(v) => SelectKind::BitsConst {
                         lo: clamp(b.offset_of(v)),
@@ -2081,11 +2267,8 @@ impl<'a> TyCx<'a> {
                     ssp,
                 )
             }
-            ExprKind::Slice {
-                kind, left, right, ..
-            } => {
-                let li = self.emit_index(*left);
-                let ri = self.emit_index(*right);
+            ExprKind::Slice { kind, .. } => {
+                let ri = ri.expect("slice operands");
                 let (pl, pr) = (self.probe(li), self.probe(ri));
                 match kind {
                     SliceKind::Fixed => {
@@ -2119,7 +2302,7 @@ impl<'a> TyCx<'a> {
                             );
                             return self.err_node(LOGIC1, ssp);
                         }
-                        let w = l.abs_diff(r) + 1;
+                        let w = l.abs_diff(r).saturating_add(1);
                         if w > u64::from(MAX_WIDTH) {
                             self.error(
                                 codes::SM0106,
@@ -2226,7 +2409,9 @@ impl<'a> TyCx<'a> {
             } => (width, signed, four_state),
             _ => (32, true, true),
         };
-        let w = iw.max(64) + 2;
+        // 添字の幅 + 2 (符号と桁あふれの分。添字自体が MAX_WIDTH に近ければ MAX_WIDTH で頭打ち。
+        // そこまで広い添字の値はどのみち範囲外)。
+        let w = (iw.max(64) + 2).min(MAX_WIDTH.max(66));
         let ty = VType::int(w, true, ifs);
         let x = if iw < w {
             self.push(
@@ -2387,6 +2572,63 @@ impl<'a> TyCx<'a> {
     }
 }
 
+/// 選択の連鎖 `a[i][j]…` (内側から順) と根の式。
+fn select_chain(m: &ModuleDef, e: ExprId) -> (Vec<ExprId>, ExprId) {
+    let mut chain = Vec::new();
+    let mut cur = e;
+    while let ExprKind::Index { base, .. } | ExprKind::Slice { base, .. } = &m.exprs[cur].kind {
+        chain.push(cur);
+        cur = *base;
+    }
+    chain.reverse();
+    (chain, cur)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum OwnClass {
+    Leaf,
+    Unary,
+    Compare,
+    Logical,
+    Select,
+    Other,
+    /// 文脈決定の演算 (emit が扱う)。
+    Ctx,
+}
+
+fn own_class(k: &ExprKind) -> OwnClass {
+    use BinaryOp as B;
+    match k {
+        ExprKind::IntLit(_)
+        | ExprKind::RealLit { .. }
+        | ExprKind::StrLit(_)
+        | ExprKind::Name(_)
+        | ExprKind::HierName(_)
+        | ExprKind::Error => OwnClass::Leaf,
+        ExprKind::Unary {
+            op: UnaryOp::Plus | UnaryOp::Minus | UnaryOp::BitNot,
+            ..
+        } => OwnClass::Ctx,
+        ExprKind::Unary { .. } => OwnClass::Unary,
+        ExprKind::Binary {
+            op: B::Eq | B::Ne | B::CaseEq | B::CaseNe | B::Lt | B::Le | B::Gt | B::Ge,
+            ..
+        } => OwnClass::Compare,
+        ExprKind::Binary {
+            op: B::LogAnd | B::LogOr,
+            ..
+        } => OwnClass::Logical,
+        ExprKind::Binary { .. } | ExprKind::Cond { .. } | ExprKind::MinTypMax { .. } => {
+            OwnClass::Ctx
+        }
+        ExprKind::Index { .. } | ExprKind::Slice { .. } => OwnClass::Select,
+        ExprKind::Concat(_)
+        | ExprKind::Repl { .. }
+        | ExprKind::Call { .. }
+        | ExprKind::SysCall { .. } => OwnClass::Other,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum EmitClass {
     Arith,
@@ -2500,8 +2742,19 @@ fn lvalue(cx: &mut TyCx<'_>, e: ExprId) -> TExprId {
                 }
                 parts.push(id);
             }
-            let w = total.clamp(1, u64::from(MAX_WIDTH)) as u32;
-            cx.push(TExprKind::Concat(parts), VType::int(w, false, f), sp)
+            if total > u64::from(MAX_WIDTH) {
+                cx.error(
+                    codes::SM0106,
+                    sp,
+                    format!("width {total} exceeds the maximum width ({MAX_WIDTH})"),
+                );
+                return cx.err_node(LOGIC1, sp);
+            }
+            cx.push(
+                TExprKind::Concat(parts),
+                VType::int(total.max(1) as u32, false, f),
+                sp,
+            )
         }
         _ => cx.err_node(LOGIC1, sp), // SM0018 済み
     }
@@ -2510,6 +2763,9 @@ fn lvalue(cx: &mut TyCx<'_>, e: ExprId) -> TExprId {
 /// 親の側のポート接続の式を型付けする (§23.3.3)。入力ポートは代入と同じ (ポートの型へ変換)、
 /// 出力ポートは左辺値。幅が違えば警告 `SM0123`。
 pub fn typeck_port_conn(cx: &mut TyCx<'_>, e: ExprId, port: VType, dir: PortDir) -> TExprId {
+    if let Some(id) = cx.roots[e.index()] {
+        return id;
+    }
     let s = cx.sd(e);
     // サイズなしのリテラル (`.a(0)`) は幅の違いを警告しない (暫定)。
     let unsized_lit = match &cx.module.exprs[e].kind {
@@ -2527,15 +2783,47 @@ pub fn typeck_port_conn(cx: &mut TyCx<'_>, e: ExprId, port: VType, dir: PortDir)
             format!("port connection width {a} does not match port width {b} (§23.3.3)"),
         );
     }
-    if let Some(id) = cx.roots[e.index()] {
-        return id;
-    }
     let id = match dir {
         PortDir::Input => cx.emit_assign(e, port, false),
-        _ => lvalue(cx, e),
+        _ => {
+            if !port_lvalue_shape(cx.module, e) {
+                let sp = cx.espan(e);
+                cx.error(
+                    codes::SM0018,
+                    sp,
+                    "an output or inout port must be connected to a net or variable, or a select \
+                     or concatenation of them (§23.3.3)",
+                );
+                let _ = cx.emit_self(e);
+                let sp = cx.espan(e);
+                cx.err_node(port, sp)
+            } else {
+                lvalue(cx, e)
+            }
+        }
     };
     cx.roots[e.index()] = Some(id);
     id
+}
+
+/// 出力・双方向ポートにつなげる形 (ネット・変数、その選択・連結、階層名) か (§23.3.3)。誤りの式は
+/// 診断済みなので良いとする。
+fn port_lvalue_shape(m: &ModuleDef, e: ExprId) -> bool {
+    let mut work = vec![e];
+    while let Some(e) = work.pop() {
+        match &m.exprs[e].kind {
+            ExprKind::Name(d) => {
+                if !matches!(m.decls[*d].kind, DeclKind::Var | DeclKind::Net(_)) {
+                    return false;
+                }
+            }
+            ExprKind::HierName(_) | ExprKind::Error => {}
+            ExprKind::Index { base, .. } | ExprKind::Slice { base, .. } => work.push(*base),
+            ExprKind::Concat(items) => work.extend(items.iter().copied()),
+            _ => return false,
+        }
+    }
+    true
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2875,6 +3163,7 @@ fn check_format(cx: &mut TyCx<'_>, fa: &[FmtArg<'_>], radix: FmtRadix, span: Spa
                 );
             }
         }
-        Err(e) => cx.error(codes::SM0113, span, format!("`{name}`: {e} (§21.2.1)")),
+        // 書式の誤り・引数の不足は警告 (VCS は実行する。[要VCS確認 V-53])。
+        Err(e) => cx.warn(codes::SM0113, span, format!("`{name}`: {e} (§21.2.1)")),
     }
 }

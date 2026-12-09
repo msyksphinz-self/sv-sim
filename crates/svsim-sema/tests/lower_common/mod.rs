@@ -368,6 +368,14 @@ pub fn with_typeck_opts<R>(
     f(&mut cx)
 }
 
+/// lint 相当の警告 (SM0122) を有効にした設定。
+pub fn lint_opts() -> TyOptions {
+    TyOptions {
+        lint: true,
+        ..TyOptions::default()
+    }
+}
+
 /// 型検査の診断のコード。
 pub fn ty_codes(cx: &TyCx<'_>) -> Vec<&'static str> {
     cx.diagnostics()

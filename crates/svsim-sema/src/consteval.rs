@@ -8,18 +8,22 @@
 //! 利用者の関数の呼び出しは、本体の文を解釈して評価する (Verilog-2005 の constant function)。
 //! - 局所変数 (引数・戻り値の変数・本体の宣言) は呼び出しごとに X (実数は 0.0) から始める。
 //! - 使える文: 代入 (ブロッキング、遅延なし)、`begin`/`end`、`if`、`case`/`casez`/`casex`、`for`、
-//!   `while`、`repeat`、`forever`、`;`。システムタスクの呼び出しは無視する (暫定)。それ以外
-//!   (タイミング制御、NBA、タスク呼び出し、`fork`、unpacked 配列の局所変数) は
-//!   [`ConstError::Unsupported`]。
-//! - **呼び出しの深さの上限** ([`TyOptions::max_call_depth`]、既定 256。ちょうどまで許す、Q-7) を
-//!   超えたら [`ConstError::DepthExceeded`] (R-7)。Rust の再帰で評価するので、上限ちょうどの再帰が
-//!   2 MiB のスレッドで通ることを `tests/consteval.rs` (`call_depth_limit`) で確かめる。実測
-//!   (debug ビルド) で深さ 256 の再帰に約 1096 KiB、深さ 2048 の式の評価に約 1207 KiB (型検査を含む、
-//!   `tests/typeck_stack.rs`)。
+//!   `while`、`repeat`、`forever`、`;`。システムタスクの呼び出しは無視する (暫定)。関数の中で
+//!   lowering (M1-T10) が診断済みの文 (タイミング制御、NBA、タスク呼び出し、`fork`、`->`) は
+//!   [`ConstError::Diagnosed`] (重ねて診断しない)。モジュールの変数への代入は
+//!   [`ConstError::Unsupported`]、unpacked 配列の局所変数は [`UNSUPPORTED_ARRAY`] (型検査が `UN0219`)。
+//! - **呼び出しの深さの上限** ([`TyOptions::max_call_depth`]、既定 256。ちょうどまで許す、Q-7) と
+//!   **入れ子の上限** ([`TyOptions::max_eval_depth`]、既定 3072。式の評価 1 段 = 1、文の実行 1 段 = 2 と
+//!   数え、呼び出しをまたいで合計する) のどちらかを超えたら [`ConstError::DepthExceeded`] (R-7)。
+//!   Rust の再帰で評価するので、再帰の経路では値を Rust の変数に持たずに値の列 (`vals`) に積み、
+//!   1 オペランドの演算 (変換など) の連鎖は反復でたどる。実測 (debug ビルド、`tests/typeck_stack.rs`)
+//!   で、上限で止まる最悪の形が約 1.3 MiB、深さ 256 の再帰 (`fact`) が約 1.3 MiB、深さ 2048 の式が
+//!   約 0.9〜1.1 MiB (型検査を含む) で、2 MiB のスレッドに収まる。
 //! - **燃料** ([`TyOptions::const_fuel`]): 実行した文とループの回数。尽きたら
 //!   [`ConstError::FuelExhausted`]。
 //!
 //! [`TyOptions::max_call_depth`]: crate::typeck::TyOptions::max_call_depth
+//! [`TyOptions::max_eval_depth`]: crate::typeck::TyOptions::max_eval_depth
 //! [`TyOptions::const_fuel`]: crate::typeck::TyOptions::const_fuel
 
 use std::cell::Cell;
@@ -135,12 +139,19 @@ pub enum ConstError {
 
 type R<T> = Result<T, ConstError>;
 
+/// 定数関数の局所の unpacked 配列 ([`ConstError::Unsupported`] の説明。型検査はこの説明のときだけ
+/// `SM` ではなく `UN` (未対応、M3) で診断する)。
+pub const UNSUPPORTED_ARRAY: &str = "an unpacked array variable in a constant function";
+
 /// 型検査済みの式 `e` を評価する (plan.md §4.2)。診断はしない (呼び出し側が [`ConstError`] を診断する)。
 pub fn eval_const(cx: &TyCx<'_>, e: TExprId) -> Result<ConstValue, ConstError> {
     let ev = Ev {
         cx,
         frames: Vec::new(),
         fuel: Cell::new(cx.opts.const_fuel),
+        depth: 0,
+        vals: Vec::new(),
+        chain: Vec::new(),
     };
     let mut ev = ev;
     ev.eval(e)
@@ -155,6 +166,12 @@ struct Ev<'c, 'a> {
     cx: &'c TyCx<'a>,
     frames: Vec<Frame>,
     fuel: Cell<u64>,
+    /// 今の入れ子の数 (式の評価と文の実行。呼び出しをまたいで合計)。
+    depth: u32,
+    /// 評価した値の列 ([`Ev::ev`])。
+    vals: Vec<ConstValue>,
+    /// 1 オペランドの演算の連鎖の作業列 ([`Ev::ev_chain`])。
+    chain: Vec<TExprId>,
 }
 
 fn lv(l: Logic) -> LogicVec {
@@ -174,6 +191,8 @@ fn truth_of(v: &ConstValue) -> Logic {
     }
 }
 
+// 再帰の経路では `?` の代わりに明示的に `Err` を返す (debug ビルドで一時値がフレームを大きくするため)。
+#[allow(clippy::question_mark)]
 impl Ev<'_, '_> {
     fn burn(&self, span: Span) -> R<()> {
         let f = self.fuel.get();
@@ -223,27 +242,244 @@ impl Ev<'_, '_> {
         if v.width() == w { v } else { v.resize(w, s) }
     }
 
-    /// 式を評価する。式の木の深さ (最大 `max_expr_depth`) だけ再帰するので、このフレームは振り分け
-    /// だけにし、種類ごとの処理は `#[inline(never)]` の関数 (ノードの ID だけを受け取る) に分ける。
+    /// 式を評価する (再帰の本体 [`Ev::ev`] の結果を値の列から取り出す)。
     fn eval(&mut self, e: TExprId) -> R<ConstValue> {
-        match &self.cx.texprs[e].kind {
-            TExprKind::Binary { .. } => self.eval_binary(e),
-            TExprKind::Conv { .. } => self.eval_conv(e),
-            TExprKind::Const(_) | TExprKind::Signal(_) | TExprKind::Hier(_) | TExprKind::Error => {
-                self.eval_leaf(e)
-            }
-            TExprKind::Call { .. } => self.eval_call(e),
-            _ => self.eval_other(e),
+        self.ev(e)?;
+        Ok(self.vals.pop().expect("value"))
+    }
+
+    /// 式を評価して値を値の列 (`vals`) に積む。式の木の深さ (最大 `max_expr_depth`) だけ再帰するので、
+    /// 再帰の経路では値を Rust の変数に持たず (debug ビルドでフレームが大きくなるため)、値の列を使う。
+    /// 種類ごとの処理は `#[inline(never)]` の関数 (ノードの ID だけを受け取る) に分ける。
+    /// 入れ子の数 (式と文。呼び出しをまたいで合計) が [`TyOptions::max_eval_depth`] を超えたら
+    /// [`ConstError::DepthExceeded`]。
+    ///
+    /// [`TyOptions::max_eval_depth`]: crate::typeck::TyOptions::max_eval_depth
+    fn ev(&mut self, e: TExprId) -> R<()> {
+        if self.depth >= self.cx.opts.max_eval_depth {
+            return self.too_deep(e);
         }
+        self.depth += 1;
+        let r = match shape(&self.cx.texprs[e].kind) {
+            Shape::Two => self.ev2(e),
+            Shape::One => self.ev_chain(e),
+            _ => self.ev_slow(e),
+        };
+        self.depth -= 1;
+        r
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn too_deep(&self, e: TExprId) -> R<()> {
+        Err(ConstError::DepthExceeded(self.cx.texprs[e].span))
+    }
+
+    /// `e` を評価する。1 オペランドの演算 (変換・単項・縮約・静的な選択) の連鎖は再帰せずに
+    /// 反復でたどり、その下の式だけを [`Ev::ev`] で評価する (入れ子の数を 1 段と数える)。
+    #[inline(never)]
+    fn ev_chain(&mut self, e: TExprId) -> R<()> {
+        let start = self.chain.len();
+        let mut cur = e;
+        while let Shape::One = shape(&self.cx.texprs[cur].kind) {
+            self.chain.push(cur);
+            cur = operand1(&self.cx.texprs[cur].kind);
+        }
+        let r = self.ev(cur);
+        if r.is_err() {
+            self.chain.truncate(start);
+            return r;
+        }
+        self.finish_chain(start)
+    }
+
+    #[inline(never)]
+    fn finish_chain(&mut self, start: usize) -> R<()> {
+        while self.chain.len() > start {
+            let x = self.chain.pop().expect("chain");
+            let a = self.vals.pop().expect("value");
+            match apply1(self.cx, x, a) {
+                Ok(v) => self.vals.push(v),
+                Err(err) => {
+                    self.chain.truncate(start);
+                    return Err(err);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 2 つのオペランドを順に評価する演算 (2 項演算、シフト、べき、比較、動的な選択)。
+    #[inline(never)]
+    fn ev2(&mut self, e: TExprId) -> R<()> {
+        let (l, r) = operands2(&self.cx.texprs[e].kind);
+        if let Err(x) = self.ev_chain(l) {
+            return Err(x);
+        }
+        if let Err(x) = self.ev_chain(r) {
+            return Err(x);
+        }
+        self.finish2(e)
+    }
+
+    #[inline(never)]
+    fn finish2(&mut self, e: TExprId) -> R<()> {
+        let b = self.vals.pop().expect("value");
+        let a = self.vals.pop().expect("value");
+        let v = apply2(self.cx, e, a, b)?;
+        self.vals.push(v);
+        Ok(())
+    }
+
+    /// その他 (葉、呼び出し、論理演算、`?:`、連結、システム関数)。
+    #[inline(never)]
+    fn ev_slow(&mut self, e: TExprId) -> R<()> {
+        match &self.cx.texprs[e].kind {
+            TExprKind::Logical { .. } => self.ev_logical(e),
+            TExprKind::Cond { .. } => self.ev_cond(e),
+            TExprKind::Concat(_) | TExprKind::Repl { .. } => self.ev_concat(e),
+            _ => self.ev_value(e),
+        }
+    }
+
+    /// 値を返す処理 (葉、呼び出し、システム関数) の結果を値の列に積む。
+    #[inline(never)]
+    fn ev_value(&mut self, e: TExprId) -> R<()> {
+        let v = match shape(&self.cx.texprs[e].kind) {
+            Shape::Leaf => self.eval_leaf(e)?,
+            Shape::Call => self.eval_call(e)?,
+            _ => self.eval_other(e)?,
+        };
+        self.vals.push(v);
+        Ok(())
+    }
+
+    /// `&&`、`||` (§11.4.7: 左が確定で結果が決まれば右を評価しない)。
+    #[inline(never)]
+    fn ev_logical(&mut self, e: TExprId) -> R<()> {
+        let TExprKind::Logical { lhs, rhs, .. } = self.cx.texprs[e].kind else {
+            unreachable!()
+        };
+        if let Err(x) = self.ev_chain(lhs) {
+            return Err(x);
+        }
+        if self.logical_decided(e) {
+            return Ok(());
+        }
+        if let Err(x) = self.ev_chain(rhs) {
+            return Err(x);
+        }
+        self.logical_finish(e);
+        Ok(())
+    }
+
+    /// 左の値で結果が決まれば、左の値を結果に置き換えて真。
+    #[inline(never)]
+    fn logical_decided(&mut self, e: TExprId) -> bool {
+        let TExprKind::Logical { op, .. } = self.cx.texprs[e].kind else {
+            unreachable!()
+        };
+        let a = truth_of(self.vals.last().expect("value"));
+        let r = match (op, a) {
+            (LogicalOp::And, Logic::L0) => Logic::L0,
+            (LogicalOp::Or, Logic::L1) => Logic::L1,
+            _ => return false,
+        };
+        *self.vals.last_mut().expect("value") = ConstValue::int(lv(r), false);
+        true
+    }
+
+    #[inline(never)]
+    fn logical_finish(&mut self, e: TExprId) {
+        let TExprKind::Logical { op, .. } = self.cx.texprs[e].kind else {
+            unreachable!()
+        };
+        let b = self.vals.pop().expect("value");
+        let a = truth_of(&self.vals.pop().expect("value"));
+        self.vals.push(logical(op, a, &b));
+    }
+
+    /// `?:` (§11.4.11)。
+    #[inline(never)]
+    fn ev_cond(&mut self, e: TExprId) -> R<()> {
+        let TExprKind::Cond { c, t, e: f } = self.cx.texprs[e].kind else {
+            unreachable!()
+        };
+        if let Err(x) = self.ev_chain(c) {
+            return Err(x);
+        }
+        let cv = truth_of(&self.vals.pop().expect("value"));
+        match cv {
+            Logic::L1 => self.ev_chain(t),
+            Logic::L0 => self.ev_chain(f),
+            _ => {
+                // 両方を評価してビットごとに合成 (実数は 0.0。暫定)。
+                if let Err(x) = self.ev_chain(t) {
+                    return Err(x);
+                }
+                if let Err(x) = self.ev_chain(f) {
+                    return Err(x);
+                }
+                self.cond_finish(e);
+                Ok(())
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn cond_finish(&mut self, e: TExprId) {
+        let b = self.vals.pop().expect("value");
+        let a = self.vals.pop().expect("value");
+        let ty = self.cx.texprs[e].ty;
+        self.vals.push(cond_merge(a, b, ty));
+    }
+
+    /// 連結・複製 (§11.4.12)。
+    #[inline(never)]
+    fn ev_concat(&mut self, e: TExprId) -> R<()> {
+        let n = match &self.cx.texprs[e].kind {
+            TExprKind::Concat(items) | TExprKind::Repl { items, .. } => items.len(),
+            _ => unreachable!(),
+        };
+        for k in 0..n {
+            let it = match &self.cx.texprs[e].kind {
+                TExprKind::Concat(items) | TExprKind::Repl { items, .. } => items[k],
+                _ => unreachable!(),
+            };
+            if let Err(x) = self.ev_chain(it) {
+                return Err(x);
+            }
+        }
+        self.concat_finish(e, n);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn concat_finish(&mut self, e: TExprId, n: usize) {
+        let x = &self.cx.texprs[e];
+        let count = match x.kind {
+            TExprKind::Repl { count, .. } => count,
+            _ => 1,
+        };
+        let parts: Vec<LogicVec> = self
+            .vals
+            .drain(self.vals.len() - n..)
+            .map(|v| int_of(&v, 1).0)
+            .collect();
+        let refs: Vec<&LogicVec> = parts.iter().collect();
+        let v = LogicVec::concat(&refs);
+        let v = if count == 1 { v } else { v.replicate(count) };
+        self.vals.push(mk_int(v, x.ty));
     }
 
     #[inline(never)]
     fn eval_leaf(&mut self, e: TExprId) -> R<ConstValue> {
         let x = &self.cx.texprs[e];
         match &x.kind {
-            TExprKind::Const(c) => self.eval_constant(*c),
+            TExprKind::Const(c) => Ok(self.cx.consts[*c].clone()),
             TExprKind::Signal(d) => self.read_local(*d, x.span),
             TExprKind::Hier(_) => Err(ConstError::NotConstant(x.span)),
+            TExprKind::Select { .. } => Err(ConstError::NotConstant(x.span)),
             _ => Err(ConstError::Diagnosed),
         }
     }
@@ -252,235 +488,9 @@ impl Ev<'_, '_> {
     fn eval_other(&mut self, e: TExprId) -> R<ConstValue> {
         let x = &self.cx.texprs[e];
         match &x.kind {
-            TExprKind::Unary { op, arg } => self.eval_unary(*op, *arg, x.ty),
-            TExprKind::Shift { op, value, amount } => self.eval_shift(*op, *value, *amount, x.ty),
-            TExprKind::Pow { base, exp } => self.eval_pow(*base, *exp, x.ty),
-            TExprKind::Compare {
-                op,
-                lhs,
-                rhs,
-                signed,
-            } => self.eval_compare(*op, *lhs, *rhs, *signed),
-            TExprKind::Logical { op, lhs, rhs } => self.eval_logical(*op, *lhs, *rhs),
-            TExprKind::LogNot { arg } => self.eval_lognot(*arg),
-            TExprKind::Reduce { op, arg } => self.eval_reduce(*op, *arg),
-            TExprKind::Cond { c, t, e } => self.eval_cond(*c, *t, *e, x.ty),
-            TExprKind::Concat(items) => self.eval_concat(items, 1, x.ty),
-            TExprKind::Repl { count, items } => self.eval_concat(items, *count, x.ty),
-            TExprKind::Select { base, sel } => self.eval_select(*base, *sel, x.ty, x.span),
-            TExprKind::MinTypMax { chosen } => self.eval(*chosen),
             TExprKind::SysCall { func, args } => self.eval_sys(*func, args, x.ty, x.span),
             _ => Err(ConstError::Diagnosed),
         }
-    }
-
-    #[inline(never)]
-    fn eval_constant(&self, c: crate::typeck::ConstId) -> R<ConstValue> {
-        Ok(self.cx.consts[c].clone())
-    }
-
-    #[inline(never)]
-    fn eval_lognot(&mut self, arg: TExprId) -> R<ConstValue> {
-        let a = self.eval(arg)?;
-        Ok(ConstValue::int(lv(truth_of(&a).not()), false))
-    }
-
-    #[inline(never)]
-    fn eval_unary(&mut self, op: TUnaryOp, a: TExprId, t: VType) -> R<ConstValue> {
-        if t == VType::Real {
-            let f = self.real(a)?;
-            return Ok(ConstValue::Real(match op {
-                TUnaryOp::Minus => -f,
-                _ => f,
-            }));
-        }
-        let (v, _) = self.int(a)?;
-        let r = match op {
-            TUnaryOp::Plus => v,
-            TUnaryOp::Minus => v.neg(),
-            TUnaryOp::BitNot => !&v,
-        };
-        Ok(self.mk(r, t))
-    }
-
-    #[inline(never)]
-    fn eval_binary(&mut self, e: TExprId) -> R<ConstValue> {
-        let TExprKind::Binary { lhs, rhs, .. } = self.cx.texprs[e].kind else {
-            return Err(ConstError::Diagnosed);
-        };
-        // `?` を使わない (debug ビルドで一時値がフレームを大きくするため)。
-        #[allow(clippy::question_mark)]
-        let a = match self.eval(lhs) {
-            Ok(v) => v,
-            Err(x) => return Err(x),
-        };
-        match self.eval(rhs) {
-            Ok(b) => Ok(binop(&self.cx.texprs[e], a, b)),
-            Err(x) => Err(x),
-        }
-    }
-
-    #[inline(never)]
-    fn eval_shift(&mut self, op: ShiftOp, v: TExprId, a: TExprId, t: VType) -> R<ConstValue> {
-        let w = t.width().unwrap_or(1);
-        let (x, sx) = self.int(v)?;
-        let x = Self::fit(x, w, sx);
-        let (n, _) = self.int(a)?;
-        let r = match op {
-            ShiftOp::Shl | ShiftOp::AShl => x.shl(&n),
-            ShiftOp::Shr => x.shr(&n),
-            ShiftOp::AShr => x.ashr(&n, t.is_signed()),
-        };
-        Ok(self.mk(r, t))
-    }
-
-    #[inline(never)]
-    fn eval_pow(&mut self, b: TExprId, x: TExprId, t: VType) -> R<ConstValue> {
-        if t == VType::Real {
-            let a = self.real(b)?;
-            let e = self.real(x)?;
-            return Ok(ConstValue::Real(a.powf(e)));
-        }
-        let w = t.width().unwrap_or(1);
-        let (a, sa) = self.int(b)?;
-        let a = Self::fit(a, w, sa);
-        let (e, se) = self.int(x)?;
-        let se = se && self.cx.texprs[x].ty.is_signed();
-        Ok(self.mk(a.pow(t.is_signed(), &e, se), t))
-    }
-
-    #[inline(never)]
-    fn eval_compare(&mut self, op: CompareOp, l: TExprId, r: TExprId, s: bool) -> R<ConstValue> {
-        let lt = self.cx.texprs[l].ty;
-        let res = if lt == VType::Real {
-            let a = self.real(l)?;
-            let b = self.real(r)?;
-            let c = match op {
-                CompareOp::Eq | CompareOp::CaseEq => a == b,
-                CompareOp::Ne | CompareOp::CaseNe => a != b,
-                CompareOp::Lt => a < b,
-                CompareOp::Le => a <= b,
-                CompareOp::Gt => a > b,
-                CompareOp::Ge => a >= b,
-            };
-            Logic::from(c)
-        } else {
-            let (a, sa) = self.int(l)?;
-            let (b, sb) = self.int(r)?;
-            let w = a.width().max(b.width());
-            let a = Self::fit(a, w, sa);
-            let b = Self::fit(b, w, sb);
-            match op {
-                CompareOp::Eq => a.logic_eq(&b),
-                CompareOp::Ne => a.logic_ne(&b),
-                CompareOp::CaseEq => Logic::from(a.case_eq(&b)),
-                CompareOp::CaseNe => Logic::from(a.case_ne(&b)),
-                CompareOp::Lt => a.lt(&b, s),
-                CompareOp::Le => a.le(&b, s),
-                CompareOp::Gt => a.gt(&b, s),
-                CompareOp::Ge => a.ge(&b, s),
-            }
-        };
-        Ok(ConstValue::int(lv(res), false))
-    }
-
-    #[inline(never)]
-    fn eval_logical(&mut self, op: LogicalOp, l: TExprId, r: TExprId) -> R<ConstValue> {
-        let a = truth_of(&self.eval(l)?);
-        // §11.4.7: 左が確定で結果が決まれば右を評価しない。
-        match (op, a) {
-            (LogicalOp::And, Logic::L0) => return Ok(ConstValue::int(lv(Logic::L0), false)),
-            (LogicalOp::Or, Logic::L1) => return Ok(ConstValue::int(lv(Logic::L1), false)),
-            _ => {}
-        }
-        let b = truth_of(&self.eval(r)?);
-        let v = match op {
-            LogicalOp::And => a.and(b),
-            LogicalOp::Or => a.or(b),
-        };
-        Ok(ConstValue::int(lv(v), false))
-    }
-
-    #[inline(never)]
-    fn eval_reduce(&mut self, op: ReduceOp, a: TExprId) -> R<ConstValue> {
-        let (v, _) = self.int(a)?;
-        let r = match op {
-            ReduceOp::And => v.reduce_and(),
-            ReduceOp::Nand => v.reduce_nand(),
-            ReduceOp::Or => v.reduce_or(),
-            ReduceOp::Nor => v.reduce_nor(),
-            ReduceOp::Xor => v.reduce_xor(),
-            ReduceOp::Xnor => v.reduce_xnor(),
-        };
-        Ok(ConstValue::int(lv(r), false))
-    }
-
-    #[inline(never)]
-    fn eval_cond(&mut self, c: TExprId, t: TExprId, e: TExprId, ty: VType) -> R<ConstValue> {
-        let cv = truth_of(&self.eval(c)?);
-        match cv {
-            Logic::L1 => self.eval(t),
-            Logic::L0 => self.eval(e),
-            _ => {
-                // §11.4.11: 両方を評価してビットごとに合成 (実数は 0.0。暫定)。
-                if ty == VType::Real {
-                    let _ = self.eval(t)?;
-                    let _ = self.eval(e)?;
-                    return Ok(ConstValue::Real(0.0));
-                }
-                let w = ty.width().unwrap_or(1);
-                let (a, sa) = self.int(t)?;
-                let (b, sb) = self.int(e)?;
-                let a = Self::fit(a, w, sa);
-                let b = Self::fit(b, w, sb);
-                Ok(self.mk(a.cond_merge(&b), ty))
-            }
-        }
-    }
-
-    #[inline(never)]
-    fn eval_concat(&mut self, items: &[TExprId], n: u32, t: VType) -> R<ConstValue> {
-        let mut parts = Vec::with_capacity(items.len());
-        for i in items {
-            parts.push(self.int(*i)?.0);
-        }
-        let refs: Vec<&LogicVec> = parts.iter().collect();
-        let v = LogicVec::concat(&refs);
-        let v = if n == 1 { v } else { v.replicate(n) };
-        Ok(self.mk(v, t))
-    }
-
-    #[inline(never)]
-    fn eval_select(
-        &mut self,
-        base: TExprId,
-        sel: SelectKind,
-        t: VType,
-        span: Span,
-    ) -> R<ConstValue> {
-        match sel {
-            SelectKind::Elem { .. } => Err(ConstError::NotConstant(span)),
-            SelectKind::BitsConst { lo, width } => {
-                let (v, _) = self.int(base)?;
-                Ok(self.mk(v.get_slice(width, Index::Value(lo)), t))
-            }
-            SelectKind::BitsDyn { lo, width } => {
-                let (v, _) = self.int(base)?;
-                let (i, si) = self.int(lo)?;
-                let si = si && self.cx.texprs[lo].ty.is_signed();
-                let idx = i.index_value(si);
-                Ok(self.mk(v.get_slice(width, idx), t))
-            }
-        }
-    }
-
-    #[inline(never)]
-    fn eval_conv(&mut self, e: TExprId) -> R<ConstValue> {
-        let TExprKind::Conv { arg, .. } = self.cx.texprs[e].kind else {
-            return Err(ConstError::Diagnosed);
-        };
-        let v = self.eval(arg)?;
-        Ok(conv(&self.cx.texprs[e], v))
     }
 
     #[inline(never)]
@@ -615,10 +625,7 @@ impl Ev<'_, '_> {
         self.burn(span)?;
         for d in &m.scopes[sd.scope].decls {
             if self.cx.cached_is_array(*d) {
-                return Err(ConstError::Unsupported(
-                    m.decls[*d].span,
-                    "an unpacked array variable",
-                ));
+                return Err(ConstError::Unsupported(m.decls[*d].span, UNSUPPORTED_ARRAY));
             }
         }
         Ok(s)
@@ -670,19 +677,26 @@ impl Ev<'_, '_> {
     fn exec(&mut self, s: StmtId) -> R<()> {
         let st = &self.cx.module.stmts[s];
         self.burn(st.span)?;
-        match &st.kind {
+        // 文の実行はフレームが式の評価より大きいので 2 と数える。
+        if self.depth + 1 >= self.cx.opts.max_eval_depth {
+            return Err(ConstError::DepthExceeded(st.span));
+        }
+        self.depth += 2;
+        let r = match &st.kind {
             StmtKind::Null | StmtKind::SysTask { .. } | StmtKind::ExprStmt(_) => Ok(()),
             StmtKind::Block { par, stmts, .. } => self.exec_block(*par, stmts, st.span),
             StmtKind::If { arms, else_stmt } => self.exec_if(arms, *else_stmt, st.span),
             StmtKind::Error => Err(ConstError::Diagnosed),
             _ => self.exec_other(s),
-        }
+        };
+        self.depth -= 2;
+        r
     }
 
     #[inline(never)]
-    fn exec_block(&mut self, par: bool, stmts: &[StmtId], span: Span) -> R<()> {
+    fn exec_block(&mut self, par: bool, stmts: &[StmtId], _span: Span) -> R<()> {
         if par {
-            return Err(ConstError::Unsupported(span, "`fork`"));
+            return Err(ConstError::Diagnosed); // 関数の中の fork は SM0016 (T10) 済み
         }
         for x in stmts {
             self.exec(*x)?;
@@ -720,10 +734,8 @@ impl Ev<'_, '_> {
                 timing,
             } => {
                 if *nonblocking || timing.is_some() {
-                    return Err(ConstError::Unsupported(
-                        st.span,
-                        "a nonblocking or delayed assignment",
-                    ));
+                    // 関数の中の NBA (UN0217)・代入内遅延 (SM0016) は lowering (T10) が診断済み。
+                    return Err(ConstError::Diagnosed);
                 }
                 self.exec_assign(*lhs, *rhs, st.span)
             }
@@ -732,11 +744,12 @@ impl Ev<'_, '_> {
             | StmtKind::While { .. }
             | StmtKind::Repeat { .. }
             | StmtKind::Forever { .. } => self.exec_loop(s),
-            StmtKind::Timed { .. } | StmtKind::Wait { .. } => {
-                Err(ConstError::Unsupported(st.span, "a timing control"))
-            }
-            StmtKind::Trigger { .. } => Err(ConstError::Unsupported(st.span, "an event trigger")),
-            StmtKind::TaskCall { .. } => Err(ConstError::Unsupported(st.span, "a task call")),
+            // 関数の中のタイミング制御 (SM0016)・`->` (UN0217)・タスク呼び出し (SM0017) は lowering
+            // (T10) が診断済み。重ねて診断しない。
+            StmtKind::Timed { .. }
+            | StmtKind::Wait { .. }
+            | StmtKind::Trigger { .. }
+            | StmtKind::TaskCall { .. } => Err(ConstError::Diagnosed),
             _ => Ok(()),
         }
     }
@@ -926,6 +939,252 @@ impl Ev<'_, '_> {
             _ => Err(ConstError::Unsupported(x.span, "this assignment target")),
         }
     }
+}
+
+/// `eval` の振り分け。
+#[derive(Clone, Copy)]
+enum Shape {
+    Two,
+    One,
+    Leaf,
+    Call,
+    Other,
+}
+
+fn shape(k: &TExprKind) -> Shape {
+    match k {
+        TExprKind::Binary { .. }
+        | TExprKind::Shift { .. }
+        | TExprKind::Pow { .. }
+        | TExprKind::Compare { .. }
+        | TExprKind::Select {
+            sel: SelectKind::BitsDyn { .. },
+            ..
+        } => Shape::Two,
+        TExprKind::Unary { .. }
+        | TExprKind::LogNot { .. }
+        | TExprKind::Reduce { .. }
+        | TExprKind::Conv { .. }
+        | TExprKind::MinTypMax { .. }
+        | TExprKind::Select {
+            sel: SelectKind::BitsConst { .. },
+            ..
+        } => Shape::One,
+        TExprKind::Const(_)
+        | TExprKind::Signal(_)
+        | TExprKind::Hier(_)
+        | TExprKind::Error
+        | TExprKind::Select { .. } => Shape::Leaf,
+        TExprKind::Call { .. } => Shape::Call,
+        _ => Shape::Other,
+    }
+}
+
+fn operands2(k: &TExprKind) -> (TExprId, TExprId) {
+    match *k {
+        TExprKind::Binary { lhs, rhs, .. } | TExprKind::Compare { lhs, rhs, .. } => (lhs, rhs),
+        TExprKind::Shift { value, amount, .. } => (value, amount),
+        TExprKind::Pow { base, exp } => (base, exp),
+        TExprKind::Select {
+            base,
+            sel: SelectKind::BitsDyn { lo, .. },
+        } => (base, lo),
+        _ => unreachable!("operands2"),
+    }
+}
+
+fn operand1(k: &TExprKind) -> TExprId {
+    match *k {
+        TExprKind::Unary { arg, .. }
+        | TExprKind::LogNot { arg }
+        | TExprKind::Reduce { arg, .. }
+        | TExprKind::Conv { arg, .. }
+        | TExprKind::MinTypMax { chosen: arg }
+        | TExprKind::Select { base: arg, .. } => arg,
+        _ => unreachable!("operand1"),
+    }
+}
+
+/// 整数の値 (実数は X とみなす。型検査済みなので起きない)。
+fn int_of(v: &ConstValue, w: u32) -> (LogicVec, bool) {
+    v.as_logic()
+        .unwrap_or_else(|| (LogicVec::filled(w.max(1), Logic::X), false))
+}
+
+fn real_of(v: &ConstValue) -> f64 {
+    match v {
+        ConstValue::Real(f) => *f,
+        o => o.as_logic().map_or(0.0, |(v, s)| v.to_f64(s)),
+    }
+}
+
+/// 型 `t` の整数の値にする (幅が型と違っても panic しないよう合わせる)。
+fn mk_int(v: LogicVec, t: VType) -> ConstValue {
+    match t {
+        VType::Int { width, signed, .. } => {
+            let v = if v.width() == width {
+                v
+            } else {
+                v.resize(width, signed)
+            };
+            ConstValue::Int { v, signed }
+        }
+        VType::Real => ConstValue::Real(v.to_f64(false)),
+        _ => ConstValue::Int { v, signed: false },
+    }
+}
+
+fn fit_to(v: LogicVec, w: u32, s: bool) -> LogicVec {
+    if v.width() == w { v } else { v.resize(w, s) }
+}
+
+/// 1 オペランドの演算 (オペランドは評価済み)。
+#[inline(never)]
+fn apply1(cx: &TyCx<'_>, e: TExprId, v: ConstValue) -> R<ConstValue> {
+    let x = &cx.texprs[e];
+    let t = x.ty;
+    let w = t.width().unwrap_or(1);
+    Ok(match x.kind {
+        TExprKind::Unary { op, .. } => {
+            if t == VType::Real {
+                let f = real_of(&v);
+                ConstValue::Real(if op == TUnaryOp::Minus { -f } else { f })
+            } else {
+                let a = fit_to(int_of(&v, w).0, w, false);
+                mk_int(
+                    match op {
+                        TUnaryOp::Plus => a,
+                        TUnaryOp::Minus => a.neg(),
+                        TUnaryOp::BitNot => !&a,
+                    },
+                    t,
+                )
+            }
+        }
+        TExprKind::LogNot { .. } => ConstValue::int(lv(truth_of(&v).not()), false),
+        TExprKind::Reduce { op, .. } => {
+            let a = int_of(&v, 1).0;
+            let r = match op {
+                ReduceOp::And => a.reduce_and(),
+                ReduceOp::Nand => a.reduce_nand(),
+                ReduceOp::Or => a.reduce_or(),
+                ReduceOp::Nor => a.reduce_nor(),
+                ReduceOp::Xor => a.reduce_xor(),
+                ReduceOp::Xnor => a.reduce_xnor(),
+            };
+            ConstValue::int(lv(r), false)
+        }
+        TExprKind::Conv { .. } => conv(x, v),
+        TExprKind::MinTypMax { .. } => v,
+        TExprKind::Select {
+            sel: SelectKind::BitsConst { lo, width },
+            ..
+        } => mk_int(int_of(&v, 1).0.get_slice(width, Index::Value(lo)), t),
+        _ => return Err(ConstError::Diagnosed),
+    })
+}
+
+/// 2 オペランドの演算 (オペランドは評価済み)。
+#[inline(never)]
+fn apply2(cx: &TyCx<'_>, e: TExprId, a: ConstValue, b: ConstValue) -> R<ConstValue> {
+    let x = &cx.texprs[e];
+    let t = x.ty;
+    let w = t.width().unwrap_or(1);
+    Ok(match x.kind {
+        TExprKind::Binary { .. } => binop(x, a, b),
+        TExprKind::Shift { op, .. } => {
+            let (v, sv) = int_of(&a, w);
+            let v = fit_to(v, w, sv);
+            let n = int_of(&b, 1).0;
+            mk_int(
+                match op {
+                    ShiftOp::Shl | ShiftOp::AShl => v.shl(&n),
+                    ShiftOp::Shr => v.shr(&n),
+                    ShiftOp::AShr => v.ashr(&n, t.is_signed()),
+                },
+                t,
+            )
+        }
+        TExprKind::Pow { exp, .. } => {
+            if t == VType::Real {
+                ConstValue::Real(real_of(&a).powf(real_of(&b)))
+            } else {
+                let (v, sv) = int_of(&a, w);
+                let v = fit_to(v, w, sv);
+                let (n, sn) = int_of(&b, 1);
+                let sn = sn && cx.texprs[exp].ty.is_signed();
+                mk_int(v.pow(t.is_signed(), &n, sn), t)
+            }
+        }
+        TExprKind::Compare {
+            op, lhs, signed, ..
+        } => compare(op, cx.texprs[lhs].ty, signed, &a, &b),
+        TExprKind::Select {
+            sel: SelectKind::BitsDyn { lo, width },
+            ..
+        } => {
+            let v = int_of(&a, 1).0;
+            let (i, si) = int_of(&b, 1);
+            let si = si && cx.texprs[lo].ty.is_signed();
+            mk_int(v.get_slice(width, i.index_value(si)), t)
+        }
+        _ => return Err(ConstError::Diagnosed),
+    })
+}
+
+/// 比較 (§11.4.4、§11.4.5)。
+#[inline(never)]
+fn compare(op: CompareOp, lt: VType, s: bool, a: &ConstValue, b: &ConstValue) -> ConstValue {
+    let res = if lt == VType::Real {
+        let (a, b) = (real_of(a), real_of(b));
+        Logic::from(match op {
+            CompareOp::Eq | CompareOp::CaseEq => a == b,
+            CompareOp::Ne | CompareOp::CaseNe => a != b,
+            CompareOp::Lt => a < b,
+            CompareOp::Le => a <= b,
+            CompareOp::Gt => a > b,
+            CompareOp::Ge => a >= b,
+        })
+    } else {
+        let (a, sa) = int_of(a, 1);
+        let (b, sb) = int_of(b, 1);
+        let w = a.width().max(b.width());
+        let a = fit_to(a, w, sa);
+        let b = fit_to(b, w, sb);
+        match op {
+            CompareOp::Eq => a.logic_eq(&b),
+            CompareOp::Ne => a.logic_ne(&b),
+            CompareOp::CaseEq => Logic::from(a.case_eq(&b)),
+            CompareOp::CaseNe => Logic::from(a.case_ne(&b)),
+            CompareOp::Lt => a.lt(&b, s),
+            CompareOp::Le => a.le(&b, s),
+            CompareOp::Gt => a.gt(&b, s),
+            CompareOp::Ge => a.ge(&b, s),
+        }
+    };
+    ConstValue::int(lv(res), false)
+}
+
+fn logical(op: LogicalOp, a: Logic, b: &ConstValue) -> ConstValue {
+    let b = truth_of(b);
+    ConstValue::int(
+        lv(match op {
+            LogicalOp::And => a.and(b),
+            LogicalOp::Or => a.or(b),
+        }),
+        false,
+    )
+}
+
+/// `?:` の条件が X/Z のときの合成 (§11.4.11)。実数は 0.0 (暫定)。
+fn cond_merge(a: ConstValue, b: ConstValue, ty: VType) -> ConstValue {
+    if ty == VType::Real {
+        return ConstValue::Real(0.0);
+    }
+    let w = ty.width().unwrap_or(1);
+    let (a, sa) = int_of(&a, w);
+    let (b, sb) = int_of(&b, w);
+    mk_int(fit_to(a, w, sa).cond_merge(&fit_to(b, w, sb)), ty)
 }
 
 /// 変換 (plan.md §4.3 の `ConvKind`)。オペランドは評価済み。

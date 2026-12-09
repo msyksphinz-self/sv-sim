@@ -33,7 +33,8 @@ fn param_arith() {
     });
 }
 
-/// §6.20.2: 範囲付きのパラメータはその範囲 (符号なし)。値を切り詰めて警告 (SM0122)。
+/// §6.20.2: 範囲付きのパラメータはその範囲 (符号なし)。値を切り詰める。切り詰めの警告 (SM0122) は lint の
+/// ときだけ。
 #[test]
 fn param_range_truncates() {
     let l = lower("module m; parameter [3:0] P = 5'h1f; endmodule");
@@ -41,6 +42,9 @@ fn param_range_truncates() {
         let (v, t) = param(cx, &l, "P");
         assert_eq!(int_of(&v), 15);
         assert_eq!(t, svsim_mir::VType::int(4, false, true));
+        assert!(ty_codes(cx).is_empty());
+    });
+    with_typeck_opts(&l, "m", lint_opts(), |cx| {
         assert_eq!(ty_codes(cx), vec!["SM0122"]);
     });
 }
@@ -289,6 +293,73 @@ fn matches_logic_layer3() {
     let l = lower(&format!("module m;\n{decls}endmodule\n"));
     l.assert_clean();
     with_typeck(&l, "m", |cx| {
+        for (k, w) in want.iter().enumerate() {
+            let (v, _) = param(cx, &l, &format!("P{k}"));
+            assert_eq!(v.as_logic().unwrap().0, *w, "P{k}");
+        }
+    });
+}
+
+/// TC47 の性質テストの拡張: 符号付き ('sb)、X/Z を含むオペランド、比較、`>>>`、`**` (§11.4、§11.8.1、
+/// §11.8.2)。期待値は svsim-logic の層 3 で、規則どおりの幅・符号に揃えてから計算する。
+#[test]
+fn matches_logic_layer3_signed_xz() {
+    let ops = ["+", "*", "&", "<", "==", "===", ">=", ">>>", "**", "/"];
+    let mut seed: u64 = 0x0bad_cafe_1234_5678;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut decls = String::new();
+    let mut want = Vec::new();
+    for k in 0..1000 {
+        let operand = |next: &mut dyn FnMut() -> u64| {
+            let w = (next() % 40 + 1) as u32;
+            let signed = next().is_multiple_of(2);
+            let xz = next().is_multiple_of(4);
+            let bits: String = (0..w)
+                .map(|_| match next() % 16 {
+                    0 if xz => 'x',
+                    1 if xz => 'z',
+                    n if n % 2 == 0 => '0',
+                    _ => '1',
+                })
+                .collect();
+            let lit = format!("{w}'{}b{bits}", if signed { "s" } else { "" });
+            (lit, LogicVec::from_bits_str(&bits).unwrap(), signed)
+        };
+        let (la, a, sa) = operand(&mut next);
+        let (lb, b, sb) = operand(&mut next);
+        let op = ops[(next() % ops.len() as u64) as usize];
+        decls.push_str(&format!("localparam P{k} = {la} {op} {lb};\n"));
+        let (w1, w2) = (a.width(), b.width());
+        let both = sa && sb;
+        let r = match op {
+            ">>>" => a.ashr(&b, sa),
+            "**" => a.pow(sa, &b, sb),
+            _ => {
+                let w = w1.max(w2);
+                let (x, y) = (a.resize(w, both), b.resize(w, both));
+                match op {
+                    "+" => x.add(&y),
+                    "*" => x.mul(&y),
+                    "&" => x.and(&y),
+                    "/" => x.div(&y, both),
+                    "<" => LogicVec::from(x.lt(&y, both)),
+                    "==" => LogicVec::from(x.logic_eq(&y)),
+                    "===" => LogicVec::from(svsim_logic::Logic::from(x.case_eq(&y))),
+                    _ => LogicVec::from(x.ge(&y, both)),
+                }
+            }
+        };
+        want.push(r);
+    }
+    let l = lower(&format!("module m;\n{decls}endmodule\n"));
+    l.assert_clean();
+    with_typeck(&l, "m", |cx| {
+        assert!(ty_codes(cx).is_empty(), "{:?}", ty_codes(cx));
         for (k, w) in want.iter().enumerate() {
             let (v, _) = param(cx, &l, &format!("P{k}"));
             assert_eq!(v.as_logic().unwrap().0, *w, "P{k}");

@@ -118,6 +118,36 @@ fn m10_real() {
     );
 }
 
+/// M2 の値: `l8 = 8'bx` なら `b8 + l8` は全ビット X (4 値で評価する)。
+#[test]
+fn m2_value_all_x() {
+    let l = lower(
+        "module m; localparam [7:0] L = 8'bx; reg [7:0] b8; initial $display(b8 + L); endmodule",
+    );
+    let md = l.module("m");
+    let mut cx = TyCx::new(md, &l.interner, &NoHier, TyOptions::default());
+    let (d, _) = l.decl(md, "b8");
+    cx.set_decl_type(d, DeclType::scalar(VType::int(8, false, false)));
+    typeck_module(&mut cx);
+    let r = stmt_roots(&cx)[0];
+    assert_eq!(
+        texpr_str(&cx, &l.interner, r),
+        "add:u8(to4:u8(b8:u8'), c:u8)"
+    );
+    // b8 は信号なので定数ではない。同じ形の式を定数だけで作って値を確かめる。
+    let l = lower(
+        "module m; localparam [7:0] L = 8'bx, B = 8'd3; reg [7:0] y; initial y = B + L; endmodule",
+    );
+    let md = l.module("m");
+    let mut cx = TyCx::new(md, &l.interner, &NoHier, TyOptions::default());
+    typeck_module(&mut cx);
+    let r = stmt_roots(&cx)[0];
+    match eval_const(&cx, r).unwrap() {
+        ConstValue::Int { v, .. } => assert_eq!(v.to_bits_string(), "xxxxxxxx"),
+        o => panic!("{o:?}"),
+    }
+}
+
 /// 値: X は ToTwoState で 0 になる (M6 の `l8 = 8'b1x0z_1100` → `8'b1000_1100`)。
 #[test]
 fn to_two_state_value() {

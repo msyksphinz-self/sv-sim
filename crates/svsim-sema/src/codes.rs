@@ -86,17 +86,22 @@ pub const SM0111: DiagCode = DiagCode("SM0111");
 /// イベント式・イベントの起動の誤り (実数・名前付きイベントの `posedge`/`negedge`、`->` の対象が
 /// 名前付きイベントでない。§9.4.2、§15.5.1)。
 pub const SM0112: DiagCode = DiagCode("SM0112");
-/// 表示系のシステムタスクの書式の誤り (変換指定の誤り、引数の不足。§21.2.1。暫定でエラー)。
+/// 警告: 表示系のシステムタスクの書式の誤り (変換指定の誤り、引数の不足。§21.2.1。[要VCS確認 V-53])。
 pub const SM0113: DiagCode = DiagCode("SM0113");
 /// 階層名の型が分からない (エラボが解決できなかった。§23.6)。
 pub const SM0114: DiagCode = DiagCode("SM0114");
 /// 型の誤り (実数・イベントに packed の範囲、イベントへの代入など。§6.12、§6.17)。
 pub const SM0115: DiagCode = DiagCode("SM0115");
+/// パラメータの値が自分自身に依存する (定数関数を経由するものを含む。§6.20.2、§11.2.1)。
+pub const SM0116: DiagCode = DiagCode("SM0116");
+/// 連結・複製の要素にサイズなしの定数 (`{1, a}`。§11.4.12。[要VCS確認 V-54])。
+pub const SM0117: DiagCode = DiagCode("SM0117");
 /// 警告: サイズ付きリテラルの値がサイズに収まらず切り詰めた (§5.7.1。暫定 [V-18])。
 pub const SM0120: DiagCode = DiagCode("SM0120");
 /// 警告: サイズなしリテラルが 32 ビットを超えた (§5.7.1。暫定 [V-11])。
 pub const SM0121: DiagCode = DiagCode("SM0121");
 /// 警告: 代入で右辺が左辺の幅に切り詰められる (§11.6.1、§10.7。右辺が演算を含まない形のときだけ。暫定)。
+/// lint 相当なので `TyOptions::lint` が真のときだけ出す (VCS は既定で出さない)。
 pub const SM0122: DiagCode = DiagCode("SM0122");
 /// 警告: ポートの接続の幅が違う (§23.3.3)。
 pub const SM0123: DiagCode = DiagCode("SM0123");
@@ -145,6 +150,9 @@ pub const UN0217: DiagCode = DiagCode("UN0217");
 /// M1 で実行しない書式の変換指定 (`%v %u %z %l %p` 等。§21.2.1。M3)。
 pub const UN0218: DiagCode = DiagCode("UN0218");
 
+/// 定数関数の局所の unpacked 配列 (§13.4.3。M3)。
+pub const UN0219: DiagCode = DiagCode("UN0219");
+
 /// この crate の全診断コード。一意性は svsim-driver の単体テストで全 crate の表を集めて検査する (plan.md §2.7)。
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
@@ -154,6 +162,7 @@ pub const ALL: &[DiagCode] = &[
     UN0202, UN0203, UN0204, UN0205, UN0206, UN0207, UN0208, UN0209, UN0210, UN0211, UN0212, UN0213,
     UN0214, UN0215, UN0216, UN0217, UN0218, SM0101, SM0102, SM0103, SM0104, SM0105, SM0106, SM0107,
     SM0108, SM0109, SM0110, SM0111, SM0112, SM0113, SM0114, SM0115, SM0120, SM0121, SM0122, SM0123,
+    SM0116, SM0117, UN0219,
 ];
 
 #[cfg(test)]

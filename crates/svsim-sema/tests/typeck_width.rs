@@ -177,15 +177,21 @@ fn w31_w34_assign_context() {
     check("b = {sa};", "zext:u16(cat:u8(sa:s8))");
 }
 
-/// 代入の切り詰めは `trunc` (§11.6.1、手順 5)。
+/// 代入の切り詰めは `trunc` (§11.6.1、手順 5)。警告 SM0122 は lint のときだけ (VCS 互換)。
 #[test]
 fn assign_truncation_node() {
     let (v, c) = rows("c4 = a;");
     assert_eq!(v, vec!["trunc:u4(a:u8)"]);
-    assert_eq!(c, vec!["SM0122"]);
-    // 演算を含む右辺は警告しない (暫定)。
-    let (_, c) = rows("c4 = c4 + 1;");
     assert!(c.is_empty(), "{c:?}");
+    let lint = |stmt: &str| {
+        let l = lower(&format!(
+            "module m; {DECLS}\ninitial begin {stmt} end\nendmodule\n"
+        ));
+        with_typeck_opts(&l, "m", lint_opts(), |cx| ty_codes(cx))
+    };
+    assert_eq!(lint("c4 = a;"), vec!["SM0122"]);
+    // 演算を含む右辺は警告しない (暫定)。
+    assert!(lint("c4 = c4 + 1;").is_empty());
 }
 
 /// W29〜W34 の値 (定数で同じ式を作り、consteval で評価する)。

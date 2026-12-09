@@ -24,8 +24,9 @@ impl Bounds {
     }
 
     /// 要素数 (ビット数) `|left - right| + 1`。
+    /// `[i64::MIN : i64::MAX]` のように `u64` に収まらなければ `u64::MAX` (呼び出し側が幅の上限で弾く)。
     pub fn len(self) -> u64 {
-        self.left.abs_diff(self.right) + 1
+        self.left.abs_diff(self.right).saturating_add(1)
     }
 
     /// 要素数は常に 1 以上 (`is_empty` は常に偽。clippy の約束のため)。
@@ -218,5 +219,7 @@ mod tests {
         assert_eq!(o.offset_of(3), 0);
         assert_eq!(o.len(), 8);
         assert!(o.contains(10) && !o.contains(2));
+        // 桁あふれしない。
+        assert_eq!(Bounds::new(i64::MIN, i64::MAX).len(), u64::MAX);
     }
 }

@@ -46,7 +46,7 @@ fn unsized_wide_v11() {
 fn literal_too_wide() {
     assert_eq!(codes("reg a;", "a = 16777217'h0;"), vec!["SM0106"]);
     assert_eq!(codes("reg a;", "a = 0'h0;"), vec!["SM0106"]);
-    assert!(codes("reg a;", "a = 16777216'h0;").contains(&"SM0122"));
+    assert!(codes("reg a;", "a = 16777216'h0;").is_empty());
 }
 
 /// 宣言の幅 > MAX_WIDTH は SM0106。

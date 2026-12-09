@@ -1725,10 +1725,17 @@ impl Cx<'_> {
                         _ => {}
                     }
                 }
-                match (base, digits) {
-                    (Some(base), Some(digits)) => {
+                match (base, digits, size) {
+                    (Some(base), Some(digits), size) => {
                         ExprKind::IntLit(Box::new(IntLit::Based { size, base, digits }))
                     }
+                    // 遅延 `#` の直下の `IntSize` 1 トークン (`#1 'h5` の `1`。M1-T6e)。値は 10 進の
+                    // 符号なし整数 (unsigned_number、A.8.7) なので、サイズなしの `'d` として読む。
+                    (None, None, Some(size)) => ExprKind::IntLit(Box::new(IntLit::Based {
+                        size: None,
+                        base: "'d".into(),
+                        digits: size,
+                    })),
                     _ => ExprKind::Error,
                 }
             }
