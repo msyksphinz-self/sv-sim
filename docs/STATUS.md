@@ -65,7 +65,8 @@
 | M1-T15b | インタプリタ (2) 呼び出し・fork・run_func (波6) | implementer | done |
 | M1-T17 | VCD (波6) | implementer | done |
 | M1-T7 | driver/cli/コーパス runner (M1a 部分)、段階判定 (波7、M1-T7-fix 済み) | implementer | done |
-| M1-T20 | ivtest のマニフェストとアダプタ、Preprocess/Parse の計測 (波8) | implementer | doing |
+| M1-T20 | ivtest のマニフェストとアダプタ、Preprocess/Parse の計測 (波8) | implementer | done |
+| M1-T6e | ivtest の Parse の Fail 17 件の調査とパーサ修正 | implementer | doing |
 | M1-T6d | 空の `;` 項目の受理 (S-1 の Unexpected 2 件) | implementer | done |
 | M1-T11 | 型検査・定数評価 (波7) | implementer | doing |
 | M1-T12〜T20 | 波8〜12 (plan.md §13.2) | implementer | todo |
@@ -211,6 +212,8 @@
 | 2026-12-09 | 作業時間の変更 | エージェント作業は JST 03:00〜20:00 (以前の 02:00〜08:00 を置き換え)。21:00 以降のユーザの作業のためにトークンを残す: 16:00 以降は新しいエージェントを起動せず、19:30 までに止める | ユーザ |
 | 2026-12-10 | T7-fix | 取り込み済み。include の拒否は PP0016 (入力ファイルは DR0007)。`` `include "/dev/null"`` だけはチェックアウト外でも許可 (sv-tests 5.6.4 で使用)。`+systemverilogext+` はフロントエンドのスレッドのスレッドローカルで実現 (preproc の default_keywords が関数ポインタのため) → バックログ: default_keywords をクロージャにして置き換える。S-1 は 129/154 (83.8%)。corpus-parse CI ジョブは未実行 (初回の workflow_dispatch で jq・rev 取り出し・成果物を確認、プッシュ後) | マネージャ |
 | 2026-12-10 | マクロ注記の近似 | 同じマクロを複数回使い 2 回目以降の展開の中でだけエラーが出ると、注記が 1 回目の使用位置を指す。直すには svsim-syntax のパーサの診断にトークンの位置を持たせる (後続) | マネージャ |
+| 2026-12-10 | T20 | 取り込み済み。ivtest 1769 ケース (normal 1517、CE 227、CO 24、RE 1)、Skipped 6 (SV 世代 3、-f/-y 3)。Preprocess AsExpected 1754/1769、Parse 1669/1769 (94.3%)、panic 0・Timeout 0。ライセンス GPL-2.0-or-later (取得のみ)。上流の一覧に重複 2 件 → CI では discover --strict を使わず --expect-count 1769。`-D__ICARUS_UNSIZED__` は付けない | マネージャ |
+| 2026-12-10 | T18 への申し送り (T20) | ivtest の Skipped は discover の meta["skip"] と SkipMarked で実現し main.rs で Preprocess の runner を包んでいる。T18 で runners::pipeline() の中に移す (UVM の判定と一般化)。Simulate では meta["plusargs"] を使う | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
