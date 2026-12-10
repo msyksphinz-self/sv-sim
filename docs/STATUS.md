@@ -72,7 +72,8 @@
 | M1-T12 | エラボレーション (波8、M1-T12-fix 済み) | implementer | done |
 | M1-T14b | MIR 生成 (1) インスタンス側 (波9、M1-T14b-fix 済み) | implementer | done |
 | M1-T14c | MIR 生成 (2) 本体側 (波10) | implementer | doing |
-| M1-T18〜T19 | 波11〜12 (plan.md §13.2) | implementer | todo |
+| M1-T18 | driver の完成 (エラボ〜実行、cli run/elab/mir、コーパスの Elaborate/Simulate runner)。T14c の統合までは本体生成の呼び出しを 1 か所の空の関数にしておく | implementer | doing |
+| M1-T19 | 設計集の差分テスト (波12) | implementer | todo |
 | M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
 | M1-TR | テスト実行 | test-runner | todo |
 
