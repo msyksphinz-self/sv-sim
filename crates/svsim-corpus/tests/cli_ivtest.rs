@@ -133,8 +133,8 @@ fn ivtest_discover_and_run() {
         "SystemVerilog test (-g2005-sv)"
     );
 
-    // run: Skipped の印のケースは Preprocess で Skipped、それ以外は Preprocess/Parse を実行し、
-    // Elaborate 以降は runner が無いので NotImplemented。Compare は作らない (Q-4)
+    // run: Skipped の印のケースは Preprocess で Skipped、それ以外は target まで実行する
+    // (M1-T18 で Elaborate/Simulate の runner を足した)。Compare は作らない (Q-4)
     let out = t.join("out");
     let o = run(t, &m, &["run", "iv", "--out", out.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
@@ -160,17 +160,26 @@ fn ivtest_discover_and_run() {
             .collect()
     };
     let p = |a: &str, b: &str| (a.to_string(), b.to_string());
-    for id in ["iv/ok", "iv/co", "iv/re", "iv/inc"] {
+    for id in ["iv/ok", "iv/re", "iv/inc"] {
         assert_eq!(
             stages(id),
             [
                 p("Preprocess", "Pass"),
                 p("Parse", "Pass"),
-                p("Elaborate", "NotImplemented")
+                p("Elaborate", "Pass"),
+                p("Simulate", "Pass")
             ],
             "{id}"
         );
     }
+    assert_eq!(
+        stages("iv/co"),
+        [
+            p("Preprocess", "Pass"),
+            p("Parse", "Pass"),
+            p("Elaborate", "Pass")
+        ]
+    );
     for (id, reason) in [
         ("iv/sv", "SystemVerilog test (-g2005-sv)"),
         ("iv/lib", "unsupported iverilog option `-yivltests`"),

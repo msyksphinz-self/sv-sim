@@ -15,18 +15,31 @@
 //!    次の段階に進まず、件数を `DR0006` の注記 1 件で報告する。
 //!
 //! # スタック (plan.md §7.1、N-5)
-//! 全体を [`FrontendConfig::stack_size`] (既定 [`DEFAULT_STACK_SIZE`] = 256 MiB) のスタックのスレッドで
-//! 実行し、並列パースのワーカーも同じ大きさにする。スタックは仮想メモリの予約なので、実際に使った分しか
-//! 物理メモリを消費しない。
+//! 全体を [`FrontendConfig::stack_size`] (既定 [`DEFAULT_STACK_SIZE`] = 32 MiB) のスタックのスレッドで
+//! 実行し、並列パースのワーカーも同じ大きさにする。sema 以降 ([`mod@crate::compile`]) も同じ大きさのスレッドで
+//! 実行する。スタックは仮想メモリの予約なので、実際に使った分しか物理メモリを消費しない。
 //!
 //! 大きさは定数 [`DEFAULT_STACK_SIZE`] の 1 か所で決める (cli・コーパスの runner・テストはすべてこれを使う)。
-//! 根拠 (M1-T7 の時点、debug ビルド、`tests/depth.rs` の `stack_probe` で driver の読み込み〜パースを
-//! 通る最小のスタックを 128/256/512/1024/1536/2048 KiB で探した): `max_expr_depth` (2048) ちょうどの
-//! 左結合の連鎖は 128 KiB 以下 (Pratt のループ)、括弧 256 段と連鎖の組み合わせは 1 MiB 以下、
-//! `max_nesting` (512) ちょうどの呼び出しの入れ子 `f(f(...))` (パーサの最悪の形) は 1.5 MiB 以下。
-//! sema の lowering は上限の式で最大 952 KiB (M1-T10-fix 後の測定、debug。マネージャからの情報)。typeck・consteval・elab・mirgen も式の木を再帰でたどるので、M1b (M1-T18) で
-//! 全段を通して測り直し、「全段の最大の 8 倍以上」(plan.md §7.1) になるようこの定数を決め直す。
-//! 256 MiB は現時点の既知の最大 (パーサの約 1.5 MiB) の 170 倍。
+//! 根拠 (debug ビルド、x86_64 Linux。上限ちょうどの入力を、大きさを変えたスタックのスレッドで通し、
+//! 通る最小の大きさを 16 KiB 刻みの二分探索で求めた。スレッドの起動分を含む):
+//!
+//! | 入力 (上限ちょうど) | 段階 | 必要量 | 測定 |
+//! |---|---|---|---|
+//! | `max_nesting` (512) の呼び出しの入れ子 `f(f(...))` (パーサの最悪の形) | パースまで | 1.5 MiB 以下 | M1-T7 `tests/depth.rs` `stack_probe` |
+//! | 左結合の連鎖 (`max_expr_depth` = 2048) | 全段 | 972 KiB | M1-T18 `compile_stack_probe` 形 0 |
+//! | `?:` の連鎖 / `+` のパラメータ / 実数のパラメータ | 全段 | 908 / 956 / 956 KiB | 形 1〜3 |
+//! | `==` / `&&` の連鎖、パラメータの `==` の連鎖 | 全段 | 1084 / 1147 / 1099 KiB | 形 4、5、7 |
+//! | 選択の入れ子 `a[a[...]]` 510 段 | 全段 | 1211 KiB | 形 6 |
+//! | 括弧 256 段と連鎖 | 全段 | 781 KiB | 形 8 |
+//! | 関数呼び出しの入れ子 510 段 (`assign w = f(f(...))`) | 全段 | 1418 KiB | 形 9 |
+//! | 定数関数の再帰 255 段 | 全段 | 1147 KiB | 形 10 |
+//! | 定数関数の再帰 × 深い本体 (`SM0109` で止まる形) | 型検査 | 1323 KiB | M1-T11 `typeck_stack.rs` |
+//!
+//! 既知の最大は約 1.5 MiB。plan.md §7.1 の「全段の最大の 8 倍以上」は 12 MiB で、MIR の本体側 (M1-T14c)
+//! がまだ無い (式の木を再帰で下ろすので必要量が増える) ことを見込んで、その 2 倍強の 32 MiB にした
+//! (既知の最大の約 21 倍)。`tests/depth.rs` の `full_pipeline_fits_in_an_eighth` が、全段の各形が
+//! `DEFAULT_STACK_SIZE / 8` (4 MiB) のスタックで通ることを確かめる (8 倍の余裕が崩れたら落ちる)。
+//! M1-T14c の統合後に `compile_stack_probe` で測り直し、必要ならこの定数を上げる。
 //!
 //! panic はこの関数の呼び出し元に伝わる (`resume_unwind`)。コーパスの runner は `catch_unwind` で
 //! 捕まえる (plan.md §8.1)。
@@ -50,10 +63,10 @@ use svsim_syntax::token::{ExpnId, TokenStream};
 use crate::codes;
 use crate::options::{DEFAULT_MAX_ERRORS, Options};
 
-/// フロントエンドのスレッドと並列パースのワーカーのスタックの大きさの既定値 (256 MiB。モジュールの doc)。
+/// フロントエンド・コンパイルのスレッドと並列パースのワーカーのスタックの大きさの既定値 (32 MiB)。
 ///
-/// スタックの大きさを決める唯一の場所。sema 以降の段を足したら (M1-T18)、全段の実測から決め直す。
-pub const DEFAULT_STACK_SIZE: usize = 256 << 20;
+/// スタックの大きさを決める唯一の場所。根拠はモジュールの doc (全段の実測の最大 約 1.5 MiB の約 21 倍)。
+pub const DEFAULT_STACK_SIZE: usize = 32 << 20;
 
 /// 入力ファイルの大きさの上限 (この値以上は `DR0002`)。`SourceFile` のオフセットは `u32` (R-24)。
 pub const MAX_FILE_SIZE: u64 = 1 << 32;
@@ -311,6 +324,50 @@ pub fn run_frontend_here(cfg: &FrontendConfig, upto: FrontStage) -> FrontendOutp
         hit_max_errors,
         first_emitted_error,
     }
+}
+
+/// フロントエンドの後から 1 ファイルを読み、プリプロセスしてパースする (`-v`/`-y` のライブラリの
+/// ファイル。M1-T18)。読み込み ([`FrontendConfig::read_hook`]、大きさの検査)・キーワード表
+/// (`+systemverilogext+` 等)・展開の注記は入力ファイルと同じ規則。マクロと指令の状態は入力ファイルから
+/// 引き継がず、ファイルごとに新しいプリプロセッサで読む (`+define+` は効く)。
+///
+/// 読めなければ診断を `sink` に出して `None`。
+pub(crate) fn read_extra_file(
+    cfg: &FrontendConfig,
+    sm: &mut SourceMap,
+    sink: &mut DiagSink,
+    path: &Path,
+) -> Option<(PreprocessedFile, SyntaxTree)> {
+    let text = match read_input(path, cfg.read_hook.as_ref()) {
+        Ok(t) => t,
+        Err(d) => {
+            sink.emit(d);
+            return None;
+        }
+    };
+    let id = sm.add_file(FileOrigin::Disk(path.to_path_buf()), text);
+    let pf = {
+        let mut pp_opts = cfg.preproc.clone();
+        let _ctx = ExtKeywordsCtx::enter(cfg, &mut pp_opts);
+        let mut pp = Preprocessor::new(pp_opts, sm, sink);
+        pp.process_source(id)
+    };
+    let version = keyword_version_for(path, &cfg.ext_keywords, cfg.preproc.default_keywords);
+    let mut d = DiagSink::new();
+    let opts = ParseOptions {
+        keyword_version: version,
+        ..cfg.parse
+    };
+    let tree = parse_file(
+        PreprocessedTokens {
+            file: pf.file,
+            tokens: &pf.tokens,
+        },
+        &opts,
+        &mut d,
+    );
+    attach_expansion_notes(sm, &pf, d, sink);
+    Some((pf, tree))
 }
 
 /// ファイル `path` のキーワード表の版: 拡張子が `exts` にあればその版 (後の指定が優先)、無ければ `base`

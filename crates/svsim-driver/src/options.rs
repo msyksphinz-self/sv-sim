@@ -79,21 +79,15 @@ pub enum DiagFormat {
     Json,
 }
 
-/// スケジューラの実行順 (`--sched-order`、plan.md §6.5 規則 7。M1b で使う)。
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum SchedOrder {
-    /// 既定。
-    #[default]
-    Fifo,
-    /// 逆順。
-    Reverse,
-    /// seed 付きの乱順 (STATUS M1-TP Q-11)。
-    Shuffle(u64),
-}
+pub use svsim_mir::{TimeExp, Timescale};
+/// スケジューラの実行順 (`--sched-order`、plan.md §6.5 規則 7)。runtime の型をそのまま使う
+/// (`fifo`、`reverse`、`shuffle:<seed>`。STATUS M1-TP Q-11)。
+pub use svsim_runtime::SchedOrder;
 
-/// 解釈したオプション (plan.md §7.1)。M1a で使うのはファイル・`+incdir+`・`+define+`・`-sverilog`・
-/// `--diag-format`・`--jobs`・`--max-errors`・`--fuel`・`--trace-includes`・`--dump-cst`。
-/// 残りは M1b (M1-T18) が使う (値は読んで持っておく)。
+/// 解釈したオプション (plan.md §7.1)。フロントエンドが使うのはファイル・`+incdir+`・`+define+`・
+/// `-sverilog`・`--diag-format`・`--jobs`・`--max-errors`・`--fuel`・`--trace-includes`・`--dump-cst`。
+/// エラボ以降 (M1-T18) は `-v`/`-y`/`+libext+`・`-top`・`-timescale=`・`--lint`、実行は plusargs・
+/// `--sched-order`・`--max-delta`・`--max-call-depth`・`--max-frame-words`・`--fuel`・`--vcd`・`--vcd-date`。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Options {
     /// 入力ファイル (指定順)。
@@ -110,8 +104,8 @@ pub struct Options {
     pub libext: Vec<String>,
     /// `-top <name>` / `--top <name>`。
     pub top: Vec<String>,
-    /// `-timescale=<u>/<p>` (綴りのまま。M1b で解釈する)。
-    pub timescale: Option<String>,
+    /// `-timescale=<u>/<p>` (`` `timescale`` の無いモジュールに使う。§3.14.2.3、§22.7)。
+    pub timescale: Option<Timescale>,
     /// `-sverilog`: `.v` も 1800 のキーワード表で読む (plan.md §3.1)。
     pub sverilog: bool,
     /// `-l <logfile>`。
@@ -124,11 +118,15 @@ pub struct Options {
     pub jobs: usize,
     /// `--max-errors` (既定 [`DEFAULT_MAX_ERRORS`])。
     pub max_errors: usize,
-    /// `--fuel` (プリプロセッサとパーサの燃料。無指定ならそれぞれの既定値)。
+    /// `--fuel` (プリプロセッサ・パーサの燃料と、実行の燃料 (命令数)。無指定ならそれぞれの既定値)。
     pub fuel: Option<u64>,
-    /// `--vcd <file>` (M1b)。
+    /// `--vcd <file>`: 設計に `$dumpvars` が無くても全信号の VCD を出す (plan.md §6.7)。
     pub vcd: Option<PathBuf>,
-    /// `--max-delta <n>` (M1b)。
+    /// `--vcd-date`: VCD の `$date` に現在時刻を書く (無指定は決定性のため固定の文字列。plan.md §6.7)。
+    pub vcd_date: bool,
+    /// `--lint`: lint 相当の警告 (代入の切り詰め `SM0122` 等) を出す (STATUS 2026-12-10 の診断の既定)。
+    pub lint: bool,
+    /// `--max-delta <n>` (同じ時刻のデルタの上限。無指定は runtime の既定 10^6。ちょうどまで許す、Q-7)。
     pub max_delta: Option<u64>,
     /// `--max-call-depth <n>` (M1b。既定 10000)。
     pub max_call_depth: u32,
@@ -170,6 +168,8 @@ impl Default for Options {
             max_errors: DEFAULT_MAX_ERRORS,
             fuel: None,
             vcd: None,
+            vcd_date: false,
+            lint: false,
             max_delta: None,
             max_call_depth: 10_000,
             max_frame_words: 1 << 26,
@@ -374,23 +374,18 @@ fn parse_words(
             }
             "--sched-order" => {
                 let v = value(&mut i, ctx)?;
-                o.sched_order = match v.as_str() {
-                    "fifo" => SchedOrder::Fifo,
-                    "reverse" => SchedOrder::Reverse,
-                    s => match s.strip_prefix("shuffle:").map(str::parse::<u64>) {
-                        Some(Ok(seed)) => SchedOrder::Shuffle(seed),
-                        _ => {
-                            return Err(UsageError(format!(
-                                "invalid value `{v}` for --sched-order: expected fifo, reverse or shuffle:<seed>"
-                            )));
-                        }
-                    },
-                };
+                o.sched_order = v.parse::<SchedOrder>().map_err(|_| {
+                    UsageError(format!(
+                        "invalid value `{v}` for --sched-order: expected fifo, reverse or shuffle:<seed>"
+                    ))
+                })?;
             }
             "--trace-includes" if inline.is_none() => o.trace_includes = true,
             "--dump-cst" if inline.is_none() => o.dump_cst = true,
             "--dump-hier" if inline.is_none() => o.dump_hier = true,
             "--dump" if inline.is_none() => o.dump = true,
+            "--lint" if inline.is_none() => o.lint = true,
+            "--vcd-date" if inline.is_none() => o.vcd_date = true,
             "--help" | "-h" if inline.is_none() => o.help = true,
             _ => {
                 if let Some(rest) = a.strip_prefix("+incdir+") {
@@ -422,7 +417,14 @@ fn parse_words(
                 } else if let Some(rest) = a.strip_prefix("+libext+") {
                     o.libext.extend(plus_list(rest).map(str::to_string));
                 } else if let Some(v) = a.strip_prefix("-timescale=") {
-                    o.timescale = Some(v.to_string());
+                    o.timescale = Some(parse_timescale(v).ok_or_else(|| {
+                        UsageError(format!(
+                            "invalid value `{v}` for -timescale{}: expected <unit>/<precision> such as 1ns/1ps \
+                             (1, 10 or 100 followed by s, ms, us, ns, ps or fs; the precision must not be \
+                             coarser than the unit)",
+                            where_(ctx)
+                        ))
+                    })?);
                 } else if is_ignored_flag(a) {
                     out.diags.push(ignored(a, ctx));
                 } else if IGNORED_VCS_OPTIONS_WITH_VALUE.contains(&a) {
@@ -440,6 +442,38 @@ fn parse_words(
         i += 1;
     }
     Ok(())
+}
+
+/// `-timescale=` の値 `<単位>/<精度>` を読む (§22.7: 数は 1、10、100、単位は s ms us ns ps fs。
+/// 精度は単位より粗くない)。`1ns/1ps`、`10 ns / 1 ps` (空白は無視)。
+pub fn parse_timescale(v: &str) -> Option<Timescale> {
+    let compact: String = v.chars().filter(|c| !c.is_whitespace()).collect();
+    let (u, p) = compact.split_once('/')?;
+    let unit = parse_time_value(u)?;
+    let precision = parse_time_value(p)?;
+    (precision <= unit).then_some(Timescale { unit, precision })
+}
+
+/// `1ns`、`10us`、`100s` を 10 のべき (秒) にする。
+fn parse_time_value(s: &str) -> Option<TimeExp> {
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    let (num, unit) = s.split_at(digits);
+    let m = match num {
+        "1" => 0,
+        "10" => 1,
+        "100" => 2,
+        _ => return None,
+    };
+    let e = match unit {
+        "s" => 0,
+        "ms" => -3,
+        "us" => -6,
+        "ns" => -9,
+        "ps" => -12,
+        "fs" => -15,
+        _ => return None,
+    };
+    Some(TimeExp(e + m))
 }
 
 fn ignored(a: &str, ctx: &Ctx<'_>) -> Diagnostic {
@@ -557,7 +591,13 @@ mod tests {
         assert_eq!(o.lib_dirs, [PathBuf::from("libdir")]);
         assert_eq!(o.libext, [".v", ".sv"]);
         assert_eq!(o.top, ["tb", "t2"]);
-        assert_eq!(o.timescale.as_deref(), Some("1ns/1ps"));
+        assert_eq!(
+            o.timescale,
+            Some(Timescale {
+                unit: TimeExp::NS,
+                precision: TimeExp::PS
+            })
+        );
         assert!(o.sverilog);
         assert_eq!(o.log_file, Some(PathBuf::from("run.log")));
         assert_eq!(o.plusargs, ["+my_plusarg=3"]);
@@ -587,6 +627,8 @@ mod tests {
                 "--dump-cst",
                 "--dump-hier",
                 "--dump",
+                "--lint",
+                "--vcd-date",
             ]),
             &no_env,
         )
@@ -596,12 +638,13 @@ mod tests {
         assert_eq!(o.max_errors, 10);
         assert_eq!(o.fuel, Some(99));
         assert_eq!(o.diag_format, DiagFormat::Json);
-        assert_eq!(o.sched_order, SchedOrder::Shuffle(7));
+        assert_eq!(o.sched_order, SchedOrder::Shuffle { seed: 7 });
         assert_eq!(o.max_call_depth, 5);
         assert_eq!(o.max_frame_words, 64);
         assert_eq!(o.max_delta, Some(100));
         assert_eq!(o.vcd, Some(PathBuf::from("w.vcd")));
         assert!(o.trace_includes && o.dump_cst && o.dump_hier && o.dump);
+        assert!(o.lint && o.vcd_date);
         let d = Options::default();
         assert_eq!(d.max_errors, 1000);
         assert_eq!(d.max_call_depth, 10_000);
@@ -799,5 +842,54 @@ mod tests {
             [root.join("sub").join("o.v"), PathBuf::from("i.v")]
         );
         assert_eq!(p.options.incdirs, [PathBuf::from("inc")]);
+    }
+
+    // §22.7: -timescale= の値。数は 1/10/100、単位は s〜fs、精度は単位より粗くない
+    #[test]
+    fn timescale_values() {
+        let ts = |u, p| {
+            Some(Timescale {
+                unit: TimeExp(u),
+                precision: TimeExp(p),
+            })
+        };
+        assert_eq!(parse_timescale("1ns/1ps"), ts(-9, -12));
+        assert_eq!(parse_timescale("10 us / 100 ns"), ts(-5, -7));
+        assert_eq!(parse_timescale("100s/1fs"), ts(2, -15));
+        assert_eq!(parse_timescale("1ns/1ns"), ts(-9, -9));
+        for bad in [
+            "",
+            "1ns",
+            "1ps/1ns",
+            "2ns/1ps",
+            "1xs/1ps",
+            "ns/ps",
+            "1ns/1ps/1fs",
+            "01ns/1ps",
+        ] {
+            assert_eq!(parse_timescale(bad), None, "{bad}");
+            assert!(
+                parse_args(&args(&[&format!("-timescale={bad}")]), &no_env).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    // TC62: --sched-order の値 (runtime の SchedOrder の綴り)
+    #[test]
+    fn sched_order_values() {
+        let p = |v: &str| parse_args(&args(&["--sched-order", v]), &no_env);
+        assert_eq!(p("fifo").unwrap().options.sched_order, SchedOrder::Fifo);
+        assert_eq!(
+            p("reverse").unwrap().options.sched_order,
+            SchedOrder::Reverse
+        );
+        assert_eq!(
+            p("shuffle:42").unwrap().options.sched_order,
+            SchedOrder::Shuffle { seed: 42 }
+        );
+        for bad in ["bogus", "shuffle:", "shuffle:abc", "shuffle:-1"] {
+            assert!(p(bad).is_err(), "{bad}");
+        }
     }
 }

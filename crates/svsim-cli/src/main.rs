@@ -1,6 +1,10 @@
 //! `svsim` コマンド (plan.md §7)。svsim-driver の薄い包み。
 //!
-//! M1a (M1-T7): `preprocess` と `parse`。`run`/`elab`/`mir` は M1-T18 で足す (今は使い方の誤り)。
+//! M1a (M1-T7): `preprocess` と `parse`。M1b (M1-T18): `elab`、`mir`、`run`。
+//!
+//! `run` はコンパイルの診断を先に標準エラー出力に出し、シミュレーションの出力は流しながら標準出力に書く
+//! ([`svsim_driver::simulate::ConsoleSink`])。`-l <logfile>` はどのコマンドでも、標準出力と標準エラー
+//! 出力に書く内容をログファイルにも書く。
 //!
 //! オプションは VCS の綴り (`-f`、`+incdir+` 等) を含むので、汎用の引数解析器ではなく
 //! [`svsim_driver::options::parse_args`] で読む。終了コードは plan.md §7.2
@@ -11,8 +15,12 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use svsim_driver::options::process_env;
-use svsim_driver::{CommandOutput, parse_args, parse_command, preprocess_command};
+use svsim_driver::options::{ParsedArgs, process_env};
+use svsim_driver::simulate::{ConsoleSink, VcdSettings, sim_options, simulate};
+use svsim_driver::{
+    CommandOutput, compile_for_run, elab_command, mir_command, parse_args, parse_command,
+    preprocess_command, run_exit_code,
+};
 
 const USAGE: &str = "\
 usage: svsim <command> [options] <files>...
@@ -20,7 +28,9 @@ usage: svsim <command> [options] <files>...
 commands:
   preprocess   print the preprocessed source (--trace-includes: show the include search)
   parse        check the syntax (--dump-cst: print the concrete syntax tree)
-  run, elab, mir   (not implemented yet; M1b)
+  elab         elaborate the design (--dump-hier: print the instance tree)
+  mir          generate MIR (--dump: print the MIR)
+  run          compile and simulate (+<plusarg> ... are passed to $test$plusargs/$value$plusargs)
 
 options (VCS spelling):
   -f <file> / -F <file>        filelist (-F: paths relative to the filelist's directory)
@@ -30,12 +40,17 @@ options (VCS spelling):
   +systemverilogext+<ext>   +verilog2001ext+<ext>
 options (sv-sim):
   --diag-format human|json   --jobs <n> (-j <n>, -j=<n>)   --max-errors <n> (default 1000)   --fuel <n>
-  --vcd <file>   --max-delta <n>   --max-call-depth <n>   --max-frame-words <n>
-  --sched-order fifo|reverse|shuffle:<seed>
+  --vcd <file>   --vcd-date   --max-delta <n>   --max-call-depth <n>   --max-frame-words <n>
+  --sched-order fifo|reverse|shuffle:<seed>   --lint
+
+exit status: 0 ok, 1 compile error, 2 usage error, 3 runtime error
 ";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("run") {
+        return ExitCode::from(run_streaming(&args[1..]));
+    }
     let out = run(&args);
     let _ = std::io::stdout().write_all(out.stdout.as_bytes());
     let _ = std::io::stderr().write_all(out.stderr.as_bytes());
@@ -85,11 +100,9 @@ fn run(args: &[String]) -> CommandOutput {
     let out = match cmd.as_str() {
         "preprocess" => preprocess_command(&parsed),
         "parse" => parse_command(&parsed),
-        "run" | "elab" | "mir" => {
-            return usage_error(&format!(
-                "command `{cmd}` is not implemented yet (M1b, M1-T18)"
-            ));
-        }
+        "elab" => elab_command(&parsed),
+        "mir" => mir_command(&parsed),
+        "run" => svsim_driver::run_command(&parsed),
         _ => return usage_error(&format!("unknown command `{cmd}`")),
     };
     if let Some(log) = &parsed.options.log_file {
@@ -109,6 +122,67 @@ fn run(args: &[String]) -> CommandOutput {
     out
 }
 
+/// `svsim run` (プロセスの標準出力・標準エラー出力に流しながら書く)。終了コードを返す。
+fn run_streaming(rest: &[String]) -> u8 {
+    let parsed = match parse_args(rest, &process_env) {
+        Ok(p) => p,
+        Err(e) => return emit(&usage_error(&e.0), None),
+    };
+    if parsed.options.help {
+        return emit(
+            &CommandOutput {
+                stdout: USAGE.to_string(),
+                ..CommandOutput::default()
+            },
+            None,
+        );
+    }
+    let mut log = match open_log(&parsed) {
+        Ok(f) => f,
+        Err(o) => return emit(&o, None),
+    };
+    let (compiled, rep) = compile_for_run(&parsed);
+    emit(&rep, log.as_mut());
+    let Some(c) = compiled else {
+        return rep.exit_code;
+    };
+    let sink = ConsoleSink::new(log);
+    let Some(r) = simulate(
+        &c,
+        sim_options(&parsed.options),
+        VcdSettings::from_options(&parsed.options),
+        Box::new(sink),
+    ) else {
+        return 1;
+    };
+    run_exit_code(&r)
+}
+
+/// `-l` のログファイルを開く (空にする)。開けなければ終了コード 2 の出力。
+fn open_log(parsed: &ParsedArgs) -> Result<Option<std::fs::File>, CommandOutput> {
+    let Some(p) = &parsed.options.log_file else {
+        return Ok(None);
+    };
+    std::fs::File::create(p)
+        .map(Some)
+        .map_err(|e| CommandOutput {
+            stdout: String::new(),
+            stderr: format!("svsim: error: cannot write log file {}: {e}\n", p.display()),
+            exit_code: 2,
+        })
+}
+
+/// 出力を書き (ログファイルにも)、終了コードを返す。
+fn emit(out: &CommandOutput, log: Option<&mut std::fs::File>) -> u8 {
+    let _ = std::io::stdout().write_all(out.stdout.as_bytes());
+    let _ = std::io::stderr().write_all(out.stderr.as_bytes());
+    if let Some(f) = log {
+        let _ = f.write_all(out.stdout.as_bytes());
+        let _ = f.write_all(out.stderr.as_bytes());
+    }
+    out.exit_code
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,7 +196,11 @@ mod tests {
         assert_eq!(run(&[]).exit_code, 2);
         assert_eq!(run(&s(&["frobnicate"])).exit_code, 2);
         assert_eq!(run(&s(&["parse", "--bogus"])).exit_code, 2);
-        assert_eq!(run(&s(&["run", "a.v"])).exit_code, 2);
+        // 入力ファイルが無い (run/elab/mir も同じ)
+        for c in ["run", "elab", "mir"] {
+            assert_eq!(run(&s(&[c, "/nonexistent/a.v"])).exit_code, 2, "{c}");
+            assert_eq!(run(&s(&[c])).exit_code, 2, "{c}");
+        }
         // ファイルが無い (plan.md §7.2)
         assert_eq!(run(&s(&["parse", "/nonexistent/a.v"])).exit_code, 2);
         assert_eq!(run(&s(&["parse"])).exit_code, 2);
@@ -135,7 +213,7 @@ mod tests {
         assert!(h.stdout.contains("preprocess"));
         assert!(run(&s(&["--version"])).stdout.starts_with("svsim "));
         // m-6: サブコマンドの後の --help も使い方を出して 0
-        for c in ["parse", "preprocess"] {
+        for c in ["parse", "preprocess", "elab", "mir", "run"] {
             let h = run(&s(&[c, "--help"]));
             assert_eq!(h.exit_code, 0);
             assert!(h.stdout.starts_with("usage: svsim"), "{}", h.stdout);

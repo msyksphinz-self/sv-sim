@@ -13,5 +13,9 @@ path = "src/main.rs"
 [dependencies]
 svsim-driver.workspace = true
 
+[dev-dependencies]
+# 結合テストで一時ディレクトリに入力ファイルを作るため (workspace の既存の依存)
+tempfile.workspace = true
+
 [lints]
 workspace = true

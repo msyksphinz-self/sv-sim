@@ -4,7 +4,8 @@
 //! [`crate::ivtest`]、M1-T20)。
 //!
 //! アダプタは、M1 では評価しないと決めたケースに `Skipped` の印 ([`SKIP_META_KEY`]) を付けられる。
-//! 印は [`SkipMarked`] で包んだ runner が `Skipped` にする。
+//! 印は [`SkipMarked`] で包んだ runner が `Skipped` にする (UVM のケースも同じ runner が `Skipped` にする。
+//! [`case_skip_reason`]。M1-T18 で一般化した)。
 //!
 //! # sv-tests アダプタ
 //!
@@ -222,8 +223,17 @@ pub fn skip_reason(case: &TestCase) -> Option<&str> {
     case.meta.get(SKIP_META_KEY).map(String::as_str)
 }
 
-/// ケースに [`SKIP_META_KEY`] の印があれば、中の runner を呼ばずに
-/// `Skipped { reason: <印の理由> }` を返す runner。印が無ければ中の runner に任せる。
+/// ケースを実行せずに `Skipped` にする理由: UVM のケース ([`crate::stage::is_uvm`]) なら
+/// [`crate::stage::UVM_SKIP_REASON`] (M1 plan.md §8.2)、[`SKIP_META_KEY`] の印があればその理由。
+pub fn case_skip_reason(case: &TestCase) -> Option<String> {
+    if crate::stage::is_uvm(case) {
+        return Some(crate::stage::UVM_SKIP_REASON.to_string());
+    }
+    skip_reason(case).map(str::to_string)
+}
+
+/// ケースを実行しないと決まっていれば ([`case_skip_reason`]: UVM、または [`SKIP_META_KEY`] の印)、
+/// 中の runner を呼ばずに `Skipped { reason }` を返す runner。それ以外は中の runner に任せる。
 ///
 /// パイプラインは `Pass` 以外の結果で止まるので、最初の段階 (Preprocess) の runner を包めば
 /// ケース全体が `Skipped` になる。段階判定では UVM 以外の `Skipped` は `Undetermined`
@@ -245,10 +255,8 @@ impl StageRunner for SkipMarked {
     }
 
     fn run(&self, case: &TestCase, env: &RunEnv) -> StageOutcome {
-        match skip_reason(case) {
-            Some(reason) => StageOutcome::Skipped {
-                reason: reason.to_string(),
-            },
+        match case_skip_reason(case) {
+            Some(reason) => StageOutcome::Skipped { reason },
             None => self.inner.run(case, env),
         }
     }

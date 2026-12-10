@@ -18,6 +18,8 @@ path = "src/main.rs"
 svsim-common.workspace = true
 svsim-driver.workspace = true
 svsim-preproc.workspace = true
+# M1-T18: Simulate の runner (SimOptions、MemorySink、RuntimeError。workspace 内の crate)
+svsim-runtime.workspace = true
 svsim-syntax.workspace = true
 clap.workspace = true
 serde.workspace = true

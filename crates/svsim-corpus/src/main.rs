@@ -8,7 +8,7 @@
 //! - `run NAME [--out DIR] [--jobs N] [--filter S]...`: 段階評価を実行し、`results.jsonl` と
 //!   `summary.json` を書く (M0-T13)。`--jobs` で並列に評価し (結果はジョブ数に依らない)、`--filter` で
 //!   ID が S を含むケースだけを評価する (M1-T21)
-//!   M1-T7 で Preprocess/Parse の runner ([`runners`]) を登録した。`summary.json` には段階判定の集計と、
+//!   M1-T7 で Preprocess/Parse、M1-T18 で Elaborate/Simulate の runner ([`runners`]) を登録した。`summary.json` には段階判定の集計と、
 //!   既定のマニフェストの隣の `corpus/subsets/<NAME>-<規則>.txt` があれば部分集合ごとの集計も入れる
 //! - `subset NAME --rule RULE`: 規則に合うケースの ID を 1 行に 1 つ出す (M1 plan.md §8.3。規則 `m1` は
 //!   M1-T7 の [`runners::M1Rule`])
@@ -32,7 +32,7 @@ use svsim_corpus::discover::{self, Discovery};
 use svsim_corpus::fetch::{self, FetchOptions, FetchStatus};
 use svsim_corpus::manifest::ManifestOptions;
 use svsim_corpus::report::{self, Summary};
-use svsim_corpus::stage::{RunEnv, Stage};
+use svsim_corpus::stage::RunEnv;
 use svsim_corpus::subset::{self, SubsetRule};
 use svsim_corpus::{Error, Manifest, cache, manifest};
 
@@ -315,15 +315,9 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
             if !filter.is_empty() {
                 println!("filter: {} of {all} cases selected", cases.len());
             }
-            // M1a: Preprocess と Parse の runner (Elaborate 以降は NotImplemented)
-            let mut pipeline = runners::pipeline();
-            // M1-T20: アダプタが付けた Skipped の印 (ivtest の SV のケース等) は Preprocess の前に
-            // Skipped にする (パイプラインは Pass 以外で止まるので、最初の段階を包めば足りる)
-            pipeline.register(Box::new(discover::SkipMarked::new(Box::new(
-                runners::FrontendRunner {
-                    stage: Stage::Preprocess,
-                },
-            ))));
+            // Preprocess〜Simulate の runner (Compare は NotImplemented)。UVM とアダプタの Skipped の印は
+            // pipeline() の中で扱う (M1-T18)
+            let pipeline = runners::pipeline();
             let env = RunEnv {
                 checkout_dir: checkout,
             };

@@ -24,12 +24,19 @@ pub const DR0007: DiagCode = DiagCode("DR0007");
 /// 入力ファイルが 1 つも無い (plan.md §7.2: 終了コード 2)。
 pub const DR0008: DiagCode = DiagCode("DR0008");
 
+/// `-y` のライブラリディレクトリが無い (警告。M1-T18)。
+pub const DR0009: DiagCode = DiagCode("DR0009");
+/// 内部エラー: 生成した MIR が検証器 (`svsim_mir::verify`) を通らなかった (実行しない。M1-T18)。
+pub const DR0010: DiagCode = DiagCode("DR0010");
+/// `-l` のログファイルを開けない・書けない (エラー。M1-T18)。
+pub const DR0011: DiagCode = DiagCode("DR0011");
+
 /// この crate の全診断コード。一意性は [`all_codes`] を使う単体テストで全 crate の表を集めて検査する
 /// (plan.md §2.7、受け入れ基準 A-4)。
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
-    DR0001, DR0002, DR0003, DR0004, DR0005, DR0006, DR0007, DR0008,
+    DR0001, DR0002, DR0003, DR0004, DR0005, DR0006, DR0007, DR0008, DR0009, DR0010, DR0011,
 ];
 
 /// 終了コード 2 (使い方の誤り。plan.md §7.2) にする診断コード。
