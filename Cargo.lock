@@ -626,10 +626,13 @@ name = "svsim-mirgen"
 version = "0.1.0"
 dependencies = [
  "svsim-common",
+ "svsim-difftest",
  "svsim-elab",
+ "svsim-interp",
  "svsim-logic",
  "svsim-mir",
  "svsim-preproc",
+ "svsim-runtime",
  "svsim-sema",
  "svsim-syntax",
 ]

@@ -13,14 +13,23 @@ pub const EL0401: DiagCode = DiagCode("EL0401");
 pub const EL0402: DiagCode = DiagCode("EL0402");
 /// automatic なサブルーチンの引数・戻り値がフレーム (`u32` ワード) に収まらない (plan.md §5.4、R-24)。
 pub const EL0403: DiagCode = DiagCode("EL0403");
+/// (警告) 待つ信号の無いイベント制御・`wait` (`wait (0)`、`@(1)` 等。§9.4.2、N-2)。プロセスは永久に待つ。
+pub const EL0404: DiagCode = DiagCode("EL0404");
 /// `` `unconnected_drive pull0/pull1`` の下のモジュールの未接続の入力ポート (§22.9。引き上げ・引き下げの
 /// 強さは M2)。
 pub const UN0401: DiagCode = DiagCode("UN0401");
+/// 代入内の `repeat` イベント制御、ノンブロッキング代入の代入内イベント制御 (§9.4.5。M2、N-11)。
+/// sema が `UN0210` で先に止めるので、通常は出ない。
+pub const UN0404: DiagCode = DiagCode("UN0404");
+/// `$strobe`/`$monitor` の引数の automatic 変数 (Postponed で評価する合成関数から参照できない。M3)。
+pub const UN0405: DiagCode = DiagCode("UN0405");
+/// システムタスクのメモリの引数に automatic の配列 (`$readmemh` 等。M3)。
+pub const UN0406: DiagCode = DiagCode("UN0406");
 
 /// この crate の全診断コード。一意性は svsim-driver の単体テストで全 crate の表を集めて検査する (plan.md §2.7)。
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
-pub const ALL: &[DiagCode] = &[EL0401, EL0402, EL0403, UN0401];
+pub const ALL: &[DiagCode] = &[EL0401, EL0402, EL0403, EL0404, UN0401, UN0404, UN0405, UN0406];
 
 #[cfg(test)]
 mod tests {

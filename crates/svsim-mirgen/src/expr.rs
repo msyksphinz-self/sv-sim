@@ -1,1 +1,915 @@
-//! 式の下ろし方 (`?:`/`&&`/`||` を含む。plan.md §5.2、M1-T14c)。
+//! 式の下ろし方 (`?:`/`&&`/`||` を含む。plan.md §5.2、§4.3、M1-T14c)。
+//!
+//! 型付きの木 ([`TExpr`](svsim_sema::typeck::TExpr)) は幅・符号・2/4 値と変換ノードが決まっているので、
+//! ノードごとに MIR の演算 1 個を、ノードの型の一時値に書く。演算の符号はノードの型の符号、比較は
+//! `Compare.signed` (STATUS 2026-12-10 の申し送り)。葉 (定数・信号・automatic 変数) は命令を出さずに
+//! オペランドのまま使う。
+//!
+//! # 作業用の列 (R-7、N-5)
+//! 木は Rust の再帰でたどらず、作業の列 (`W`) と値の列で後順に評価する。深さ 2048 の式でもスタックは
+//! 一定 (`tests/body_stack.rs` で実測)。
+//!
+//! # 評価の順と副作用
+//! 子は左から順に評価する。後ろの兄弟が副作用 (`TExpr.effects`: 利用者関数、副作用のあるシステム関数) を
+//! 持つときは、前の子の値が信号の直接の読み出し (オペランド `Sig`/`Auto`) なら一時値に写してから進む
+//! (`a + f()` で `f` が `a` を書き換えても、`a` は呼び出しの前の値。規格はオペランドの評価の順序を
+//! 決めないので、Icarus に合わせて左から右とする)。
+//!
+//! # `?:` と `&&`/`||` (§11.4.11、§11.4.7、R-8、N-3)
+//! - `c ? t : e`: 両方の枝の `effects` が偽なら両方を評価して選択の演算 ([`MirOp::Cond`]、条件が X なら
+//!   ビットごとの合成)。どちらかが真なら `Branch { unknown: Some(..) }` で、0/1 なら片方の枝だけ、X/Z なら
+//!   両方を評価して合成する。枝の式は 1 回だけ下ろす (X のときの経路は「`t` の後に `e` も評価する」印 `xm`
+//!   で同じブロックを通る。入れ子の `?:` でコードが指数的に増えない)。
+//! - `a && b`/`a || b`: 右の `effects` が偽なら両方を評価して論理演算。真なら左の真理値で分岐し、
+//!   確定 0 (`&&`)・確定 1 (`||`) のときだけ右を評価しない。X/Z と、もう一方の値では右も評価して論理演算で
+//!   合わせる。
+
+use svsim_logic::{BitVec, Logic, LogicVec};
+use svsim_mir::{
+    AutoPlace, BitSel, BlockId, Inst, MirOp, Operand, Place, ReduceOp as MReduce, Sel, SigPlace,
+    TempId, Terminator, VType,
+};
+use svsim_sema::typeck::{
+    CompareOp, ConvKind, LogicalOp, ReduceOp, SelectKind, ShiftOp, TBinaryOp, TExprId, TExprKind,
+    TUnaryOp,
+};
+
+use crate::body::{DeclPlace, Lw, Src, emit_op};
+use crate::codes;
+use crate::init::intern_const;
+
+/// 式の作業 1 個。
+#[derive(Clone, Copy, Debug)]
+enum W {
+    /// 評価して値を値の列に積む。
+    Eval(TExprId),
+    /// 値の列の先頭が信号の直接の読み出しなら一時値に写す (後ろの兄弟の副作用から守る)。
+    Pin(TExprId),
+    /// 子の値 (値の列の最後の n 個) から演算を出す。
+    Apply(TExprId),
+    /// 信号の選択 (添字の値が値の列にある)。
+    SelPlace(TExprId),
+    /// 副作用のある `?:`: 条件の値がある。
+    CondA(TExprId),
+    /// 副作用のある `?:`: 真の枝の値がある。
+    CondB(u32),
+    /// 副作用のある `?:`: 偽の枝の値がある。
+    CondC(u32),
+    /// 副作用のある右辺の `&&`/`||`: 左の値がある。
+    LogA(TExprId),
+    /// 右の値がある。
+    LogB(u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CondSt {
+    t1: Operand,
+    xm: TempId,
+    tv: TempId,
+    res: TempId,
+    ee: BlockId,
+    mx: BlockId,
+    je: BlockId,
+    jt: BlockId,
+    j: BlockId,
+    ty: VType,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LogSt {
+    l1: Operand,
+    res: TempId,
+    j: BlockId,
+    and: bool,
+    ty: VType,
+}
+
+/// 1 ビット 2 値 (分岐の印、エッジの一致)。
+pub(crate) const BIT2: VType = VType::int(1, false, false);
+/// シフト量などに使う 32 ビット 2 値の符号なし。
+pub(crate) const U32_2: VType = VType::int(32, false, false);
+
+// ---------------------------------------------------------------------------------------------
+// 定数
+// ---------------------------------------------------------------------------------------------
+
+/// 型 `ty` の整数の定数 `v` (幅で切り詰め。実数なら `v as f64`)。
+pub(crate) fn int_const(lw: &mut Lw<'_, '_>, ty: VType, v: u64) -> Operand {
+    let c = match ty {
+        VType::Int {
+            width,
+            signed,
+            four_state,
+        } => {
+            if four_state {
+                let x = LogicVec::from_u64(width, v);
+                lw.d.consts.push_logic(signed, x.as_ref())
+            } else {
+                let x = BitVec::from_u64(width, v);
+                lw.d.consts.push_bits(signed, x.as_ref())
+            }
+        }
+        VType::Real => lw.d.consts.push_real(v as f64),
+        _ => return int_const(lw, VType::LOGIC1, v),
+    };
+    Operand::Const(c)
+}
+
+/// 型 `ty` の「値なし」の定数 (4 値は全ビット X、2 値は 0、実数は 0.0)。誤りの代わりに使う。
+pub(crate) fn x_const(lw: &mut Lw<'_, '_>, ty: VType) -> Operand {
+    let c = match ty {
+        VType::Int {
+            width,
+            signed,
+            four_state: true,
+        } => {
+            let x = LogicVec::filled(width, Logic::X);
+            lw.d.consts.push_logic(signed, x.as_ref())
+        }
+        VType::Int { .. } | VType::Real => return int_const(lw, ty, 0),
+        _ => return x_const(lw, VType::LOGIC1),
+    };
+    Operand::Const(c)
+}
+
+/// 型付きの木の定数を、ノードの型 `ty` で定数プールに入れる。
+fn const_of(
+    lw: &mut Lw<'_, '_>,
+    src: Src<'_>,
+    c: svsim_sema::typeck::ConstId,
+    ty: VType,
+) -> Operand {
+    match intern_const(&mut lw.d.consts, ty, &src.typed.consts[c]) {
+        Some(r) => Operand::Const(r),
+        None => x_const(lw, ty),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 小さな補助
+// ---------------------------------------------------------------------------------------------
+
+/// 型付きのノードの型。
+pub(crate) fn ty_of(src: Src<'_>, e: TExprId) -> VType {
+    src.typed.texprs[e].ty
+}
+
+/// 値 `v` (型 `ty`) を新しい一時値に写す。
+pub(crate) fn to_temp(lw: &mut Lw<'_, '_>, v: Operand, ty: VType) -> TempId {
+    if let Operand::Temp(t) = v {
+        return t;
+    }
+    let Operand::Temp(t) = emit_op(lw, MirOp::Copy, &[v], ty) else {
+        unreachable!()
+    };
+    t
+}
+
+/// 値 `v` が信号・automatic 変数の直接の読み出しなら一時値に写す。
+pub(crate) fn pin(lw: &mut Lw<'_, '_>, v: Operand, ty: VType) -> Operand {
+    match v {
+        Operand::Sig(_) | Operand::Auto(_) => Operand::Temp(to_temp(lw, v, ty)),
+        o => o,
+    }
+}
+
+/// 値 `v` (型 `ty`) の真理値 (1 ビット。§12.4)。1 ビットの整数ならそのまま。
+pub(crate) fn truth(lw: &mut Lw<'_, '_>, v: Operand, ty: VType) -> Operand {
+    if ty.width() == Some(1) {
+        return v;
+    }
+    emit_op(
+        lw,
+        MirOp::Truth,
+        &[v],
+        VType::int(1, false, ty.is_four_state()),
+    )
+}
+
+/// 変換 1 段 (§11.8.2、§6.12.1、§6.11.2)。
+pub(crate) fn conv(
+    lw: &mut Lw<'_, '_>,
+    v: Operand,
+    from: VType,
+    kind: ConvKind,
+    to: VType,
+) -> Operand {
+    if from.same_shape(to)
+        && matches!(
+            kind,
+            ConvKind::Extend { .. }
+                | ConvKind::Truncate
+                | ConvKind::ToFourState
+                | ConvKind::ToTwoState
+        )
+    {
+        return v;
+    }
+    let op = match kind {
+        ConvKind::Extend { signed } => MirOp::Extend { signed },
+        ConvKind::Truncate => MirOp::Truncate,
+        ConvKind::ToReal { signed } => MirOp::ToReal { signed },
+        ConvKind::RealToInt => MirOp::RealToInt,
+        ConvKind::ToFourState => MirOp::ToFourState,
+        ConvKind::ToTwoState => MirOp::ToTwoState,
+    };
+    emit_op(lw, op, &[v], to)
+}
+
+/// 代入と同じ変換 (`from` の値を `to` の書き込み先へ。§10.7、§23.3.3)。
+pub(crate) fn coerce(lw: &mut Lw<'_, '_>, v: Operand, from: VType, to: VType) -> Operand {
+    let mut cur = v;
+    let mut ct = from;
+    for (k, t) in crate::ports::out_conversions(from, to) {
+        cur = conv(lw, cur, ct, k, t);
+        ct = t;
+    }
+    cur
+}
+
+/// 宣言の読み出し・書き込み先 (選択 `sel` 付き)。automatic 変数を参照できない文脈では `None`。
+fn decl_operand(
+    lw: &mut Lw<'_, '_>,
+    src: Src<'_>,
+    d: svsim_sema::hir::DeclId,
+    sel: Sel,
+) -> Option<Place> {
+    match src.decl(d)? {
+        DeclPlace::Sig(slot) => Some(Place::Sig(SigPlace { slot, sel })),
+        DeclPlace::Auto(id) => {
+            if lw.in_sysargs {
+                let span = lw.b.span;
+                lw.error(
+                    codes::UN0405,
+                    span,
+                    "unsupported: an automatic variable in the arguments of `$strobe`/`$monitor` \
+                     (planned for M3)",
+                );
+                return None;
+            }
+            Some(Place::Auto(AutoPlace { up: lw.up, id, sel }))
+        }
+    }
+}
+
+/// 書き込み先をオペランドにする。
+pub(crate) fn place_operand(p: Place) -> Operand {
+    match p {
+        Place::Sig(s) => Operand::Sig(s),
+        Place::Temp(t) => Operand::Temp(t),
+        Place::Auto(a) => Operand::Auto(a),
+    }
+}
+
+/// 選択の連鎖 (内側から) と根。
+fn select_chain(src: Src<'_>, id: TExprId) -> (Vec<SelectKind>, TExprId) {
+    let mut chain = Vec::new();
+    let mut cur = id;
+    while let TExprKind::Select { base, sel } = &src.typed.texprs[cur].kind {
+        chain.push(*sel);
+        cur = *base;
+    }
+    chain.reverse();
+    (chain, cur)
+}
+
+/// 選択の根が信号・automatic 変数で、形が「要素の添字の列 + 最後にビット範囲 1 個まで」か。
+fn place_select(src: Src<'_>, id: TExprId) -> bool {
+    let (chain, root) = select_chain(src, id);
+    let root_ok = match &src.typed.texprs[root].kind {
+        TExprKind::Signal(d) => src.decl(*d).is_some(),
+        TExprKind::Hier(e) => src.hier_slot(*e).is_some(),
+        _ => false,
+    };
+    let n_elem = chain
+        .iter()
+        .take_while(|s| matches!(s, SelectKind::Elem { .. }))
+        .count();
+    root_ok && chain.len() - n_elem <= 1
+}
+
+/// 信号の選択の添字の式 (要素の添字を次元の順に、最後に動的なビット範囲の先頭)。
+fn select_indices(src: Src<'_>, id: TExprId) -> Vec<TExprId> {
+    let (chain, _) = select_chain(src, id);
+    chain
+        .iter()
+        .filter_map(|s| match s {
+            SelectKind::Elem { index } => Some(*index),
+            SelectKind::BitsDyn { lo, .. } => Some(*lo),
+            SelectKind::BitsConst { .. } => None,
+        })
+        .collect()
+}
+
+/// 信号の選択を、評価済みの添字の値 `ops` (`select_indices` の順) から書き込み先にする。
+fn build_select(lw: &mut Lw<'_, '_>, src: Src<'_>, id: TExprId, ops: &[Operand]) -> Option<Place> {
+    let (chain, root) = select_chain(src, id);
+    let idx = select_indices(src, id);
+    let mut elems: Vec<Operand> = Vec::new();
+    let mut bits = BitSel::All;
+    let mut k = 0;
+    for s in &chain {
+        match *s {
+            SelectKind::Elem { .. } => {
+                let o = match ops[k] {
+                    Operand::Const(c) => Operand::Const(c),
+                    o => Operand::Temp(to_temp(lw, o, ty_of(src, idx[k]))),
+                };
+                elems.push(o);
+                k += 1;
+            }
+            SelectKind::BitsConst { lo, width } => bits = BitSel::Const { lo, width },
+            SelectKind::BitsDyn { width, .. } => {
+                let t = to_temp(lw, ops[k], ty_of(src, idx[k]));
+                bits = BitSel::Dyn { lo: t, width };
+                k += 1;
+            }
+        }
+    }
+    let elem = if elems.is_empty() {
+        None
+    } else {
+        Some(lw.b.arg_range(&elems))
+    };
+    let sel = Sel { elem, bits };
+    match &src.typed.texprs[root].kind {
+        TExprKind::Signal(d) => decl_operand(lw, src, *d, sel),
+        TExprKind::Hier(e) => src
+            .hier_slot(*e)
+            .map(|slot| Place::Sig(SigPlace { slot, sel })),
+        _ => None,
+    }
+}
+
+/// 子の式 (評価の順)。`Call`/`SysCall` は入力の引数だけ。
+fn kids(lw: &Lw<'_, '_>, src: Src<'_>, id: TExprId) -> Vec<TExprId> {
+    match &src.typed.texprs[id].kind {
+        TExprKind::Unary { arg, .. }
+        | TExprKind::LogNot { arg }
+        | TExprKind::Reduce { arg, .. }
+        | TExprKind::Conv { arg, .. } => vec![*arg],
+        TExprKind::Binary { lhs, rhs, .. }
+        | TExprKind::Compare { lhs, rhs, .. }
+        | TExprKind::Logical { lhs, rhs, .. } => vec![*lhs, *rhs],
+        TExprKind::Shift { value, amount, .. } => vec![*value, *amount],
+        TExprKind::Pow { base, exp } => vec![*base, *exp],
+        TExprKind::Cond { c, t, e } => vec![*c, *t, *e],
+        TExprKind::Concat(items) | TExprKind::Repl { items, .. } => items.clone(),
+        TExprKind::Select { base, sel } => match sel {
+            SelectKind::BitsDyn { lo, .. } => vec![*base, *lo],
+            _ => vec![*base],
+        },
+        TExprKind::Call { callee, args } => {
+            let dirs = crate::subr::call_dirs(lw, src, *callee, args.len());
+            args.iter()
+                .zip(dirs)
+                .filter(|(_, d)| *d == svsim_mir::ParamDir::Input)
+                .map(|(a, _)| *a)
+                .collect()
+        }
+        TExprKind::SysCall { func, args } => args
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| func.info().args.dir_of(*i) != Some(svsim_mir::ArgDir::Out))
+            .filter_map(|(_, a)| *a)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// 子を左から評価する作業を積む (後ろの兄弟に副作用があれば前の子を一時値に写す)。
+fn push_kids(work: &mut Vec<W>, src: Src<'_>, ks: &[TExprId]) {
+    for i in (0..ks.len()).rev() {
+        if ks[i + 1..].iter().any(|k| src.typed.texprs[*k].effects) {
+            work.push(W::Pin(ks[i]));
+        }
+        work.push(W::Eval(ks[i]));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 式
+// ---------------------------------------------------------------------------------------------
+
+/// 型付きの式 `root` を評価する命令を今のブロックに出し、値のオペランドを返す (型は `root` の型)。
+/// 関数呼び出し・副作用のある `?:`/`&&`/`||` ではブロックが分かれ、今のブロックが変わる。
+pub fn expr(lw: &mut Lw<'_, '_>, src: Src<'_>, root: TExprId) -> Operand {
+    let mut work: Vec<W> = vec![W::Eval(root)];
+    let mut vals: Vec<Operand> = Vec::new();
+    let mut conds: Vec<CondSt> = Vec::new();
+    let mut logs: Vec<LogSt> = Vec::new();
+    while let Some(w) = work.pop() {
+        match w {
+            W::Eval(id) => eval_node(lw, src, id, &mut work, &mut vals),
+            W::Pin(id) => {
+                let v = vals.pop().expect("value");
+                let v = pin(lw, v, ty_of(src, id));
+                vals.push(v);
+            }
+            W::Apply(id) => {
+                let n = kids(lw, src, id).len();
+                let ops = vals.split_off(vals.len() - n);
+                let v = apply(lw, src, id, &ops);
+                vals.push(v);
+            }
+            W::SelPlace(id) => {
+                let n = select_indices(src, id).len();
+                let ops = vals.split_off(vals.len() - n);
+                let v = match build_select(lw, src, id, &ops) {
+                    Some(p) => place_operand(p),
+                    None => x_const(lw, ty_of(src, id)),
+                };
+                vals.push(v);
+            }
+            W::CondA(id) => {
+                let TExprKind::Cond { c, t, e } = src.typed.texprs[id].kind else {
+                    unreachable!()
+                };
+                let cv = vals.pop().expect("value");
+                let ty = ty_of(src, id);
+                let t1 = truth(lw, cv, ty_of(src, c));
+                // 条件の真理値は枝の副作用から守る。
+                let t1 = pin(lw, t1, VType::int(1, false, ty_of(src, c).is_four_state()));
+                let xm = lw.temp(BIT2);
+                let tv = lw.temp(ty);
+                let res = lw.temp(ty);
+                let (pt, pe, px, te, ee, jt, je, mx, j) = (
+                    lw.b.new_block(),
+                    lw.b.new_block(),
+                    lw.b.new_block(),
+                    lw.b.new_block(),
+                    lw.b.new_block(),
+                    lw.b.new_block(),
+                    lw.b.new_block(),
+                    lw.b.new_block(),
+                    lw.b.new_block(),
+                );
+                lw.b.term(Terminator::Branch {
+                    cond: t1,
+                    then_: pt,
+                    else_: pe,
+                    unknown: Some(px),
+                });
+                for (blk, flag, next) in [(pt, 0, te), (px, 1, te), (pe, 0, ee)] {
+                    lw.b.switch(blk);
+                    let c = int_const(lw, BIT2, flag);
+                    set(lw, Place::Temp(xm), c, BIT2);
+                    lw.b.term(Terminator::Jump(next));
+                }
+                lw.b.switch(te);
+                let k = conds.len() as u32;
+                conds.push(CondSt {
+                    t1,
+                    xm,
+                    tv,
+                    res,
+                    ee,
+                    mx,
+                    je,
+                    jt,
+                    j,
+                    ty,
+                });
+                work.push(W::CondC(k));
+                work.push(W::Eval(e));
+                work.push(W::CondB(k));
+                work.push(W::Eval(t));
+            }
+            W::CondB(k) => {
+                let st = conds[k as usize];
+                let v = vals.pop().expect("value");
+                set(lw, Place::Temp(st.tv), v, st.ty);
+                lw.b.term(Terminator::Branch {
+                    cond: Operand::Temp(st.xm),
+                    then_: st.ee,
+                    else_: st.jt,
+                    unknown: None,
+                });
+                lw.b.switch(st.jt);
+                set(lw, Place::Temp(st.res), Operand::Temp(st.tv), st.ty);
+                lw.b.term(Terminator::Jump(st.j));
+                lw.b.switch(st.ee);
+            }
+            W::CondC(k) => {
+                let st = conds[k as usize];
+                let ev = vals.pop().expect("value");
+                lw.b.term(Terminator::Branch {
+                    cond: Operand::Temp(st.xm),
+                    then_: st.mx,
+                    else_: st.je,
+                    unknown: None,
+                });
+                lw.b.switch(st.je);
+                set(lw, Place::Temp(st.res), ev, st.ty);
+                lw.b.term(Terminator::Jump(st.j));
+                lw.b.switch(st.mx);
+                let a = lw.b.small_args(&[st.t1, Operand::Temp(st.tv), ev]);
+                lw.b.push(Inst::Op {
+                    dst: Place::Temp(st.res),
+                    op: MirOp::Cond,
+                    args: a,
+                    ty: st.ty,
+                });
+                lw.b.term(Terminator::Jump(st.j));
+                lw.b.switch(st.j);
+                vals.push(Operand::Temp(st.res));
+            }
+            W::LogA(id) => {
+                let TExprKind::Logical { op, lhs, rhs } = src.typed.texprs[id].kind else {
+                    unreachable!()
+                };
+                let lv = vals.pop().expect("value");
+                let lt = ty_of(src, lhs);
+                let l1 = emit_op(
+                    lw,
+                    MirOp::Truth,
+                    &[lv],
+                    VType::int(1, false, lt.is_four_state()),
+                );
+                let ty = ty_of(src, id);
+                let res = lw.temp(ty);
+                let (r, s, j) = (lw.b.new_block(), lw.b.new_block(), lw.b.new_block());
+                let and = op == LogicalOp::And;
+                let (then_, else_) = if and { (r, s) } else { (s, r) };
+                lw.b.term(Terminator::Branch {
+                    cond: l1,
+                    then_,
+                    else_,
+                    unknown: Some(r),
+                });
+                lw.b.switch(s);
+                let c = int_const(lw, ty, u64::from(!and));
+                set(lw, Place::Temp(res), c, ty);
+                lw.b.term(Terminator::Jump(j));
+                lw.b.switch(r);
+                let k = logs.len() as u32;
+                logs.push(LogSt {
+                    l1,
+                    res,
+                    j,
+                    and,
+                    ty,
+                });
+                work.push(W::LogB(k));
+                work.push(W::Eval(rhs));
+            }
+            W::LogB(k) => {
+                let st = logs[k as usize];
+                let rv = vals.pop().expect("value");
+                let a = lw.b.small_args(&[st.l1, rv]);
+                lw.b.push(Inst::Op {
+                    dst: Place::Temp(st.res),
+                    op: if st.and { MirOp::LogAnd } else { MirOp::LogOr },
+                    args: a,
+                    ty: st.ty,
+                });
+                lw.b.term(Terminator::Jump(st.j));
+                lw.b.switch(st.j);
+                vals.push(Operand::Temp(st.res));
+            }
+        }
+    }
+    debug_assert_eq!(vals.len(), 1);
+    vals.pop().expect("expression value")
+}
+
+/// `dst = v` (一時値・automatic 変数は `Copy`、信号は `Store`)。
+pub(crate) fn set(lw: &mut Lw<'_, '_>, dst: Place, v: Operand, ty: VType) {
+    match dst {
+        Place::Sig(s) => lw.b.push(Inst::Store {
+            dst: s,
+            src: v,
+            driver: None,
+        }),
+        _ => {
+            let a = lw.b.small_args(&[v]);
+            lw.b.push(Inst::Op {
+                dst,
+                op: MirOp::Copy,
+                args: a,
+                ty,
+            });
+        }
+    }
+}
+
+/// ノード 1 個の評価を始める。
+fn eval_node(
+    lw: &mut Lw<'_, '_>,
+    src: Src<'_>,
+    id: TExprId,
+    work: &mut Vec<W>,
+    vals: &mut Vec<Operand>,
+) {
+    let x = &src.typed.texprs[id];
+    let ty = x.ty;
+    match &x.kind {
+        TExprKind::Const(c) => {
+            let v = const_of(lw, src, *c, ty);
+            vals.push(v);
+        }
+        TExprKind::Signal(d) => {
+            let v = match decl_operand(lw, src, *d, Sel::WHOLE) {
+                Some(p) => place_operand(p),
+                None => x_const(lw, ty),
+            };
+            vals.push(v);
+        }
+        TExprKind::Hier(e) => {
+            let v = match src.hier_slot(*e) {
+                Some(slot) => Operand::Sig(SigPlace::whole(slot)),
+                None => x_const(lw, ty),
+            };
+            vals.push(v);
+        }
+        TExprKind::Error => {
+            let v = x_const(lw, ty);
+            vals.push(v);
+        }
+        TExprKind::MinTypMax { chosen } => work.push(W::Eval(*chosen)),
+        TExprKind::Unary {
+            op: TUnaryOp::Plus,
+            arg,
+        } => work.push(W::Eval(*arg)),
+        TExprKind::SysCall { func, args }
+            if matches!(
+                func,
+                svsim_mir::SysFuncId::Signed | svsim_mir::SysFuncId::Unsigned
+            ) && args.first().copied().flatten().is_some() =>
+        {
+            // §11.7: 値はそのまま (符号は使う側の演算が持つ)。
+            work.push(W::Eval(args[0].expect("arg")));
+        }
+        TExprKind::Cond { c, t, e }
+            if src.typed.texprs[*t].effects || src.typed.texprs[*e].effects =>
+        {
+            work.push(W::CondA(id));
+            work.push(W::Eval(*c));
+        }
+        TExprKind::Logical { lhs, rhs, .. } if src.typed.texprs[*rhs].effects => {
+            work.push(W::LogA(id));
+            work.push(W::Eval(*lhs));
+        }
+        TExprKind::Select { .. } if place_select(src, id) => {
+            let ks = select_indices(src, id);
+            work.push(W::SelPlace(id));
+            push_kids(work, src, &ks);
+        }
+        _ => {
+            let ks = kids(lw, src, id);
+            work.push(W::Apply(id));
+            push_kids(work, src, &ks);
+        }
+    }
+}
+
+fn reduce_op(op: ReduceOp) -> MReduce {
+    match op {
+        ReduceOp::And => MReduce::And,
+        ReduceOp::Nand => MReduce::Nand,
+        ReduceOp::Or => MReduce::Or,
+        ReduceOp::Nor => MReduce::Nor,
+        ReduceOp::Xor => MReduce::Xor,
+        ReduceOp::Xnor => MReduce::Xnor,
+    }
+}
+
+/// 子の値 `ops` から演算を出す。
+fn apply(lw: &mut Lw<'_, '_>, src: Src<'_>, id: TExprId, ops: &[Operand]) -> Operand {
+    let x = &src.typed.texprs[id];
+    let ty = x.ty;
+    let signed = ty.is_signed();
+    let op = match &x.kind {
+        TExprKind::Unary { op, .. } => match op {
+            TUnaryOp::Plus => return ops[0],
+            TUnaryOp::Minus => MirOp::Neg,
+            TUnaryOp::BitNot => MirOp::Not,
+        },
+        TExprKind::Binary { op, .. } => match op {
+            TBinaryOp::Add => MirOp::Add,
+            TBinaryOp::Sub => MirOp::Sub,
+            TBinaryOp::Mul => MirOp::Mul,
+            TBinaryOp::Div => MirOp::Div { signed },
+            TBinaryOp::Mod => MirOp::Rem { signed },
+            TBinaryOp::And => MirOp::And,
+            TBinaryOp::Or => MirOp::Or,
+            TBinaryOp::Xor => MirOp::Xor,
+            TBinaryOp::Xnor => MirOp::Xnor,
+        },
+        TExprKind::Shift { op, .. } => match op {
+            ShiftOp::Shl | ShiftOp::AShl => MirOp::Shl,
+            ShiftOp::Shr => MirOp::Shr,
+            ShiftOp::AShr => MirOp::Ashr { signed },
+        },
+        TExprKind::Pow { base, exp } => MirOp::Pow {
+            base_signed: ty_of(src, *base).is_signed(),
+            exp_signed: ty_of(src, *exp).is_signed(),
+        },
+        TExprKind::Compare { op, signed, .. } => match op {
+            CompareOp::Eq => MirOp::Eq,
+            CompareOp::Ne => MirOp::Ne,
+            CompareOp::CaseEq => MirOp::CaseEq,
+            CompareOp::CaseNe => MirOp::CaseNe,
+            CompareOp::Lt => MirOp::Lt { signed: *signed },
+            CompareOp::Le => MirOp::Le { signed: *signed },
+            CompareOp::Gt => MirOp::Gt { signed: *signed },
+            CompareOp::Ge => MirOp::Ge { signed: *signed },
+        },
+        TExprKind::Logical { op, .. } => match op {
+            LogicalOp::And => MirOp::LogAnd,
+            LogicalOp::Or => MirOp::LogOr,
+        },
+        TExprKind::LogNot { .. } => MirOp::LogNot,
+        TExprKind::Reduce { op, .. } => MirOp::Reduce(reduce_op(*op)),
+        TExprKind::Cond { .. } => MirOp::Cond,
+        TExprKind::Concat(_) => MirOp::Concat,
+        TExprKind::Repl { count, items } => {
+            if items.len() == 1 {
+                MirOp::Repl { count: *count }
+            } else {
+                let (mut w, mut f) = (0u32, false);
+                for it in items {
+                    let t = ty_of(src, *it);
+                    w += t.width().unwrap_or(0);
+                    f |= t.is_four_state();
+                }
+                let cat = emit_op(lw, MirOp::Concat, ops, VType::int(w, false, f));
+                return emit_op(lw, MirOp::Repl { count: *count }, &[cat], ty);
+            }
+        }
+        TExprKind::Conv { arg, kind } => return conv(lw, ops[0], ty_of(src, *arg), *kind, ty),
+        TExprKind::Select { base, sel } => {
+            return value_select(lw, ops, ty_of(src, *base), *sel, ty);
+        }
+        TExprKind::Call { .. } => return crate::subr::apply_call(lw, src, id, ops),
+        TExprKind::SysCall { .. } => return crate::subr::apply_syscall(lw, src, id, ops),
+        TExprKind::Const(_)
+        | TExprKind::Signal(_)
+        | TExprKind::Hier(_)
+        | TExprKind::MinTypMax { .. }
+        | TExprKind::Error => return x_const(lw, ty),
+    };
+    emit_op(lw, op, ops, ty)
+}
+
+/// 信号でない値の選択 (`(a + b)` のような値には Verilog では書けないが、選択の選択等に備える)。
+/// シフトと切り詰めで作る (範囲外の部分は X ではなく 0 になる近似)。
+fn value_select(
+    lw: &mut Lw<'_, '_>,
+    ops: &[Operand],
+    bt: VType,
+    sel: SelectKind,
+    ty: VType,
+) -> Operand {
+    let Some(w) = bt.width() else {
+        return x_const(lw, ty);
+    };
+    let (shifted, width) = match sel {
+        SelectKind::BitsConst { lo, width } => {
+            let v = if lo > 0 {
+                let a = int_const(lw, U32_2, lo as u64);
+                emit_op(lw, MirOp::Shr, &[ops[0], a], bt)
+            } else if lo < 0 {
+                let a = int_const(lw, U32_2, lo.unsigned_abs());
+                emit_op(lw, MirOp::Shl, &[ops[0], a], bt)
+            } else {
+                ops[0]
+            };
+            (v, width)
+        }
+        SelectKind::BitsDyn { width, .. } => {
+            (emit_op(lw, MirOp::Shr, &[ops[0], ops[1]], bt), width)
+        }
+        SelectKind::Elem { .. } => return x_const(lw, ty),
+    };
+    let f = bt.is_four_state();
+    let rt = VType::int(width, false, f);
+    let r = if width < w {
+        emit_op(lw, MirOp::Truncate, &[shifted], rt)
+    } else if width > w {
+        emit_op(lw, MirOp::Extend { signed: false }, &[shifted], rt)
+    } else {
+        shifted
+    };
+    coerce(lw, r, rt, ty)
+}
+
+// ---------------------------------------------------------------------------------------------
+// 左辺値
+// ---------------------------------------------------------------------------------------------
+
+/// 書き込み先 (連結なら部分の列、MSB 側から)。動的な添字は作った時点で評価して一時値にある。
+#[derive(Clone, Debug)]
+pub struct LValue {
+    /// 部分 (書き込み先と型)。
+    pub parts: Vec<(Place, VType)>,
+    /// 全体の型。
+    pub ty: VType,
+}
+
+impl LValue {
+    /// 部分が 1 個ならその書き込み先。
+    pub fn single(&self) -> Option<Place> {
+        match self.parts.as_slice() {
+            [(p, _)] => Some(*p),
+            _ => None,
+        }
+    }
+}
+
+/// 左辺値の型付きの木 `root` を書き込み先にする (添字の式はここで評価する。R-27、N-16)。
+pub fn lvalue(lw: &mut Lw<'_, '_>, src: Src<'_>, root: TExprId) -> LValue {
+    let ty = ty_of(src, root);
+    let mut parts = Vec::new();
+    let mut work = vec![root];
+    while let Some(id) = work.pop() {
+        let x = &src.typed.texprs[id];
+        let pty = x.ty;
+        let place = match &x.kind {
+            TExprKind::Concat(items) => {
+                work.extend(items.iter().rev().copied());
+                continue;
+            }
+            TExprKind::Signal(d) => decl_operand(lw, src, *d, Sel::WHOLE),
+            TExprKind::Hier(e) => src.hier_slot(*e).map(|s| Place::Sig(SigPlace::whole(s))),
+            TExprKind::Select { .. } if place_select(src, id) => {
+                let idx = select_indices(src, id);
+                let mut ops = Vec::with_capacity(idx.len());
+                for (k, i) in idx.iter().enumerate() {
+                    let v = expr(lw, src, *i);
+                    let later = idx[k + 1..].iter().any(|j| src.typed.texprs[*j].effects);
+                    ops.push(if later { pin(lw, v, ty_of(src, *i)) } else { v });
+                }
+                build_select(lw, src, id, &ops)
+            }
+            _ => None,
+        };
+        // 書けない形 (診断済みの誤り) は捨てる一時値へ。
+        let place = place.unwrap_or_else(|| Place::Temp(lw.temp(pty)));
+        parts.push((place, pty));
+    }
+    LValue { parts, ty }
+}
+
+/// 左辺値の今の値 (inout の引数、出力ポートの子の側)。
+pub fn lv_read(lw: &mut Lw<'_, '_>, lv: &LValue) -> Operand {
+    match lv.parts.as_slice() {
+        [(p, _)] => place_operand(*p),
+        ps => {
+            let ops: Vec<Operand> = ps.iter().map(|(p, _)| place_operand(*p)).collect();
+            emit_op(lw, MirOp::Concat, &ops, lv.ty)
+        }
+    }
+}
+
+/// 代入の種類。
+#[derive(Clone, Copy, Debug)]
+pub enum StoreKind {
+    /// ブロッキング (`Store`)。
+    Blocking,
+    /// ノンブロッキング (`ScheduleNba`)。代入内遅延の値。
+    Nba(Option<Operand>),
+}
+
+/// `lv = v` (`v` の型は `lv.ty` と同じ形)。連結の左辺は下位から順に部分を切り出して書く (§11.4.12)。
+pub fn store(lw: &mut Lw<'_, '_>, lv: &LValue, v: Operand, kind: StoreKind) {
+    let total = lv.ty;
+    if let [(p, t)] = lv.parts.as_slice() {
+        let v = coerce(lw, v, total, *t);
+        store_one(lw, *p, v, *t, kind);
+        return;
+    }
+    let w = total.width().unwrap_or(0);
+    let f = total.is_four_state();
+    let v = pin(lw, v, total);
+    let mut off = 0u32;
+    for (p, t) in lv.parts.iter().rev() {
+        let pw = t.width().unwrap_or(0);
+        let sh = if off > 0 {
+            let a = int_const(lw, U32_2, u64::from(off));
+            emit_op(lw, MirOp::Shr, &[v, a], total)
+        } else {
+            v
+        };
+        let part = if pw < w {
+            emit_op(lw, MirOp::Truncate, &[sh], VType::int(pw, false, f))
+        } else {
+            sh
+        };
+        let part = coerce(lw, part, VType::int(pw, false, f), *t);
+        store_one(lw, *p, part, *t, kind);
+        off += pw;
+    }
+}
+
+fn store_one(lw: &mut Lw<'_, '_>, p: Place, v: Operand, ty: VType, kind: StoreKind) {
+    match (p, kind) {
+        (Place::Sig(s), StoreKind::Nba(delay)) => lw.b.push(Inst::ScheduleNba {
+            dst: s,
+            src: v,
+            delay,
+        }),
+        // automatic 変数・一時値へのノンブロッキング代入は無い (sema)。ブロッキングとして書く。
+        _ => set(lw, p, v, ty),
+    }
+}

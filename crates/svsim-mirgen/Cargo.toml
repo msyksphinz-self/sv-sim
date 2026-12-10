@@ -19,3 +19,6 @@ workspace = true
 [dev-dependencies]
 svsim-preproc.workspace = true
 svsim-syntax.workspace = true
+svsim-runtime.workspace = true
+svsim-interp.workspace = true
+svsim-difftest.workspace = true

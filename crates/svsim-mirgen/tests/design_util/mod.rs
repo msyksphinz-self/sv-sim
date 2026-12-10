@@ -244,3 +244,49 @@ impl Gen {
         }
     }
 }
+
+impl Gen {
+    /// 本体側 (M1-T14c) まで通す。前段に誤りが無ければ、本体側の診断 (位置順) を返す。
+    pub fn gen_bodies(&mut self) -> Option<Vec<Diagnostic>> {
+        let design = self.design.as_ref()?;
+        let g = self.gen_.as_mut()?;
+        let mut d = DiagSink::new();
+        svsim_mirgen::body::generate_bodies(g, design, &mut d);
+        let v = d.into_sorted();
+        self.gen_diags.extend(v.iter().cloned());
+        Some(v)
+    }
+}
+
+/// 1 ファイルを本体側まで通す (本体側の診断にエラーがあれば落ちる)。
+pub fn gen_full(src: &str) -> Gen {
+    let mut g = gen_src(src);
+    if g.gen_.is_none() {
+        panic!("no MIR:\n{}", g.dump());
+    }
+    let ds = g.gen_bodies().expect("bodies");
+    if ds.iter().any(|d| d.severity == Severity::Error) {
+        panic!("body errors:\n{}", g.dump());
+    }
+    g
+}
+
+/// 本体まで作った MIR をインタプリタで実行し、標準出力を返す。
+pub fn run_design(g: &Gen, plusargs: &[String]) -> (String, svsim_runtime::SimResult) {
+    let design = std::sync::Arc::new(g.d().clone());
+    let sink = svsim_runtime::MemorySink::new();
+    let opts = svsim_runtime::SimOptions {
+        fuel: 200_000_000,
+        plusargs: plusargs.to_vec(),
+        ..svsim_runtime::SimOptions::default()
+    };
+    let mut sim = svsim_runtime::Simulation::new(
+        design,
+        svsim_interp::exec::Interp::default(),
+        opts,
+        Box::new(sink.clone()),
+    );
+    sim.set_interner(std::sync::Arc::new(g.interner.clone()));
+    let r = sim.run();
+    (sink.stdout_string(), r)
+}
