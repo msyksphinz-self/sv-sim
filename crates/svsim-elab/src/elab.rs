@@ -13,8 +13,8 @@ use svsim_mir::{InstId, TimeExp, VType};
 use svsim_sema::codes as sm;
 use svsim_sema::consteval::{ConstError, ConstValue, eval_const};
 use svsim_sema::hir::{
-    Conns, DeclId, DeclKind, ExprId, ExprKind, HierPath, Hir, InstanceDef, ModuleDef, ModuleId,
-    PortDir, StmtKind, SubrId, SubrKind,
+    BaseType, Conns, DeclId, DeclKind, ExprId, ExprKind, HierPath, Hir, InstanceDef, ModuleDef,
+    ModuleId, PortDir, StmtKind, SubrId, SubrKind,
 };
 use svsim_sema::typeck::{
     Ctx, HierTypes, NoHier, SubrSig, TyCx, typeck_expr, typeck_lvalue, typeck_module,
@@ -84,8 +84,10 @@ fn run(
         spec_keys: HashMap::new(),
         insts: IndexVec::new(),
         mods: vec![None; hir.modules.len()],
+        tops: Vec::new(),
     };
     let tops = e.stage1();
+    e.tops = tops.clone();
     if e.insts.is_empty() {
         return None;
     }
@@ -158,6 +160,9 @@ fn run(
 pub(crate) struct SpecB {
     pub module: ModuleId,
     pub overrides: Vec<(DeclId, ConstValue)>,
+    /// このモジュールの中のパラメータの上書きの式 → 型付けの文脈 (子のパラメータに型があれば
+    /// その型への代入、無ければ自己決定。§6.20.2、§10.8)。段階 1 と段階 2 で同じ文脈を使う。
+    pub override_ctx: HashMap<ExprId, Ctx>,
     pub params: Vec<(DeclId, ConstValue)>,
     /// 段階 1 で求めた宣言の型 (階層名の型に使う)。
     pub decl_types: IndexVec<DeclId, DeclType>,
@@ -212,6 +217,8 @@ pub(crate) struct Elab<'h, 'd> {
     pub insts: IndexVec<InstId, InstB>,
     /// モジュールごとの解析結果 (使われたモジュールだけ)。
     pub mods: Vec<Option<Rc<ModInfo>>>,
+    /// トップのインスタンス (段階 1 の後)。
+    pub tops: Vec<InstId>,
 }
 
 enum Frame {
@@ -343,17 +350,16 @@ impl<'h> Elab<'h, '_> {
             on_path[module.index()] += 1;
             stack.push(Frame::Exit(module));
             self.ensure_children(spec);
-            let kids: Vec<(usize, SpecId)> = self.specs[spec]
-                .children
-                .as_ref()
-                .map(|v| {
-                    v.iter()
-                        .enumerate()
-                        .filter_map(|(k, c)| c.as_ref().map(|c| (k, c.spec)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            for &(k, cs) in kids.iter().rev() {
+            // 子は逆順に積む (前順で出現順になる)。表を複製せず添字で引く。
+            for k in (0..md.instances.len()).rev() {
+                let Some(cs) = self.specs[spec]
+                    .children
+                    .as_ref()
+                    .and_then(|v| v[k].as_ref())
+                    .map(|c| c.spec)
+                else {
+                    continue;
+                };
                 let d = &md.instances[k];
                 let cm = self.specs[cs].module;
                 if on_path[cm.index()] > 0 {
@@ -398,20 +404,39 @@ impl<'h> Elab<'h, '_> {
             }
             return tops;
         }
-        let mut instantiated = vec![false; hir.modules.len()];
+        let n = hir.modules.len();
+        // 数えるインスタンス化は、ライブラリでないモジュールと、そこから辿れるライブラリの
+        // モジュールの中のものだけ (`-v` のファイルの使われないモジュールは数えない)。
+        let mut used: Vec<bool> = (0..n).map(|i| !self.library[i]).collect();
+        let mut work: Vec<ModuleId> = hir.modules.indices().filter(|m| used[m.index()]).collect();
+        while let Some(m) = work.pop() {
+            for i in &hir.modules[m].instances {
+                if let Some(c) = hir.module_by_name(i.module)
+                    && !used[c.index()]
+                {
+                    used[c.index()] = true;
+                    work.push(c);
+                }
+            }
+        }
         // 自分自身のインスタンス (`module m; m u(); endmodule`) は数えない (トップにして、再帰を
-        // EL0002 で報告するため)。
+        // EL0002 で報告するため)。`by[c]` は c を最初にインスタンス化した (モジュール, 添字)。
+        let mut by: Vec<Option<(ModuleId, usize)>> = vec![None; n];
         for (mid, m) in hir.modules.iter_enumerated() {
-            for i in &m.instances {
+            if !used[mid.index()] {
+                continue;
+            }
+            for (k, i) in m.instances.iter().enumerate() {
                 if let Some(c) = hir.module_by_name(i.module)
                     && c != mid
+                    && by[c.index()].is_none()
                 {
-                    instantiated[c.index()] = true;
+                    by[c.index()] = Some((mid, k));
                 }
             }
         }
         for (id, _) in hir.modules.iter_enumerated() {
-            if !instantiated[id.index()] && !self.library[id.index()] {
+            if by[id.index()].is_none() && !self.library[id.index()] {
                 tops.push(id);
             }
         }
@@ -421,6 +446,9 @@ impl<'h> Elab<'h, '_> {
                 .cmp(self.name(hir.modules[*b].name).as_bytes())
         });
         if tops.is_empty() {
+            if self.report_instantiation_cycle(&by) {
+                return tops;
+            }
             let msg = if hir.modules.is_empty() {
                 "the design has no module"
             } else {
@@ -430,6 +458,52 @@ impl<'h> Elab<'h, '_> {
                 .emit(Diagnostic::error(msg).with_code(codes::EL0005));
         }
         tops
+    }
+
+    /// トップが 1 つも無く、ライブラリでないモジュールがあるとき、インスタンス化の閉路
+    /// (相互再帰 `a` → `b` → `a`) を探して `EL0002` にする。どのモジュールもインスタンス化されて
+    /// いるので、「自分をインスタンス化したモジュール」を辿れば必ず閉路に入る。報告したら `true`。
+    fn report_instantiation_cycle(&mut self, by: &[Option<(ModuleId, usize)>]) -> bool {
+        let hir = self.hir;
+        let Some(start) = hir.modules.indices().find(|m| !self.library[m.index()]) else {
+            return false;
+        };
+        let mut seen = vec![false; hir.modules.len()];
+        let mut cur = start;
+        while !seen[cur.index()] {
+            seen[cur.index()] = true;
+            match by[cur.index()] {
+                Some((p, _)) => cur = p,
+                None => return false,
+            }
+        }
+        // cur は閉路の上。閉路を親 → 子の向きに並べる。
+        let mut cyc = vec![cur];
+        let mut x = by[cur.index()].map(|b| b.0);
+        while let Some(m) = x {
+            if m == cur {
+                break;
+            }
+            cyc.push(m);
+            x = by[m.index()].map(|b| b.0);
+        }
+        cyc.reverse();
+        let names: Vec<&str> = cyc
+            .iter()
+            .chain(std::iter::once(&cyc[0]))
+            .map(|m| self.name(hir.modules[*m].name))
+            .collect();
+        let (pm, k) = by[cyc[0].index()].expect("on a cycle");
+        let span = hir.modules[pm].instances[k].span;
+        self.diags.error(
+            codes::EL0002,
+            span,
+            format!(
+                "recursive instantiation: {} (no top-level module remains, §23.3)",
+                names.join(" -> ")
+            ),
+        );
+        true
     }
 
     fn new_cx<'a>(
@@ -495,6 +569,7 @@ impl<'h> Elab<'h, '_> {
         let id = self.specs.push(SpecB {
             module,
             overrides,
+            override_ctx: HashMap::new(),
             params,
             decl_types,
             subr_sigs,
@@ -531,7 +606,7 @@ impl<'h> Elab<'h, '_> {
                 out.push(None);
                 continue;
             };
-            let ov = self.bind_params(&mut cx, def, &hir.modules[cm]);
+            let ov = self.bind_params(&mut cx, def, &hir.modules[cm], spec);
             let cs = self.make_spec(cm, ov);
             let conns = self.bind_ports(def, m, &hir.modules[cm], cs);
             out.push(Some(ChildSpec {
@@ -543,18 +618,21 @@ impl<'h> Elab<'h, '_> {
     }
 
     /// パラメータの上書き (§23.10.2)。値を求められない式 (段階 2 で診断する) は上書きしない。
+    ///
+    /// 上書きの式は親の文脈で型付けする。子のパラメータに型・範囲があれば、その型 (それより前の
+    /// パラメータの上書きを設定した子の文脈で求めたもの) への代入として評価する (§6.20.2、§10.8:
+    /// `#(.P(8'hFF + 8'h01))` で P が `[8:0]` なら 9 ビットで計算して 256。[要VCS確認 V-56])。
+    /// 型の無いパラメータは自己決定 (値の型がパラメータの型になる、§6.20.2)。
     fn bind_params(
         &mut self,
         cx: &mut TyCx<'_>,
         def: &InstanceDef,
         child: &ModuleDef,
+        parent_spec: SpecId,
     ) -> Vec<(DeclId, ConstValue)> {
-        let mut out = Vec::new();
         let cn = self.name(child.name);
-        let eval = |cx: &mut TyCx<'_>, e: ExprId| -> Option<ConstValue> {
-            let id = typeck_expr(cx, e, Ctx::SelfDetermined);
-            eval_const(cx, id).ok()
-        };
+        // (子のパラメータ, 親の式) を子の宣言順に。
+        let mut binds: Vec<(DeclId, ExprId)> = Vec::new();
         match &def.params {
             None => {}
             Some(Conns::Ordered(list)) => {
@@ -579,10 +657,8 @@ impl<'h> Elab<'h, '_> {
                     );
                 }
                 for (i, e) in list.iter().enumerate().take(over.len()) {
-                    if let Some(e) = e
-                        && let Some(v) = eval(cx, *e)
-                    {
-                        out.push((over[i], v));
+                    if let Some(e) = e {
+                        binds.push((over[i], *e));
                     }
                 }
             }
@@ -613,12 +689,33 @@ impl<'h> Elab<'h, '_> {
                         );
                         continue;
                     }
-                    if let Some(e) = nc.expr
-                        && let Some(v) = eval(cx, e)
-                    {
-                        out.push((d, v));
+                    if let Some(e) = nc.expr {
+                        binds.push((d, e));
                     }
                 }
+                let pos = |d: DeclId| child.params.iter().position(|p| *p == d);
+                binds.sort_by_key(|(d, _)| pos(*d));
+            }
+        }
+        let mut out: Vec<(DeclId, ConstValue)> = Vec::new();
+        for (d, e) in binds {
+            let ty = &child.decls[d].ty;
+            let explicit = ty.base != BaseType::Implicit || ty.packed.is_some();
+            let ctx = if explicit {
+                let mut ccx = self.new_cx(child, &out, &NoHier);
+                let t = ccx.decl_type(d).vtype;
+                if t.is_int() || t == VType::Real {
+                    Ctx::Assign { lhs: t }
+                } else {
+                    Ctx::SelfDetermined
+                }
+            } else {
+                Ctx::SelfDetermined
+            };
+            self.specs[parent_spec].override_ctx.insert(e, ctx);
+            let id = typeck_expr(cx, e, ctx);
+            if let Ok(v) = eval_const(cx, id) {
+                out.push((d, v));
             }
         }
         out
@@ -751,20 +848,14 @@ impl<'h> Elab<'h, '_> {
                 },
             }
         }
-        for &e in &info.noop_hier {
-            let key = path_key(match &m.exprs[e].kind {
-                ExprKind::HierName(p) => p,
-                _ => continue,
-            });
-            hier.signals.entry(key).or_insert_with(DeclType::error);
-        }
         self.check_spec(s, first, &info);
 
         // 型検査 (§11.6、§11.8)。
         let overrides = self.specs[s].overrides.clone();
         let mut cx = self.new_cx(m, &overrides, &hier);
         typeck_module(&mut cx);
-        let children = self.specs[s].children.clone().unwrap_or_default();
+        // 子の表は借りている間だけ取り出す (複製しない)。
+        let children = self.specs[s].children.take().unwrap_or_default();
         for (k, def) in m.instances.iter().enumerate() {
             let Some(Some(cs)) = children.get(k) else {
                 continue;
@@ -781,7 +872,12 @@ impl<'h> Elab<'h, '_> {
                 Some(Conns::Named(v)) => v.iter().filter_map(|n| n.expr).collect(),
             };
             for e in exprs {
-                let id = typeck_expr(&mut cx, e, Ctx::SelfDetermined);
+                let ctx = self.specs[s]
+                    .override_ctx
+                    .get(&e)
+                    .copied()
+                    .unwrap_or(Ctx::SelfDetermined);
+                let id = typeck_expr(&mut cx, e, ctx);
                 let sp = m.exprs[e].span;
                 let msg = match eval_const(&cx, id) {
                     Ok(_) | Err(ConstError::Diagnosed) => continue,
@@ -803,6 +899,7 @@ impl<'h> Elab<'h, '_> {
                 self.diags.error(codes::EL0006, sp, msg);
             }
         }
+        self.specs[s].children = Some(children);
         let typed = TypedModule {
             roots: m.exprs.indices().map(|e| cx.root(e)).collect(),
             decl_types: IndexVec::from_raw(m.decls.indices().map(|d| cx.decl_type(d)).collect()),
@@ -899,11 +996,25 @@ impl<'h> Elab<'h, '_> {
         for &e in &info.cont_lhs {
             self.check_lvalue(first, info, e, false, false);
         }
-        // 出力ポートの接続は左辺値 (§23.3.3)。
-        let children = self.specs[s].children.clone().unwrap_or_default();
+        // 出力ポートの接続は左辺値 (§23.3.3)。空のポートへの接続は警告。
+        let children = self.specs[s].children.take().unwrap_or_default();
         for cs in children.iter().flatten() {
             for c in &cs.port_conns {
                 let Some(e) = c.expr else { continue };
+                if self.specs[cs.spec].ports[c.port as usize].expr.is_none() {
+                    let cm = &hir.modules[self.specs[cs.spec].module];
+                    self.diags.warn(
+                        codes::EL0012,
+                        m.exprs[e].span,
+                        format!(
+                            "port #{} of module `{}` is empty; the connected expression is \
+                             ignored (§23.2.2.1)",
+                            c.port + 1,
+                            self.name(cm.name)
+                        ),
+                    );
+                    continue;
+                }
                 if c.dir == PortDir::Input {
                     continue;
                 }
@@ -924,6 +1035,7 @@ impl<'h> Elab<'h, '_> {
                 }
             }
         }
+        self.specs[s].children = Some(children);
     }
 
     /// 出力ポートの接続の式の階層名の根が、変数・ネットを指すか (§23.3.3)。左辺値の形とこのモジュールの

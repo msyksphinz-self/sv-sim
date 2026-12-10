@@ -35,7 +35,10 @@ pub const EL0010: DiagCode = DiagCode("EL0010");
 /// 警告: `` `timescale`` のあるモジュールと無いモジュールが混ざっている (§3.14.2.3、§22.7。無いモジュールは
 /// 既定 1s/1s を使う。暫定 [要VCS確認 V-19]: VCS はエラーにするかもしれない)。
 pub const EL0011: DiagCode = DiagCode("EL0011");
-/// 上向きの階層参照、または別のトップから始まる階層参照 (§23.8。M2)。
+/// 警告: 空のポート (`module m(a, , b)` の 2 番目) に式をつないだ (式は使わない。§23.2.2.1)。
+pub const EL0012: DiagCode = DiagCode("EL0012");
+/// 上向きの階層参照、または別のトップから始まる階層参照 (§23.8。M2)。1 つ目の名前が自分・祖先の
+/// インスタンスのモジュール名か、トップのモジュール名のときだけ (それ以外は `EL0008`)。
 pub const UN0301: DiagCode = DiagCode("UN0301");
 /// ネットのドライバが 2 つ以上ある (多重ドライバの解決は M2。plan.md §5.6)。
 pub const UN0302: DiagCode = DiagCode("UN0302");
@@ -46,8 +49,8 @@ pub const UN0303: DiagCode = DiagCode("UN0303");
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
-    EL0001, EL0002, EL0003, EL0004, EL0005, EL0006, EL0007, EL0008, EL0009, EL0010, EL0011, UN0301,
-    UN0302, UN0303,
+    EL0001, EL0002, EL0003, EL0004, EL0005, EL0006, EL0007, EL0008, EL0009, EL0010, EL0011, EL0012,
+    UN0301, UN0302, UN0303,
 ];
 
 #[cfg(test)]

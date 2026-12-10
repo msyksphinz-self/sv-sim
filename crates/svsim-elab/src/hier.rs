@@ -186,7 +186,24 @@ impl Elab<'_, '_> {
                     DeclKind::Genvar => bad(self, "a variable, net or event"),
                 }
             }
-            (SiteKind::Value | SiteKind::Memory, _) => bad(self, "a variable, net or event"),
+            (SiteKind::Value | SiteKind::Memory, Item::Scope(..)) => {
+                // `$display(top.u1)` のようにスコープを値の位置に書いたもの。スコープの名前を
+                // 表示するのは書式の `%m` だけ (§21.2.1.1)。
+                if report {
+                    self.diags.error(
+                        codes::EL0009,
+                        site.span,
+                        "this hierarchical name refers to a scope (a module instance or a named \
+                         block), which cannot be used as a value; use `%m` in a format to print \
+                         the name of the current scope (§23.6, §21.2.1.1)",
+                    );
+                }
+                HierTarget::Error
+            }
+            (SiteKind::Value | SiteKind::Memory, Item::Subr(..)) => bad(
+                self,
+                "a variable, net or event (a function must be called with an argument list)",
+            ),
             (SiteKind::Call | SiteKind::TaskCall, Item::Subr(inst, subr)) => {
                 HierTarget::Subr { inst, subr }
             }
@@ -216,21 +233,18 @@ impl Elab<'_, '_> {
         }
     }
 
-    /// 1 つ目の名前 `name` が、どこかのモジュールの名前か、自分・祖先のインスタンスの名前・祖先の
-    /// モジュールの項目の名前か (上向き・別のトップからの参照。§23.8、M2)。
+    /// 1 つ目の名前 `name` が、自分・祖先のインスタンスのモジュールの名前か、トップのモジュールの
+    /// 名前か (上向き・別のトップからの参照。§23.8 の上向きの名前の解決は、モジュール名で祖先を探す。
+    /// M2)。それ以外の名前は `EL0008` (見つからない)。自分のモジュールの名前は呼び出し側で
+    /// 自分のインスタンスとして解決済み。
     fn is_upward(&self, inst: InstId, name: svsim_common::Symbol) -> bool {
-        if self.hir.module_by_name(name).is_some() {
-            return true;
-        }
         let mut cur = Some(inst);
         while let Some(a) = cur {
-            if self.insts[a].name == name
-                || self.module_of(a).scopes[MODULE_SCOPE].get(name).is_some()
-            {
+            if self.module_of(a).name == name {
                 return true;
             }
             cur = self.insts[a].parent;
         }
-        false
+        self.tops.iter().any(|t| self.module_of(*t).name == name)
     }
 }

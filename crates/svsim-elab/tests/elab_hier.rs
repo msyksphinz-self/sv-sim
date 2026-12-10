@@ -216,7 +216,8 @@ fn not_found_and_wrong_kind() {
     assert!(!e.codes().contains(&"SM0114"), "{}", e.dump());
 }
 
-/// §23.8: 上向きの参照・別のトップから始まる参照は M1 では `UN0301` (M2)。
+/// §23.8: 上向きの参照・別のトップから始まる参照は M1 では `UN0301` (M2)。判定は 1 つ目の名前が
+/// 自分・祖先のインスタンスのモジュール名か、トップのモジュール名のときだけ (m-4)。
 #[test]
 fn upward_refs_are_unsupported() {
     let e = elab(
@@ -229,9 +230,28 @@ fn upward_refs_are_unsupported() {
          module other; reg r; endmodule\n\
          module top; leaf u(); other u2(); endmodule\n",
     );
+    // 祖先のモジュール名でもトップのモジュール名でもない名前 (兄弟のインスタンス名) は EL0008。
+    e.assert_has("EL0008");
+    assert!(!e.codes().contains(&"UN0301"), "{}", e.dump());
+    // 祖先のインスタンスのモジュール名から始まる (§23.8 の上向きの名前)。
+    let e = elab(
+        "module leaf; reg y; initial y = mid.r; endmodule\n\
+         module mid; reg r; leaf l(); endmodule\n\
+         module top; mid m(); endmodule\n",
+    );
     e.assert_has("UN0301");
+    // 別のトップのモジュール名。
     let e = elab("module a; reg r; endmodule\nmodule b; initial $display(a.r); endmodule\n");
     e.assert_has("UN0301");
+    // インスタンス化されない (トップでもない) モジュールの名前は EL0008。
+    let e = elab_opts(
+        "module a; reg r; endmodule\nmodule b; initial $display(a.r); endmodule\n",
+        &svsim_elab::ElabOptions {
+            tops: vec!["b".into()],
+            ..svsim_elab::ElabOptions::default()
+        },
+    );
+    e.assert_has("EL0008");
 }
 
 /// パラメータを階層名で参照するのは `UN0303` (M2)。
@@ -353,4 +373,20 @@ fn noop_task_args_are_ignored() {
     );
     assert!(e.errors().is_empty(), "{}", e.dump());
     assert!(e.design.is_some());
+}
+
+/// 10: スコープ (インスタンス) を値の位置に書いた `$display(top.u1)` は `EL0009` で、`%m` を案内する
+/// (§21.2.1.1)。
+#[test]
+fn scope_as_value_message() {
+    let e = elab(
+        "module leaf; endmodule\n\
+         module top; leaf u1(); initial $display(top.u1); endmodule\n",
+    );
+    e.assert_has("EL0009");
+    assert!(
+        e.diags.iter().any(|d| d.message.contains("%m")),
+        "{}",
+        e.dump()
+    );
 }

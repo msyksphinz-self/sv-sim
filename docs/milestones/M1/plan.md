@@ -588,7 +588,7 @@ pub struct VarDecl { pub var_type: VcdVarType /* §21.7.2.1 の var_type: Reg, W
 pub struct Storage { pub off: WordOffset, pub array: Option<ArrayLayout> }
 ```
 - **引き方**: `inst_slots[insts[inst].slots.start + slot]`。interp はスレッドの活性化 (§6.3) が持つ `inst` で引く。
-- **`LocalSigId` の番号付け規則** (mirgen が決める。決定的): (1) モジュールの信号の宣言 (変数、ネット、event、ポート) を HIR の宣言順、(2) static なサブルーチンの引数・戻り値・局所変数を `SubrId` 順 × 宣言順、(3) 下向きの階層参照を本体の出現順 (前順) に 1 つずつ。
+- **`LocalSigId` の番号付け規則** (mirgen が決める。決定的): (1) モジュールの信号の宣言 (変数、ネット、event、ポート) を HIR の宣言順、(2) static なサブルーチンの引数・戻り値・局所変数を `SubrId` 順 × 宣言順、(3) 下向きの階層参照: elab の `Specialization::hier_sites` の順 (`SiteKey` の順) で、`SiteKind::Value`/`SiteKind::Memory` の位置だけに局所番号を 1 つずつ振る。同じ解決先を複数の位置が参照する場合も位置ごとに 1 つ (重複を許す) (M1-T12-fix で改訂)。
 - **下向きの階層参照** (`tb.dut.cnt`) も `LocalSigId` を 1 つ使い、インスタンスごとに参照先の実体を `inst_slots` に入れる (ELAB の `Instance.hier_refs` から)。**ポートコラプス**で統合した信号は、子の `LocalSigId` が親の `SignalId` を指すだけで表せる (§5.6)。
 - **下向き階層のサブルーチン呼び出し** (`tb.dut.drive(...)`) は `InstRefId` を `inst_refs` で相手のインスタンスに変え、相手の特殊化の `FuncId` を呼ぶ。システムタスクのスコープ・信号の引数 (`$dumpvars(1, top.u1)`、`$printtimescale(top.u1)`) も同じ `InstRefId` で相手のインスタンスを指す (`InstTarget`。M1-T24。§5.2)。**信号の引数** (`$dumpvars(1, top.u1.q)`) は「その名前を持つインスタンスへの `InstTarget` + その特殊化での局所番号」(`SigRef`) で作り、規則 (3) の階層参照用のスロットは使わない (VCD は相手のインスタンスでの名前で出すため。検証器は、解決先の信号が相手のインスタンスで名前 (宣言か別名) を持つことを確かめる)。MIR の表現は任意の `InstId` を許すが、M1 の elab が作るのは下向きだけ (§4.5)。
 - **規模**: 表の大きさは Σ(インスタンスごとの信号数) 個の `SlotEntry` (8 バイト)。信号 1000 万の設計で約 80 MB。コードは特殊化の数だけ。

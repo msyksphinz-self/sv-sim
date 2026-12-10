@@ -45,6 +45,14 @@ impl<'a> Diags<'a> {
         );
     }
 
+    pub(crate) fn warn(&mut self, code: DiagCode, span: Span, msg: impl Into<String>) {
+        self.emit(
+            Diagnostic::warning(msg)
+                .with_code(code)
+                .with_label(Label::primary(span, "")),
+        );
+    }
+
     /// 未対応の機能 (`UN`)。`until` は回す先のマイルストーン。
     pub(crate) fn unsupported(&mut self, code: DiagCode, span: Span, what: &str, until: &str) {
         self.error(

@@ -49,9 +49,6 @@ pub(crate) struct ModInfo {
     pub writes: Vec<Write>,
     /// 階層名のタスク呼び出しの文と、それを含む構文 (output/inout の書き込みは解決後に分かる)。
     pub hier_task_calls: Vec<(StmtId, Writer)>,
-    /// no-op のシステムタスク (`$fsdbDumpvars` 等) の引数の階層名 (解決しない。型検査が値として
-    /// 型付けするので、型だけ 1 ビットで与えて `SM0114` を出さない)。
-    pub noop_hier: Vec<ExprId>,
 }
 
 impl ModInfo {
@@ -370,20 +367,7 @@ impl Walker<'_> {
     ) {
         let info = task.info();
         if info.support == Support::NoOp {
-            // no-op のタスクの引数は解決しない (lib.rs の doc)。
-            for a in args.iter().flatten() {
-                let mut work = vec![*a];
-                while let Some(e) = work.pop() {
-                    match &self.m.exprs[e].kind {
-                        ExprKind::HierName(_) => self.info.noop_hier.push(e),
-                        ExprKind::Index { base, index } => work.extend([*index, *base]),
-                        ExprKind::Slice {
-                            base, left, right, ..
-                        } => work.extend([*right, *left, *base]),
-                        _ => {}
-                    }
-                }
-            }
+            // no-op のタスクの引数は解決しない (型検査も値として型付けしない。lib.rs の doc)。
             return;
         }
         let scope_only = task == SysTaskId::PrintTimescale;

@@ -2183,6 +2183,7 @@ impl<'a> TyCx<'a> {
     #[inline(never)]
     fn push_elem(&mut self, node: TExprId, i: TExprId, t: VType, s: ExprId) -> TExprId {
         let sp = self.espan(s);
+        let i = self.fold_index(i);
         self.push(
             TExprKind::Select {
                 base: node,
@@ -2191,6 +2192,34 @@ impl<'a> TyCx<'a> {
             t,
             sp,
         )
+    }
+
+    /// 配列要素の添字 `i` が定数式 (`m[I-1]`) なら定数のノードに畳み込む (§11.5.2。部分選択の
+    /// `BitsConst` と同じ扱い。エラボのドライバ表が定数の要素を区別できるようにする)。
+    /// [`Self::probe`] と同じ規則: 副作用を含む式 (`effects`) は畳み込まない (評価を消さないため)。
+    /// X/Z を含む値・実数・誤りも畳み込まない (実行時の扱いのまま)。
+    #[inline(never)]
+    fn fold_index(&mut self, i: TExprId) -> TExprId {
+        if self.texprs[i].effects || matches!(self.texprs[i].kind, TExprKind::Const(_)) {
+            return i;
+        }
+        let ty = self.texprs[i].ty;
+        if !ty.is_int() {
+            return i;
+        }
+        match eval_const(self, i) {
+            Ok(v @ ConstValue::Int { .. }) => {
+                let v = v.convert(ty);
+                match &v {
+                    ConstValue::Int { v: lv, .. } if !lv.has_unknown() => {
+                        let sp = self.texprs[i].span;
+                        self.push_const(v, ty, sp)
+                    }
+                    _ => i,
+                }
+            }
+            _ => i,
+        }
     }
 
     /// 定数かどうかを調べる (診断しない)。
@@ -3078,6 +3107,11 @@ fn check_sys_task(
     span: Span,
 ) {
     let info = task.info();
+    // no-op のタスク (`$fsdbDumpvars(0, tb)` 等、PLAN §10.4) の引数はスコープ・信号の名前でありうる
+    // ので値として型付けしない (lowering はスコープ引数として下ろしてある。エラボも解決しない)。
+    if info.support == svsim_mir::Support::NoOp {
+        return;
+    }
     let m = cx.module;
     for (i, a) in args.iter().enumerate() {
         let Some(a) = *a else { continue };

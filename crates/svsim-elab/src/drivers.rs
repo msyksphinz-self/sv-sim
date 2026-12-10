@@ -4,16 +4,56 @@ use svsim_common::diag::{Diagnostic, Label};
 use svsim_common::source::Span;
 use svsim_common::{Idx, IndexVec};
 use svsim_mir::InstId;
-use svsim_sema::hir::{DeclId, DeclKind, DeclRole, ExprId, ExprKind, PortDir, StmtKind, SubrKind};
+use svsim_sema::hir::{
+    DeclId, DeclKind, DeclRole, ExprId, ExprKind, PortDir, StmtKind, SubrId, SubrKind,
+};
 use svsim_sema::typeck::{SelectKind, TExprId, TExprKind};
 
 use crate::codes;
 use crate::elab::Elab;
 use crate::walk::Writer;
-use crate::{Driver, DriverKind, DriverTable, HierTarget, SiteKey, TypedModule};
+use crate::{Driver, DriverKind, DriverTable, HierTarget, SiteKey, SpecId, TypedModule};
 
 /// (インスタンス, 宣言)。
 type InstDecl = (InstId, DeclId);
+
+/// ドライバのひな形の書き込み先 (特殊化ごと)。
+#[derive(Clone, Copy, Debug)]
+enum TTarget {
+    /// 自分のモジュールの左辺値 (階層名はインスタンスごとに解決する)。
+    Lv(LvTarget),
+    /// 子 `instances[k]` の宣言 (入力ポート)。
+    Child { k: u32, decl: DeclId },
+}
+
+/// ドライバのひな形の種類 (子は `instances` の添字)。
+#[derive(Clone, Copy, Debug)]
+enum TKind {
+    Cont(u32),
+    NetDecl,
+    PortIn { k: u32, port: u32 },
+    PortOut { k: u32, port: u32 },
+    Proc(u32),
+    Subr(SubrId),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Tpl {
+    target: TTarget,
+    bits: Option<(u32, u32)>,
+    elem: Option<i64>,
+    kind: TKind,
+    whole_port: bool,
+    span: Span,
+}
+
+/// 特殊化 1 個分のドライバのひな形。
+#[derive(Default)]
+struct SpecTpl {
+    drivers: Vec<Tpl>,
+    /// (親の宣言, 子 `instances[k]`, 子の宣言): 名前全体同士のポート接続。
+    pairs: Vec<(DeclId, u32, DeclId)>,
+}
 
 /// 左辺値の書き込み先 1 個。
 #[derive(Clone, Copy, Debug)]
@@ -115,199 +155,211 @@ impl Elab<'_, '_> {
         }
     }
 
-    fn typed(&self, inst: InstId) -> Option<&TypedModule> {
-        self.specs[self.insts[inst].spec].typed.as_ref()
-    }
-
-    /// 書き込み先 `root` (型付きの木) のドライバを足す。
-    #[allow(clippy::too_many_arguments)]
-    fn push_lv(
-        &self,
-        out: &mut Vec<Driver>,
-        inst: InstId,
-        tm: &TypedModule,
-        root: TExprId,
-        kind: DriverKind,
-        writer: InstId,
-        whole_port: bool,
-        span: Span,
-    ) {
-        for p in lv_parts(tm, root) {
-            if let Some((ti, d)) = self.lv_target(inst, p.target) {
-                out.push(Driver {
-                    inst: ti,
-                    decl: d,
+    /// 特殊化 `spec` のドライバのひな形を作る (lv_parts は特殊化ごとに 1 回。階層名のタスクの
+    /// output/inout の向きは最初のインスタンスの解決先で決める: 下向きの参照の解決先の特殊化は
+    /// インスタンスによらない)。
+    fn spec_template(&self, spec: SpecId) -> SpecTpl {
+        let hir = self.hir;
+        let sp = &self.specs[spec];
+        let mut t = SpecTpl::default();
+        let (Some(tm), Some(info), Some(&first)) = (
+            sp.typed.as_ref(),
+            self.mods[sp.module.index()].as_ref(),
+            sp.insts.first(),
+        ) else {
+            return t;
+        };
+        let m = &hir.modules[sp.module];
+        let push = |t: &mut SpecTpl,
+                    tm: &TypedModule,
+                    root: TExprId,
+                    kind: TKind,
+                    whole_port: bool,
+                    span: Span,
+                    child: Option<u32>| {
+            for p in lv_parts(tm, root) {
+                let target = match (p.target, child) {
+                    (LvTarget::Local(d), Some(k)) => TTarget::Child { k, decl: d },
+                    (LvTarget::Hier(_), Some(_)) => continue,
+                    (x, None) => TTarget::Lv(x),
+                };
+                t.drivers.push(Tpl {
+                    target,
                     bits: p.bits,
                     elem: p.elem,
                     kind,
-                    writer,
                     whole_port,
                     span,
                 });
             }
+        };
+        // 連続代入 (§10.3)。
+        for (i, ca) in m.cont_assigns.iter().enumerate() {
+            if let Some(r) = tm.root(ca.lhs) {
+                push(&mut t, tm, r, TKind::Cont(i as u32), false, ca.span, None);
+            }
         }
+        // ネット宣言の代入 (§10.3.1)。
+        for (d, decl) in m.decls.iter_enumerated() {
+            if matches!(decl.kind, DeclKind::Net(_)) && decl.init.is_some() {
+                t.drivers.push(Tpl {
+                    target: TTarget::Lv(LvTarget::Local(d)),
+                    bits: None,
+                    elem: None,
+                    kind: TKind::NetDecl,
+                    whole_port: false,
+                    span: decl.span,
+                });
+            }
+        }
+        // ポートの接続 (§23.3.3)。
+        let children: &[Option<crate::ChildSpec>] = sp.children.as_deref().unwrap_or(&[]);
+        for (k, cs) in children.iter().enumerate() {
+            let Some(cs) = cs else { continue };
+            let k = k as u32;
+            let ctm = self.specs[cs.spec].typed.as_ref();
+            for c in &cs.port_conns {
+                let Some(e) = c.expr else { continue };
+                let port = &self.specs[cs.spec].ports[c.port as usize];
+                let parent_whole = match m.exprs[e].kind {
+                    ExprKind::Name(d) => Some(d),
+                    _ => None,
+                };
+                let whole = parent_whole.is_some() && port.decl.is_some();
+                if let (Some(pd), Some(cd)) = (parent_whole, port.decl) {
+                    t.pairs.push((pd, k, cd));
+                }
+                match c.dir {
+                    PortDir::Input => {
+                        let kind = TKind::PortIn { k, port: c.port };
+                        if let Some(cd) = port.decl {
+                            t.drivers.push(Tpl {
+                                target: TTarget::Child { k, decl: cd },
+                                bits: None,
+                                elem: None,
+                                kind,
+                                whole_port: whole,
+                                span: c.span,
+                            });
+                        } else if let (Some(pe), Some(ctm)) = (port.expr, ctm)
+                            && let Some(r) = ctm.root(pe)
+                        {
+                            push(&mut t, ctm, r, kind, false, c.span, Some(k));
+                        }
+                    }
+                    PortDir::Output => {
+                        if let Some(r) = tm.root(e) {
+                            let kind = TKind::PortOut { k, port: c.port };
+                            push(&mut t, tm, r, kind, whole, c.span, None);
+                        }
+                    }
+                    PortDir::Inout => {} // M2 (sema が UN0211 済み)
+                }
+            }
+        }
+        // 手続きの書き込み (変数)。
+        let wk = |w: Writer| match w {
+            Writer::Proc(i) => TKind::Proc(i),
+            Writer::Subr(s) => TKind::Subr(s),
+        };
+        for w in &info.writes {
+            let span = m.exprs[w.expr].span;
+            if w.memory {
+                let target = match &m.exprs[w.expr].kind {
+                    ExprKind::Name(d) => LvTarget::Local(*d),
+                    ExprKind::HierName(_) => LvTarget::Hier(w.expr),
+                    _ => continue,
+                };
+                t.drivers.push(Tpl {
+                    target: TTarget::Lv(target),
+                    bits: None,
+                    elem: None,
+                    kind: wk(w.writer),
+                    whole_port: false,
+                    span,
+                });
+            } else if let Some(r) = tm.root(w.expr) {
+                push(&mut t, tm, r, wk(w.writer), false, span, None);
+            }
+        }
+        // 階層名のタスクの output/inout の実引数 (§13.3)。
+        for &(st, wr) in &info.hier_task_calls {
+            let Some(&k) = info.site_index.get(&SiteKey::TaskCall(st)) else {
+                continue;
+            };
+            let HierTarget::Subr { inst: ti, subr } = self.insts[first].hier_refs[k as usize]
+            else {
+                continue;
+            };
+            let tmod = self.module_of(ti);
+            if tmod.subrs[subr].kind != SubrKind::Task {
+                continue;
+            }
+            let StmtKind::TaskCall { args, .. } = &m.stmts[st].kind else {
+                continue;
+            };
+            for (a, f) in args.iter().zip(&tmod.subrs[subr].args) {
+                if let DeclRole::SubrArg { dir, .. } = tmod.decls[*f].role
+                    && dir != PortDir::Input
+                    && let Some(r) = tm.root(*a)
+                {
+                    let span = m.exprs[*a].span;
+                    push(&mut t, tm, r, wk(wr), false, span, None);
+                }
+            }
+        }
+        t
     }
 
-    /// ドライバ表を作り、ネットの多重ドライバを `UN0302` にする。
+    /// ドライバ表を作り、ネットの多重ドライバを `UN0302` にする。ひな形は特殊化ごとに 1 回作り、
+    /// インスタンスごとには子と階層名の解決先を当てはめるだけ。
     pub(crate) fn build_drivers(&mut self) -> DriverTable {
-        let hir = self.hir;
         let mut out: Vec<Driver> = Vec::new();
         // ポートで全体同士をつないだ組 (ポートコラプスの候補)。
         let mut pairs: Vec<(InstDecl, InstDecl)> = Vec::new();
+        let tpls: Vec<SpecTpl> = self
+            .specs
+            .indices()
+            .map(|s| self.spec_template(s))
+            .collect();
         for inst in self.insts.indices() {
-            let spec = self.insts[inst].spec;
-            let m = &hir.modules[self.specs[spec].module];
-            let Some(tm) = self.typed(inst) else { continue };
-            let Some(info) = self.mods[self.specs[spec].module.index()].clone() else {
-                continue;
-            };
-            // 連続代入 (§10.3)。
-            for (i, ca) in m.cont_assigns.iter().enumerate() {
-                if let Some(r) = tm.root(ca.lhs) {
-                    self.push_lv(
-                        &mut out,
-                        inst,
-                        tm,
-                        r,
-                        DriverKind::ContAssign(i as u32),
-                        inst,
-                        false,
-                        ca.span,
-                    );
+            let t = &tpls[self.insts[inst].spec.index()];
+            let child = |k: u32| self.insts[inst].children.get(k as usize).copied().flatten();
+            for &(pd, k, cd) in &t.pairs {
+                if let Some(c) = child(k) {
+                    pairs.push(((inst, pd), (c, cd)));
                 }
             }
-            // ネット宣言の代入 (§10.3.1)。
-            for (d, decl) in m.decls.iter_enumerated() {
-                if matches!(decl.kind, DeclKind::Net(_)) && decl.init.is_some() {
-                    out.push(Driver {
-                        inst,
-                        decl: d,
-                        bits: None,
-                        elem: None,
-                        kind: DriverKind::NetDeclAssign,
-                        writer: inst,
-                        whole_port: false,
-                        span: decl.span,
-                    });
-                }
-            }
-            // ポートの接続 (§23.3.3)。
-            let children = self.specs[spec].children.clone().unwrap_or_default();
-            for (k, cs) in children.iter().enumerate() {
-                let Some(cs) = cs else { continue };
-                let Some(child) = self.insts[inst].children.get(k).copied().flatten() else {
-                    continue;
+            for tp in &t.drivers {
+                let target = match tp.target {
+                    TTarget::Lv(lv) => self.lv_target(inst, lv),
+                    TTarget::Child { k, decl } => child(k).map(|c| (c, decl)),
                 };
-                let ctm = self.typed(child);
-                for c in &cs.port_conns {
-                    let Some(e) = c.expr else { continue };
-                    let port = &self.specs[cs.spec].ports[c.port as usize];
-                    let parent_whole = match m.exprs[e].kind {
-                        ExprKind::Name(d) => Some(d),
-                        _ => None,
-                    };
-                    let whole = parent_whole.is_some() && port.decl.is_some();
-                    if let (Some(pd), Some(cd)) = (parent_whole, port.decl) {
-                        pairs.push(((inst, pd), (child, cd)));
-                    }
-                    match c.dir {
-                        PortDir::Input => {
-                            let kind = DriverKind::PortIn {
-                                child,
-                                port: c.port,
-                            };
-                            if let Some(cd) = port.decl {
-                                out.push(Driver {
-                                    inst: child,
-                                    decl: cd,
-                                    bits: None,
-                                    elem: None,
-                                    kind,
-                                    writer: inst,
-                                    whole_port: whole,
-                                    span: c.span,
-                                });
-                            } else if let (Some(pe), Some(ctm)) = (port.expr, ctm)
-                                && let Some(r) = ctm.root(pe)
-                            {
-                                self.push_lv(&mut out, child, ctm, r, kind, inst, false, c.span);
-                            }
-                        }
-                        PortDir::Output => {
-                            if let Some(r) = tm.root(e) {
-                                self.push_lv(
-                                    &mut out,
-                                    inst,
-                                    tm,
-                                    r,
-                                    DriverKind::PortOut {
-                                        child,
-                                        port: c.port,
-                                    },
-                                    inst,
-                                    whole,
-                                    c.span,
-                                );
-                            }
-                        }
-                        PortDir::Inout => {} // M2 (sema が UN0211 済み)
-                    }
-                }
-            }
-            // 手続きの書き込み (変数)。
-            let wk = |w: Writer| match w {
-                Writer::Proc(i) => DriverKind::Proc(i),
-                Writer::Subr(s) => DriverKind::Subr(s),
-            };
-            for w in &info.writes {
-                let span = m.exprs[w.expr].span;
-                if w.memory {
-                    let t = match &m.exprs[w.expr].kind {
-                        ExprKind::Name(d) => Some((inst, *d)),
-                        ExprKind::HierName(_) => self.lv_target(inst, LvTarget::Hier(w.expr)),
-                        _ => None,
-                    };
-                    if let Some((ti, d)) = t {
-                        out.push(Driver {
-                            inst: ti,
-                            decl: d,
-                            bits: None,
-                            elem: None,
-                            kind: wk(w.writer),
-                            writer: inst,
-                            whole_port: false,
-                            span,
-                        });
-                    }
-                } else if let Some(r) = tm.root(w.expr) {
-                    self.push_lv(&mut out, inst, tm, r, wk(w.writer), inst, false, span);
-                }
-            }
-            // 階層名のタスクの output/inout の実引数 (§13.3)。
-            for &(st, wr) in &info.hier_task_calls {
-                let Some(&k) = info.site_index.get(&SiteKey::TaskCall(st)) else {
-                    continue;
+                let Some((ti, decl)) = target else { continue };
+                let kind = match tp.kind {
+                    TKind::Cont(i) => DriverKind::ContAssign(i),
+                    TKind::NetDecl => DriverKind::NetDeclAssign,
+                    TKind::PortIn { k, port } => match child(k) {
+                        Some(c) => DriverKind::PortIn { child: c, port },
+                        None => continue,
+                    },
+                    TKind::PortOut { k, port } => match child(k) {
+                        Some(c) => DriverKind::PortOut { child: c, port },
+                        None => continue,
+                    },
+                    TKind::Proc(i) => DriverKind::Proc(i),
+                    TKind::Subr(s) => DriverKind::Subr(s),
                 };
-                let HierTarget::Subr { inst: ti, subr } = self.insts[inst].hier_refs[k as usize]
-                else {
-                    continue;
-                };
-                let tmod = self.module_of(ti);
-                if tmod.subrs[subr].kind != SubrKind::Task {
-                    continue;
-                }
-                let StmtKind::TaskCall { args, .. } = &m.stmts[st].kind else {
-                    continue;
-                };
-                for (a, f) in args.iter().zip(&tmod.subrs[subr].args) {
-                    if let DeclRole::SubrArg { dir, .. } = tmod.decls[*f].role
-                        && dir != PortDir::Input
-                        && let Some(r) = tm.root(*a)
-                    {
-                        let span = m.exprs[*a].span;
-                        self.push_lv(&mut out, inst, tm, r, wk(wr), inst, false, span);
-                    }
-                }
+                out.push(Driver {
+                    inst: ti,
+                    decl,
+                    bits: tp.bits,
+                    elem: tp.elem,
+                    kind,
+                    writer: inst,
+                    whole_port: tp.whole_port,
+                    span: tp.span,
+                });
             }
         }
         out.sort_by_key(|d| (d.inst, d.decl, d.writer, d.span));
@@ -327,6 +379,9 @@ impl Elab<'_, '_> {
         }
         let node = |i: InstId, d: DeclId| base[i] + d.index();
         let mut uf = UnionFind::new(n);
+        // 名前全体同士のポート接続は幅が違っても 1 つの組にする: ポートの接続は接続先の全体を駆動する
+        // 連続代入とみなす (§23.3.3) ので、親の側の部分への代入と重なれば多重ドライバ。
+        // [要VCS確認 V-55]
         for &((a, da), (b, db)) in pairs {
             uf.union(node(a, da), node(b, db));
         }

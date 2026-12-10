@@ -87,3 +87,20 @@ fn instance_form_checked_for_library_modules() {
     );
     assert!(e.design.is_none());
 }
+
+/// nit: `-v` のファイルの使われないモジュールからのインスタンス化はトップの判定に数えない
+/// (`spare` が `top` をインスタンス化していても `top` はトップ)。
+#[test]
+fn unused_library_modules_do_not_hide_tops() {
+    let mut r = lib(&[(
+        "leaf",
+        "module leaf; endmodule\nmodule spare; top t(); endmodule\n",
+    )]);
+    let e = elab_with(
+        &[("t.v", "module top; leaf l(); endmodule\n")],
+        &ElabOptions::default(),
+        &mut r,
+    );
+    e.assert_clean();
+    assert_eq!(e.hier_names(), ["top", "top.l"]);
+}

@@ -381,3 +381,97 @@ fn deep_instance_tree_uses_no_recursion() {
     assert_eq!(n, N);
     assert_eq!(depth, Some(N as u32 - 1));
 }
+
+/// §6.20.2、§10.8 (M1-T12-fix M-1): 型・範囲のあるパラメータの上書きの式は、パラメータの型への代入
+/// として親の文脈で評価する (`8'hFF + 8'h01` を 9 ビットで計算して 256)。型の無いパラメータは自己決定
+/// (8 ビットで桁あふれして 0)。[要VCS確認 V-56]
+#[test]
+fn typed_param_override_uses_param_type() {
+    let e = elab(
+        "module c #(parameter [8:0] P = 0, parameter Q = 0) (); endmodule\n\
+         module top; c #(.P(8'hFF + 8'h01), .Q(8'hFF + 8'h01)) u(); endmodule\n",
+    );
+    e.assert_clean();
+    let u = e.inst("top.u");
+    assert_eq!(e.param(u, "P"), 256);
+    assert_eq!(e.param(u, "Q"), 0);
+    // 前のパラメータの上書きが後のパラメータの型に効く (`[W:0]` の W を上書き)。
+    let e = elab(
+        "module c #(parameter W = 3, parameter [W:0] P = 0) (); endmodule\n\
+         module top; c #(.W(8), .P(8'hFF + 8'h01)) u(); endmodule\n",
+    );
+    e.assert_clean();
+    assert_eq!(e.param(e.inst("top.u"), "P"), 256);
+    // 位置指定でも同じ。
+    let e = elab(
+        "module c #(parameter [8:0] P = 0) (); endmodule\n\
+         module top; c #(8'hFF + 8'h01) u(); endmodule\n",
+    );
+    e.assert_clean();
+    assert_eq!(e.param(e.inst("top.u"), "P"), 256);
+}
+
+/// §6.20.2、§6.12.1 (m-7): 実数を integer のパラメータに上書きすると丸める (2.5 → 3)。
+#[test]
+fn real_override_of_integer_param() {
+    let e = elab(
+        "module c #(parameter integer N = 0) (); endmodule\n\
+         module top; c #(2.5) u(); endmodule\n",
+    );
+    e.assert_clean();
+    assert_eq!(e.param(e.inst("top.u"), "N"), 3);
+}
+
+/// §6.20.2 (m-7): 型の無いパラメータは値の型を持つので、`#(4'd1)` と `#(1)` は別の特殊化。
+#[test]
+fn untyped_param_type_distinguishes_specs() {
+    let e = elab(
+        "module c #(parameter P = 0) (); endmodule\n\
+         module top; c #(4'd1) a(); c #(1) b(); c #(4'd1) x(); endmodule\n",
+    );
+    let d = e.assert_clean();
+    let s = |n: &str| d.insts[e.inst(n)].spec;
+    assert_ne!(s("top.a"), s("top.b"));
+    assert_eq!(s("top.a"), s("top.x"));
+}
+
+/// §23.10.2.1、§6.20.1 (m-7): パラメータの並びが無いモジュールでは、本体の `parameter` を宣言順に
+/// 位置指定で上書きする (`localparam` は数えない)。
+#[test]
+fn positional_override_of_body_params() {
+    let e = elab(
+        "module c; parameter A = 1; localparam L = 2; parameter B = 3; endmodule\n\
+         module top; c #(10, 20) u(); endmodule\n",
+    );
+    e.assert_clean();
+    let u = e.inst("top.u");
+    assert_eq!(e.param(u, "A"), 10);
+    assert_eq!(e.param(u, "L"), 2);
+    assert_eq!(e.param(u, "B"), 20);
+}
+
+/// m-2: 相互再帰だけの設計 (トップが 0 個) は、インスタンス化の閉路を `EL0002` で報告する。
+#[test]
+fn mutual_recursion_without_tops_is_el0002() {
+    let e = elab("module a; b u(); endmodule\nmodule b; a u(); endmodule\n");
+    e.assert_has("EL0002");
+    assert!(!e.codes().contains(&"EL0005"), "{}", e.dump());
+    assert!(
+        e.diags
+            .iter()
+            .any(|d| d.message.contains("a -> b -> a") || d.message.contains("b -> a -> b")),
+        "{}",
+        e.dump()
+    );
+}
+
+/// nit: 空のポート (`module m(a, , b)`) に式をつなぐと警告 `EL0012`。
+#[test]
+fn empty_port_connection_warns() {
+    let e = elab(
+        "module m (a, , b); input a, b; endmodule\n\
+         module top; wire x, y, z; m u (x, y, z); endmodule\n",
+    );
+    e.assert_has("EL0012");
+    assert!(e.design.is_some());
+}

@@ -182,3 +182,41 @@ fn partial_timescale_warns() {
     let d = e.assert_clean();
     assert_eq!(d.time_precision, TimeExp::S);
 }
+
+/// M-2: 定数式の添字 (`m[I-1]`) の配列要素への連続代入は、型検査が添字を定数に畳むので、要素ごとに
+/// 区別され多重ドライバにならない。
+#[test]
+fn const_expr_index_elements_are_distinct() {
+    let e = elab(
+        "module top; localparam I = 1; wire [7:0] m [0:1];\n\
+           assign m[I-1] = 8'h0; assign m[I] = 8'h1;\n\
+         endmodule\n",
+    );
+    let d = e.assert_clean();
+    let top = e.inst("top");
+    let elems: Vec<Option<i64>> = d
+        .drivers
+        .of(top, e.decl(top, "m"))
+        .iter()
+        .map(|x| x.elem)
+        .collect();
+    assert_eq!(elems, [Some(0), Some(1)]);
+    // 同じ要素なら UN0302。
+    let e = elab(
+        "module top; localparam I = 1; wire [7:0] m [0:1];\n\
+           assign m[I-1] = 8'h0; assign m[0] = 8'h1;\n\
+         endmodule\n",
+    );
+    e.assert_has("UN0302");
+}
+
+/// m-1: 幅の違う名前全体同士のポート接続は接続先全体を駆動する連続代入とみなす (§23.3.3) ので、
+/// 親の側の部分への代入と重なって `UN0302` になる (現状の規則を固定する。[要VCS確認 V-55])。
+#[test]
+fn width_mismatched_whole_port_and_partial_assign() {
+    let e = elab(
+        "module m (output [3:0] y); assign y = 4'h5; endmodule\n\
+         module top; wire [7:0] b; m u (.y(b)); assign b[7:4] = 4'h0; endmodule\n",
+    );
+    e.assert_has("UN0302");
+}
