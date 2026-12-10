@@ -72,7 +72,7 @@
 | M1-T12 | エラボレーション (波8、M1-T12-fix 済み) | implementer | done |
 | M1-T14b | MIR 生成 (1) インスタンス側 (波9、M1-T14b-fix 済み) | implementer | done |
 | M1-T14c | MIR 生成 (2) 本体側 (波10、M1-T14c-fix 済み) | implementer | done |
-| M1-T18 | driver の完成 (エラボ〜実行、cli run/elab/mir、コーパスの Elaborate/Simulate runner、:assert: 評価器)。T14c に配線済み、`svsim run` でソースから実行可 | implementer | review |
+| M1-T18 | driver の完成 (エラボ〜実行、cli run/elab/mir、コーパスの Elaborate/Simulate runner、:assert: 評価器)。T14c に配線済み、`svsim run` でソースから実行可 — レビュー修正中 (M1-T18-fix) | implementer | review |
 | M1-T19 | 設計集の差分テスト (波12) | implementer | doing |
 | M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
 | M1-TR | テスト実行 | test-runner | todo |
@@ -234,6 +234,7 @@
 | 2026-12-11 | T14c | 取り込み済み (レビュー中)。設計集 40 本: 検証器エラー 0、interp で 35 本が Icarus と一致。不一致 5 本: b1_recursive_func (時刻 0 の連続代入で fact(X) が無限再帰 → CallDepth。§6.5 の時刻 0 の順序、V-57 候補)、b1_static_task_repeat (計画の決定 §5.4 と Icarus の差)、display_formats/sformat_swrite (既知の %Nh の差、M0 規則 5)、monitor_strobe (Icarus の SORRY 行、期待出力が不正)。known_diff の扱いは T19 で決める。診断コードの衝突 (T14b-fix と T14c の EL0403/UN0401) はマネージャが T14c 側を EL0404/UN0404〜UN0406 に付け替えた | マネージャ |
 | 2026-12-11 | T18 | 取り込み済み (レビュー前)。マネージャが build_bodies を T14c の generate_bodies に配線し、T14c 待ちのテスト 5 件を有効化。delta 上限の CLI テストは時刻 0 の競合を含んでいたので `initial #1 a = 0` に修正。DEFAULT_STACK_SIZE は 256 MiB → 32 MiB (全段の実測最大 1.42 MiB、1/8 の 4 MiB で通るテストあり)。`-v`/`-y` のライブラリは入力側の `timescale`/マクロを引き継がない (VCS は引き継ぐ。preproc の状態を持ち越す API が要る、後続) | マネージャ |
 | 2026-12-11 | T14c レビュー | 修正後承認。major: automatic のブロック局所変数の初期化子をサブルーチン入口で 1 回だけ実行 (§6.21 違反)、case の項目を全部先に評価 (§12.5、副作用のある項目)。b1_recursive_func は設計集の時刻 0 の競合 (連続代入が initial より先に fact(X) を評価) — 規格どおりの意味論で sv-sim は正しい。設計を `reg [3:0] k = 4'd0;` に直すかは T19 で (Icarus の期待出力の再生成が要る)。V-57: VCS が時刻 0 に連続代入を評価するか | マネージャ |
+| 2026-12-11 | T18 レビュー | 修正後承認。終了コード・段階の流れ・VCD・暦計算・スタック 32 MiB・panic 0 は問題なし。major: `:assert:` が実数・文字列を受けない (sv-tests の Unexpected 3 件の原因 → 実数と文字列を足す、plan §8.4 更新)、`-v`/`-y` のファイルを丸ごと下ろして入力と同名のモジュールで SM0006 (→ 未解決の名前だけ下ろす)、`--fuel` がフロントエンドと実行を兼ねる (→ run の `--fuel` は実行用、`--frontend-fuel` を新設)。V-58: ライブラリが入力の `timescale/マクロを引き継ぐか。V-59: -v と -y の探索順。fork の入れ子 256 段以上で DR0010 → mirgen で診断 | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
