@@ -70,7 +70,7 @@
 | M1-T6d | 空の `;` 項目の受理 (S-1 の Unexpected 2 件) | implementer | done |
 | M1-T11 | 型検査・定数評価 (波7、M1-T11-fix 済み) | implementer | done |
 | M1-T12 | エラボレーション (波8、M1-T12-fix 済み) | implementer | done |
-| M1-T14b | MIR 生成 (1) インスタンス側 (波9) — レビュー修正中 (M1-T14b-fix) | implementer | review |
+| M1-T14b | MIR 生成 (1) インスタンス側 (波9、M1-T14b-fix 済み) | implementer | done |
 | M1-T14c | MIR 生成 (2) 本体側 (波10) | implementer | doing |
 | M1-T18〜T19 | 波11〜12 (plan.md §13.2) | implementer | todo |
 | M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
