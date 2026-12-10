@@ -16,11 +16,17 @@
 //! 評価する (B-2)。`$monitor` の比較から除く引数 (`compare: false`) は、値が `$time`/`$stime`/`$realtime`
 //! の呼び出しそのもの (変換を除いて) の引数 (§21.2.3、N-20)。
 //!
+//! **既知の制限 (M1)**: 合成関数の本体は Postponed で実行されるので、引数の中で呼んだ利用者関数が
+//! モジュールの信号 (`SubrStatic` 以外) を書くと、実行時のエラー (runtime の Postponed での書き込みの
+//! 禁止、§4.4.2.9、N-7) になる。コンパイル時の診断は M3 で入れる (呼び出しのグラフで書き込みを調べる)。
+//!
 //! # `%m` と名前付きブロック (§21.2.1.6)
 //! 実行時の `%m` は本体のスコープ (`Proc.scope`/`Func.scope`) で表示される。本体の中の名前付きブロックの
 //! 中の `$display("%m")` は、そのブロックのスコープを末尾の引数 ([`SysArg::Scope`]) に足し、`%m` の変換
 //! 指定をその引数を使う変換に書き換える (幅・左寄せはそのまま。runtime はスコープの引数をスコープの名前で
 //! 表示する)。`$strobe`/`$monitor` の合成関数はスコープを文のスコープにするので書き換えない。
+//! 書式が文字列リテラルでない `$sformat` (実行時に解析) の `%m` は書き換えられないので、名前付きブロックの
+//! 中では本体のスコープの名前になる (M1 の既知の制限)。
 
 use svsim_mir::fmt::{FmtArg, FmtConv, FmtItem, FormatSpec, unescape};
 use svsim_mir::{
@@ -570,6 +576,7 @@ fn sysargs_task(lw: &mut Lw<'_, '_>, task: SysTaskId, args: &[Option<ExprId>]) {
     if let FuncKind::SysArgs { args: a, .. } = &mut lw.d.funcs[fid].kind {
         *a = slots;
     }
+    crate::body::check_frame(lw.diags, &inner, span);
     let (body, spans) = inner.finish(Terminator::Return, lw.classes);
     install_spans(lw.d, svsim_mir::CodeRef::Func(fid), spans, &body);
     lw.d.funcs[fid].body = body;

@@ -379,11 +379,14 @@ fn kids(lw: &Lw<'_, '_>, src: Src<'_>, id: TExprId) -> Vec<TExprId> {
 
 /// 子を左から評価する作業を積む (後ろの兄弟に副作用があれば前の子を一時値に写す)。
 fn push_kids(work: &mut Vec<W>, src: Src<'_>, ks: &[TExprId]) {
-    for i in (0..ks.len()).rev() {
-        if ks[i + 1..].iter().any(|k| src.typed.texprs[*k].effects) {
-            work.push(W::Pin(ks[i]));
+    // 後ろから積むので、「後ろの兄弟のどれかに副作用がある」を累積で持てば O(n)。
+    let mut later = false;
+    for &k in ks.iter().rev() {
+        if later {
+            work.push(W::Pin(k));
         }
-        work.push(W::Eval(ks[i]));
+        work.push(W::Eval(k));
+        later |= src.typed.texprs[k].effects;
     }
 }
 
@@ -520,12 +523,9 @@ pub fn expr(lw: &mut Lw<'_, '_>, src: Src<'_>, root: TExprId) -> Operand {
                 };
                 let lv = vals.pop().expect("value");
                 let lt = ty_of(src, lhs);
-                let l1 = emit_op(
-                    lw,
-                    MirOp::Truth,
-                    &[lv],
-                    VType::int(1, false, lt.is_four_state()),
-                );
+                // 左の真理値 (1 ビットならそのまま。右の副作用から守るため信号なら写す)。
+                let l1 = truth(lw, lv, lt);
+                let l1 = pin(lw, l1, VType::int(1, false, lt.is_four_state()));
                 let ty = ty_of(src, id);
                 let res = lw.temp(ty);
                 let (r, s, j) = (lw.b.new_block(), lw.b.new_block(), lw.b.new_block());
@@ -739,7 +739,11 @@ fn apply(lw: &mut Lw<'_, '_>, src: Src<'_>, id: TExprId, ops: &[Operand]) -> Ope
         }
         TExprKind::Conv { arg, kind } => return conv(lw, ops[0], ty_of(src, *arg), *kind, ty),
         TExprKind::Select { base, sel } => {
-            return value_select(lw, ops, ty_of(src, *base), *sel, ty);
+            let lt = match sel {
+                SelectKind::BitsDyn { lo, .. } => ty_of(src, *lo),
+                _ => U32_2,
+            };
+            return value_select(lw, ops, ty_of(src, *base), *sel, lt, ty);
         }
         TExprKind::Call { .. } => return crate::subr::apply_call(lw, src, id, ops),
         TExprKind::SysCall { .. } => return crate::subr::apply_syscall(lw, src, id, ops),
@@ -752,46 +756,106 @@ fn apply(lw: &mut Lw<'_, '_>, src: Src<'_>, id: TExprId, ops: &[Operand]) -> Ope
     emit_op(lw, op, ops, ty)
 }
 
-/// 信号でない値の選択 (`(a + b)` のような値には Verilog では書けないが、選択の選択等に備える)。
-/// シフトと切り詰めで作る (範囲外の部分は X ではなく 0 になる近似)。
+/// 信号でない値の選択 (パラメータの `P[i]`、`P[i -: 4]`、選択の選択など)。§11.5.1: 範囲外の部分は X
+/// (2 値の型なら 0)、動的な先頭が X/Z なら全体が X。
+///
+/// 値の両側に選択の幅だけ X を足した 4 値の値を作り、(先頭 + 幅) だけ右へシフトして切り詰める。先頭が
+/// 窓 `[-幅, 値の幅]` の外なら全体が X (`Cond` で選ぶ)。
 fn value_select(
     lw: &mut Lw<'_, '_>,
     ops: &[Operand],
     bt: VType,
     sel: SelectKind,
+    lt: VType,
     ty: VType,
 ) -> Operand {
     let Some(w) = bt.width() else {
         return x_const(lw, ty);
     };
-    let (shifted, width) = match sel {
-        SelectKind::BitsConst { lo, width } => {
-            let v = if lo > 0 {
-                let a = int_const(lw, U32_2, lo as u64);
-                emit_op(lw, MirOp::Shr, &[ops[0], a], bt)
-            } else if lo < 0 {
-                let a = int_const(lw, U32_2, lo.unsigned_abs());
-                emit_op(lw, MirOp::Shl, &[ops[0], a], bt)
-            } else {
-                ops[0]
-            };
-            (v, width)
-        }
-        SelectKind::BitsDyn { width, .. } => {
-            (emit_op(lw, MirOp::Shr, &[ops[0], ops[1]], bt), width)
-        }
+    let (width, lo_const) = match sel {
+        SelectKind::BitsConst { lo, width } => (width, Some(lo)),
+        SelectKind::BitsDyn { width, .. } => (width, None),
         SelectKind::Elem { .. } => return x_const(lw, ty),
     };
     let f = bt.is_four_state();
     let rt = VType::int(width, false, f);
-    let r = if width < w {
-        emit_op(lw, MirOp::Truncate, &[shifted], rt)
-    } else if width > w {
-        emit_op(lw, MirOp::Extend { signed: false }, &[shifted], rt)
-    } else {
-        shifted
+    if let Some(lo) = lo_const {
+        let (lo, w64, wd) = (i128::from(lo), i128::from(w), i128::from(width));
+        if lo + wd <= 0 || lo >= w64 {
+            return x_const(lw, ty); // 全体が範囲外
+        }
+        if lo >= 0 && lo + wd <= w64 {
+            // 全体が範囲の中: シフトと切り詰めだけ。
+            let v = if lo > 0 {
+                let a = int_const(lw, U32_2, lo as u64);
+                emit_op(lw, MirOp::Shr, &[ops[0], a], bt)
+            } else {
+                ops[0]
+            };
+            let r = if width < w {
+                emit_op(lw, MirOp::Truncate, &[v], rt)
+            } else {
+                v
+            };
+            return coerce(lw, r, rt, ty);
+        }
+    }
+    // 一部が範囲外、または動的な先頭: X で挟んだ値から切り出す。
+    let b4 = VType::int(w, false, true);
+    let v4 = coerce(lw, ops[0], bt, b4);
+    let pad = x_const(lw, VType::int(width, false, true));
+    let pw = w + 2 * width;
+    let pt = VType::int(pw, false, true);
+    let padded = emit_op(lw, MirOp::Concat, &[pad, v4, pad], pt);
+    let r4 = VType::int(width, false, true);
+    let r = match (lo_const, sel) {
+        (Some(lo), _) => {
+            let a = int_const(lw, U32_2, (lo + i64::from(width)) as u64);
+            let sh = emit_op(lw, MirOp::Shr, &[padded, a], pt);
+            emit_op(lw, MirOp::Truncate, &[sh], r4)
+        }
+        (None, _) => {
+            // 先頭を 64 ビット符号付きに広げ、窓の中かを調べる。
+            let i64t = VType::int(64, true, true);
+            let lo = coerce_index(lw, ops[1], lt, i64t);
+            let wc = int_const(lw, i64t, u64::from(width));
+            let amount = emit_op(lw, MirOp::Add, &[lo, wc], i64t);
+            let sh = emit_op(lw, MirOp::Shr, &[padded, amount], pt);
+            let cut = emit_op(lw, MirOp::Truncate, &[sh], r4);
+            let neg = int_const(lw, i64t, (-i64::from(width)) as u64);
+            let top = int_const(lw, i64t, u64::from(w));
+            let b1 = VType::int(1, false, true);
+            let ge = emit_op(lw, MirOp::Ge { signed: true }, &[lo, neg], b1);
+            let le = emit_op(lw, MirOp::Le { signed: true }, &[lo, top], b1);
+            let inw = emit_op(lw, MirOp::LogAnd, &[ge, le], b1);
+            let xr = x_const(lw, r4);
+            emit_op(lw, MirOp::Cond, &[inw, cut, xr], r4)
+        }
     };
-    coerce(lw, r, rt, ty)
+    coerce(lw, r, r4, ty)
+}
+
+/// 添字の値 `v` (型 `from`) を 64 ビット符号付き 4 値に (符号は `from` の符号で拡張。広ければ切り詰め)。
+fn coerce_index(lw: &mut Lw<'_, '_>, v: Operand, from: VType, to: VType) -> Operand {
+    let Some(fw) = from.width() else {
+        return x_const(lw, to);
+    };
+    let f4 = VType::int(fw, from.is_signed(), true);
+    let v = coerce(lw, v, from, f4);
+    if fw < 64 {
+        emit_op(
+            lw,
+            MirOp::Extend {
+                signed: from.is_signed(),
+            },
+            &[v],
+            to,
+        )
+    } else if fw > 64 {
+        emit_op(lw, MirOp::Truncate, &[v], to)
+    } else {
+        v
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

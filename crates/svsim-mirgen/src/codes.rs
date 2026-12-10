@@ -11,26 +11,29 @@ pub const EL0401: DiagCode = DiagCode("EL0401");
 /// 設計全体の信号の配置、またはインスタンスごとの信号表 (`inst_slots`/`inst_refs`) が `u32` の範囲を
 /// 溢れる (plan.md §5.1、R-24)。
 pub const EL0402: DiagCode = DiagCode("EL0402");
-/// automatic なサブルーチンの引数・戻り値がフレーム (`u32` ワード) に収まらない (plan.md §5.4、R-24)。
+/// 本体のフレーム (automatic なサブルーチンの引数・戻り値・局所変数、一時値) が `u32` ワードに収まらない
+/// (plan.md §5.4、R-24)。
 pub const EL0403: DiagCode = DiagCode("EL0403");
 /// (警告) 待つ信号の無いイベント制御・`wait` (`wait (0)`、`@(1)` 等。§9.4.2、N-2)。プロセスは永久に待つ。
 pub const EL0404: DiagCode = DiagCode("EL0404");
 /// `` `unconnected_drive pull0/pull1`` の下のモジュールの未接続の入力ポート (§22.9。引き上げ・引き下げの
 /// 強さは M2)。
 pub const UN0401: DiagCode = DiagCode("UN0401");
-/// 代入内の `repeat` イベント制御、ノンブロッキング代入の代入内イベント制御 (§9.4.5。M2、N-11)。
-/// sema が `UN0210` で先に止めるので、通常は出ない。
-pub const UN0404: DiagCode = DiagCode("UN0404");
+// UN0404 は欠番 (代入内の `repeat` イベント制御・ノンブロッキングの代入内イベント制御に予定したが、
+// sema の `UN0210` が先に止めて mirgen には来ないので使わない。M1-T14c-fix)。
 /// `$strobe`/`$monitor` の引数の automatic 変数 (Postponed で評価する合成関数から参照できない。M3)。
 pub const UN0405: DiagCode = DiagCode("UN0405");
 /// システムタスクのメモリの引数に automatic の配列 (`$readmemh` 等。M3)。
 pub const UN0406: DiagCode = DiagCode("UN0406");
+/// 名前付きイベントと、信号全体でない式の項目を 1 つのイベント制御に混ぜたもの (`@(e or v[1])`。
+/// §9.4.2。名前付きイベントの起動と式の値の変化を区別できないので M3)。
+pub const UN0407: DiagCode = DiagCode("UN0407");
 
 /// この crate の全診断コード。一意性は svsim-driver の単体テストで全 crate の表を集めて検査する (plan.md §2.7)。
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
-    EL0401, EL0402, EL0403, EL0404, UN0401, UN0404, UN0405, UN0406,
+    EL0401, EL0402, EL0403, EL0404, UN0401, UN0405, UN0406, UN0407,
 ];
 
 #[cfg(test)]

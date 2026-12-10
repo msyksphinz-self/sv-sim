@@ -302,3 +302,90 @@ fn automatic_layout() {
     assert_eq!(f.body.autos.len(), 5);
     assert!(f.body.autos[svsim_mir::AutoId::from_u32(4)].array.is_some());
 }
+
+// ---- M1-T14c-fix ----
+
+/// §12.5: 副作用のある項目は 1 腕の `Switch` の連鎖。副作用が無ければ `Switch` 1 個。
+#[test]
+fn fix_case_shapes() {
+    let switches = |b: &svsim_mir::Body| -> Vec<usize> {
+        b.blocks
+            .iter()
+            .filter_map(|x| match &x.term {
+                Terminator::Switch { arms, .. } => Some(arms.len()),
+                _ => None,
+            })
+            .collect()
+    };
+    let g = gen_full(&module(
+        "reg [1:0] s; initial case (s) 0: $display(\"a\"); 1, 2: $display(\"b\"); default: ; endcase",
+    ));
+    g.assert_verified();
+    assert_eq!(switches(first_initial(g.d())), vec![2]);
+    let g = gen_full(&module(
+        "integer cnt; function integer f(input integer x); begin cnt = cnt + 1; f = x; end endfunction
+         initial case (1) f(1): $display(\"a\"); f(2), f(3): $display(\"b\"); endcase",
+    ));
+    g.assert_verified();
+    assert_eq!(switches(first_initial(g.d())), vec![1, 1, 1]);
+}
+
+/// m-1: 名前付きイベントと形 2 の項目の混在は `UN0407`。
+#[test]
+fn fix_event_mixed_with_expression_is_unsupported() {
+    let mut g = gen_src(&module(
+        "event e; reg [3:0] v; initial @(e or v[1]) $display(\"x\");",
+    ));
+    let ds = g.gen_bodies().unwrap();
+    assert!(
+        ds.iter().any(|d| d.code.map(|c| c.0) == Some("UN0407")),
+        "{}",
+        g.dump()
+    );
+}
+
+/// m-4: 添字に副作用の無い NBA は右辺を一時値に写さない (`q <= d` は `ScheduleNba` 1 個だけ)。
+#[test]
+fn fix_nba_no_extra_copy() {
+    let g = gen_full(&module("reg clk, d, q; always @(posedge clk) q <= d;"));
+    g.assert_verified();
+    let b = &g
+        .d()
+        .procs
+        .iter()
+        .find(|p| p.kind == ProcKind::Always)
+        .unwrap()
+        .body;
+    let insts: Vec<_> = b.blocks.iter().flat_map(|x| &x.insts).collect();
+    assert_eq!(insts.len(), 1, "{insts:?}");
+    assert!(matches!(
+        insts[0],
+        Inst::ScheduleNba {
+            src: svsim_mir::Operand::Sig(_),
+            ..
+        }
+    ));
+}
+
+/// m-5: フレームが `u32` ワードを溢れたら `EL0403` (panic しない)。
+#[test]
+fn fix_frame_overflow() {
+    let mut g = gen_src(&module(
+        "function automatic integer f(input integer x);
+           reg [7:0] m [0:2147483647]; reg [7:0] m2 [0:2147483647];
+           begin m[0] = x; f = m[0]; end
+         endfunction
+         initial $display(\"%0d\", f(1));",
+    ));
+    if g.gen_.is_none() {
+        // インスタンス側で止まった (引数の配置の溢れ)。それも EL04xx であること。
+        assert!(g.dump().contains("EL04"), "{}", g.dump());
+        return;
+    }
+    let ds = g.gen_bodies().unwrap();
+    assert!(
+        ds.iter().any(|d| d.code.map(|c| c.0) == Some("EL0403")),
+        "{}",
+        g.dump()
+    );
+}

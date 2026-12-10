@@ -25,7 +25,6 @@ use svsim_mir::{Inst, MirScopeId, Operand, Terminator, VType};
 use svsim_sema::hir::{CaseKind, DeclId, ExprId, StmtId, StmtKind, SubrId, Timing};
 
 use crate::body::{Lw, Src, reserve_fork_child, stmt_scope};
-use crate::codes;
 use crate::expr::{
     StoreKind, U32_2, coerce, expr, int_const, lv_read, lvalue, pin, store, to_temp, truth, ty_of,
 };
@@ -117,6 +116,10 @@ fn stmt(lw: &mut Lw<'_, '_>, s: StmtId, work: &mut Vec<SW>) {
         } => assign(lw, *lhs, *rhs, *nonblocking, timing.as_ref()),
         StmtKind::Block { scope, par, stmts } => {
             let inner = scope.map(|sc| src.map.scopes[sc.index()]);
+            // ブロックの automatic 変数の初期化子はブロックに入るたびに (§6.21)。
+            if let Some(sc) = scope {
+                scope_inits(lw, *sc);
+            }
             if *par {
                 fork(lw, inner.unwrap_or(lw.scope), stmts);
                 return;
@@ -168,44 +171,65 @@ fn stmt(lw: &mut Lw<'_, '_>, s: StmtId, work: &mut Vec<SW>) {
                 sv
             };
             let j = lw.b.new_block();
-            let mut arms = Vec::new();
+            let ck = match kind {
+                CaseKind::Case => svsim_mir::CaseKind::Case,
+                CaseKind::Casez => svsim_mir::CaseKind::Casez,
+                CaseKind::Casex => svsim_mir::CaseKind::Casex,
+            };
             let mut default = j;
             let mut bodies = Vec::new();
-            for it in items {
-                let b = lw.b.new_block();
-                bodies.push((b, it.body));
-                if it.is_default {
-                    default = b;
-                    if it.labels.is_empty() {
-                        continue;
+            if any_eff {
+                // §12.5: 項目は上から順に評価して比べ、一致したら残りの項目は評価しない。
+                // 項目 1 個ごとに「評価 → 1 腕の Switch、一致しなければ次の項目」の連鎖にする。
+                for it in items {
+                    let b = lw.b.new_block();
+                    bodies.push((b, it.body));
+                    if it.is_default {
+                        default = b;
+                    }
+                    for l in &it.labels {
+                        let v = match src.typed.root(*l) {
+                            Some(r) => expr(lw, src, r),
+                            None => int_const(lw, ty_of(src, sr), 0),
+                        };
+                        let next = lw.b.new_block();
+                        lw.b.term(Terminator::Switch {
+                            kind: ck,
+                            sel: sv,
+                            arms: vec![(vec![v], b)],
+                            default: next,
+                        });
+                        lw.b.switch(next);
                     }
                 }
-                let mut labels = Vec::with_capacity(it.labels.len());
-                for l in &it.labels {
-                    match src.typed.root(*l) {
-                        Some(r) => {
-                            let v = expr(lw, src, r);
-                            labels.push(if any_eff {
-                                pin(lw, v, ty_of(src, r))
-                            } else {
-                                v
-                            });
+                lw.b.term(Terminator::Jump(default));
+            } else {
+                let mut arms = Vec::new();
+                for it in items {
+                    let b = lw.b.new_block();
+                    bodies.push((b, it.body));
+                    if it.is_default {
+                        default = b;
+                        if it.labels.is_empty() {
+                            continue;
                         }
-                        None => labels.push(int_const(lw, ty_of(src, sr), 0)),
                     }
+                    let mut labels = Vec::with_capacity(it.labels.len());
+                    for l in &it.labels {
+                        match src.typed.root(*l) {
+                            Some(r) => labels.push(expr(lw, src, r)),
+                            None => labels.push(int_const(lw, ty_of(src, sr), 0)),
+                        }
+                    }
+                    arms.push((labels, b));
                 }
-                arms.push((labels, b));
+                lw.b.term(Terminator::Switch {
+                    kind: ck,
+                    sel: sv,
+                    arms,
+                    default,
+                });
             }
-            lw.b.term(Terminator::Switch {
-                kind: match kind {
-                    CaseKind::Case => svsim_mir::CaseKind::Case,
-                    CaseKind::Casez => svsim_mir::CaseKind::Casez,
-                    CaseKind::Casex => svsim_mir::CaseKind::Casex,
-                },
-                sel: sv,
-                arms,
-                default,
-            });
             work.push(SW::Switch(j));
             for (b, body) in bodies.into_iter().rev() {
                 work.push(SW::Jump(j));
@@ -326,12 +350,11 @@ fn timing(lw: &mut Lw<'_, '_>, t: &Timing, body: Option<StmtId>) {
         Timing::Event(items) => crate::event::event_control(lw, items),
         Timing::Implicit => crate::event::implicit(lw, body),
         Timing::Repeat { events, .. } => {
-            // sema が `UN0210` 済み。イベント制御 1 回として下ろす。
-            let span = lw.b.span;
-            lw.error(
-                codes::UN0404,
-                span,
-                "unsupported: `repeat` in an intra-assignment timing control (planned for M2)",
+            // 代入内の `repeat` イベント制御は sema が `UN0210` で止めるので、エラボが成功した設計には
+            // 来ない (エラボは前段のエラーで止まる)。来たらイベント制御 1 回として下ろす。
+            debug_assert!(
+                false,
+                "intra-assignment repeat event control reached mirgen"
             );
             crate::event::event_control(lw, events);
         }
@@ -367,6 +390,12 @@ fn assign(
     let rt = ty_of(src, r);
     match (nonblocking, timing_) {
         (false, None) => {
+            // 左辺の添字に副作用があれば、右辺の信号の読み出しをその前の値に固定する。
+            let v = if lhs_effects(src, l) {
+                pin(lw, v, rt)
+            } else {
+                v
+            };
             let lv = lvalue(lw, src, l);
             let v = coerce(lw, v, rt, lt);
             store(lw, &lv, v, StoreKind::Blocking);
@@ -380,13 +409,24 @@ fn assign(
             store(lw, &lv, v, StoreKind::Blocking);
         }
         (true, None) => {
-            let v = pin(lw, v, rt);
+            // 値は予約の時点の値 (§10.4.2)。左辺の添字に副作用が無ければ、`ScheduleNba` がその場で
+            // 読むので写さなくてよい。
+            let v = if lhs_effects(src, l) {
+                pin(lw, v, rt)
+            } else {
+                v
+            };
             let lv = lvalue(lw, src, l);
             let v = coerce(lw, v, rt, lt);
             store(lw, &lv, v, StoreKind::Nba(None));
         }
         (true, Some(Timing::Delay(d))) => {
-            let v = pin(lw, v, rt);
+            let eff = lhs_effects(src, l)
+                || src
+                    .typed
+                    .root(*d)
+                    .is_some_and(|dr| src.typed.texprs[dr].effects);
+            let v = if eff { pin(lw, v, rt) } else { v };
             let lv = lvalue(lw, src, l);
             let v = coerce(lw, v, rt, lt);
             let dl = src.typed.root(*d).map(|dr| {
@@ -396,15 +436,19 @@ fn assign(
             store(lw, &lv, v, StoreKind::Nba(dl));
         }
         (true, Some(_)) => {
-            // ノンブロッキングの代入内イベント制御 (N-11): sema が `UN0210` 済み。
-            let span = lw.b.span;
-            lw.error(
-                codes::UN0404,
-                span,
-                "unsupported: an event control in a nonblocking assignment (planned for M2)",
+            // ノンブロッキングの代入内イベント制御 (N-11) は sema が `UN0210` で止めるので来ない。
+            // 来たら代入を捨てる。
+            debug_assert!(
+                false,
+                "nonblocking intra-assignment event control reached mirgen"
             );
         }
     }
+}
+
+/// 左辺値の添字の式に副作用があるか。
+fn lhs_effects(src: Src<'_>, l: svsim_sema::typeck::TExprId) -> bool {
+    src.typed.texprs[l].effects
 }
 
 /// 連続代入の本体 (§10.3): 右辺を評価して書く (終端の `WaitStatic` は呼び出し側)。
@@ -436,16 +480,22 @@ pub fn init_expr(lw: &mut Lw<'_, '_>, decl: DeclId) {
     net_decl_assign(lw, decl);
 }
 
-/// automatic のサブルーチンの局所変数の初期化子 (呼び出しのたびに。§6.21)。
-pub fn auto_inits(lw: &mut Lw<'_, '_>, s: SubrId) {
+/// スコープ `scope` (サブルーチン自身か、その中のブロック) で宣言した automatic 変数の初期化子を
+/// 今のブロックに出す (§6.21: 呼び出しのたび・ブロックに入るたびに初期化する)。引数・戻り値は除く。
+/// static な変数 (サブルーチンの外、static のサブルーチン) の初期化子は時刻 0 に 1 回 (`init.rs`)。
+pub fn scope_inits(lw: &mut Lw<'_, '_>, scope: svsim_sema::hir::ScopeId) {
     let src = lw.src;
     if src.autos.is_empty() {
         return;
     }
-    let sd = &src.m.subrs[s];
-    for (d, x) in src.m.decls.iter_enumerated() {
+    let decls = src.m.scopes[scope].decls.clone();
+    for d in decls {
+        let x = &src.m.decls[d];
         let Some(init) = x.init else { continue };
-        if sd.args.contains(&d) || sd.ret == Some(d) {
+        if matches!(
+            x.role,
+            svsim_sema::hir::DeclRole::SubrArg { .. } | svsim_sema::hir::DeclRole::SubrReturn(_)
+        ) {
             continue;
         }
         let Some(crate::body::DeclPlace::Auto(id)) = src.decl(d) else {
@@ -468,6 +518,13 @@ pub fn auto_inits(lw: &mut Lw<'_, '_>, s: SubrId) {
             dt,
         );
     }
+}
+
+/// automatic のサブルーチンの直下の局所変数の初期化子 (呼び出しのたびに。§6.21)。中のブロックの
+/// 変数はブロックに入るたびに [`scope_inits`] で初期化する。
+pub fn auto_inits(lw: &mut Lw<'_, '_>, s: SubrId) {
+    let scope = lw.src.m.subrs[s].scope;
+    scope_inits(lw, scope);
 }
 
 /// コラプスしないポート接続の本体 (§23.3.3、plan.md §5.6)。親の特殊化のコード。

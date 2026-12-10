@@ -11,7 +11,8 @@
 //!    W:  n_k = e_k ; hit = OR_k match(edge_k, o_k, n_k) ; o_k = n_k ; Branch hit -> 次, else L
 //!    ```
 //!    `match` は [`MirOp::EdgeMatch`] (edge なしは `!==`、posedge/negedge は LSB の遷移)。実数の項目は
-//!    `!=`。名前付きイベントを形 2 に混ぜた項目は値を比べられないので、起きたら一致とみなす (近似)。
+//!    `!=`。名前付きイベントを形 2 の項目と混ぜたもの (`@(e or v[1])`) は値を比べられないので M1 では
+//!    `UN0407` (M3)。名前付きイベントと単純な信号だけの `@(e or a)` は形 1 で正しく扱う。
 //!    同じ時刻の中ですぐ戻る変化は見逃しうる (V-42、M1-TP Q-10)。
 //!
 //! # `@*` (§9.4.2.2)
@@ -121,24 +122,33 @@ pub fn event_control(lw: &mut Lw<'_, '_>, items: &[EventItem]) {
         wait_on(lw, s);
         return;
     }
-    // 形 2。
-    let mut olds = Vec::with_capacity(items.len());
+    // 形 2。名前付きイベントは値を比べられないので、形 2 の項目と混ぜたものは M1 では未対応。
+    if roots
+        .iter()
+        .flatten()
+        .any(|r| ty_of(src, *r) == VType::Event)
+    {
+        let span = lw.b.span;
+        lw.error(
+            codes::UN0407,
+            span,
+            "unsupported: a named event together with an expression that is not a whole signal \
+             in one event control (planned for M3)",
+        );
+        return;
+    }
+    // 項目ごとの前回値 (`roots` と同じ並び。型付きの木が無い項目は `None`)。
+    let mut olds: Vec<Option<svsim_mir::TempId>> = Vec::with_capacity(items.len());
     let mut sitems = Vec::new();
-    for r in roots.iter().flatten() {
-        let ty = ty_of(src, *r);
-        if ty == VType::Event {
-            if let Some(slot) = whole_slot(src, *r) {
-                sitems.push(SensItem {
-                    slot,
-                    edge: EdgeFilter::Any,
-                });
-            }
+    for r in &roots {
+        let Some(r) = *r else {
             olds.push(None);
             continue;
-        }
-        let v = expr(lw, src, *r);
+        };
+        let ty = ty_of(src, r);
+        let v = expr(lw, src, r);
         olds.push(Some(to_temp_fresh(lw, v, ty)));
-        reads_of(src, *r, &mut sitems);
+        reads_of(src, r, &mut sitems);
     }
     let l = lw.b.new_block();
     lw.b.goto(l);
@@ -146,10 +156,9 @@ pub fn event_control(lw: &mut Lw<'_, '_>, items: &[EventItem]) {
     wait_on(lw, s);
     let mut hit: Option<Operand> = None;
     for ((it, r), o) in items.iter().zip(&roots).zip(&olds) {
-        let Some(r) = r else { continue };
-        let h = match o {
-            None => int_const(lw, BIT2, 1),
-            Some(o) => {
+        let (Some(r), Some(o)) = (r, o) else { continue };
+        let h = {
+            {
                 let ty = ty_of(src, *r);
                 let v = expr(lw, src, *r);
                 let n = to_temp_fresh(lw, v, ty);

@@ -429,10 +429,20 @@ fn add_auto_locals(
     for (a, d) in locals {
         debug_assert_eq!(a.index(), b.autos.len());
         let dt = typed.decl_type(d);
-        let array = array_layout_of(dt).ok().flatten();
-        let words = match &array {
-            Some(arr) => arr.total_words().unwrap_or(u32::MAX),
-            None => dt.vtype.storage_words(),
+        // 配置が `u32` ワードに収まらない配列はフレームの溢れとして扱う (`EL0403`、panic しない)。
+        let (array, words) = match array_layout_of(dt) {
+            Ok(Some(arr)) => match arr.total_words() {
+                Ok(w) => (Some(arr), w),
+                Err(_) => {
+                    b.overflow = true;
+                    (None, dt.vtype.storage_words())
+                }
+            },
+            Ok(None) => (None, dt.vtype.storage_words()),
+            Err(_) => {
+                b.overflow = true;
+                (None, dt.vtype.storage_words())
+            }
         };
         let off = b.alloc(words);
         b.autos.push(AutoInfo {
@@ -648,8 +658,29 @@ pub(crate) fn install_spans(
     }
 }
 
+/// フレームが `u32` ワードを溢れたら `EL0403` (R-24。panic しない)。
+pub(crate) fn check_frame(diags: &mut DiagSink, b: &BodyBuilder, span: Span) {
+    if b.overflow {
+        diags.emit(
+            Diagnostic::error(
+                "the automatic variables and temporaries of this body do not fit in a frame of \
+                 2^32 words (plan §5.4)",
+            )
+            .with_code(crate::codes::EL0403)
+            .with_label(Label::primary(span, "")),
+        );
+    }
+}
+
 fn install_proc(lw: Lw<'_, '_>, pid: ProcId, default: Terminator) {
-    let Lw { d, classes, b, .. } = lw;
+    let Lw {
+        d,
+        classes,
+        b,
+        diags,
+        ..
+    } = lw;
+    check_frame(diags, &b, d.procs[pid].span);
     let (body, spans) = b.finish(default, classes);
     install_spans(d, CodeRef::Proc(pid), spans, &body);
     d.procs[pid].body = body;
@@ -657,7 +688,14 @@ fn install_proc(lw: Lw<'_, '_>, pid: ProcId, default: Terminator) {
 
 /// 関数の本体を置き換える。
 fn install_func(lw: Lw<'_, '_>, fid: FuncId, default: Terminator) {
-    let Lw { d, classes, b, .. } = lw;
+    let Lw {
+        d,
+        classes,
+        b,
+        diags,
+        ..
+    } = lw;
+    check_frame(diags, &b, d.funcs[fid].span);
     let (body, spans) = b.finish(default, classes);
     install_spans(d, CodeRef::Func(fid), spans, &body);
     d.funcs[fid].body = body;

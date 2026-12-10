@@ -371,3 +371,122 @@ fn loops_and_sformat() {
     );
     assert_eq!(run(&s), "v=6|0\na b\n");
 }
+
+// ---- M1-T14c-fix ----
+
+/// §6.21: automatic のサブルーチンの中のブロックの局所変数は、ブロックに入るたびに初期化子を実行する
+/// (ループの中のブロック、fork の子のブロックも)。
+#[test]
+fn fix_block_local_init_each_entry() {
+    let s = module(
+        "task automatic t(input integer n);
+           integer a, i;
+           begin
+             a = n * 2;
+             for (i = 0; i < 2; i = i + 1) begin : b
+               integer c = a;
+               c = c + 1;
+               $display(\"c=%0d\", c);
+             end
+             fork
+               begin : f1 integer d = a + 100; d = d + 1; $display(\"d=%0d\", d); end
+             join
+             fork
+               begin : f2 integer d2 = a + 200; $display(\"d2=%0d\", d2); end
+             join
+           end
+         endtask
+         initial t(5);",
+    );
+    assert_eq!(run(&s), "c=11\nc=11\nd=111\nd2=210\n");
+}
+
+/// §12.5: 項目に副作用があるときは、一致した項目より後の項目を評価しない。
+#[test]
+fn fix_case_items_evaluated_in_order() {
+    let s = module(
+        "integer cnt;
+         function integer f(input integer x); begin cnt = cnt + 1; f = x; end endfunction
+         initial begin
+           cnt = 0;
+           case (1) f(1): $display(\"one\"); f(2): $display(\"two\"); endcase
+           $display(\"cnt=%0d\", cnt);
+           cnt = 0;
+           casez (4'b0110) 4'b1???: $display(\"a\"); f(4'b01?0): $display(\"b\"); f(0): $display(\"c\"); endcase
+           $display(\"cnt=%0d\", cnt);
+           cnt = 0;
+           case (7) f(1), f(2): $display(\"x\"); default: $display(\"dflt\"); f(3): $display(\"y\"); endcase
+           $display(\"cnt=%0d\", cnt);
+         end",
+    );
+    assert_eq!(run(&s), "one\ncnt=1\nb\ncnt=1\ndflt\ncnt=3\n");
+}
+
+/// §9.4.2: 名前付きイベントと単純な信号の混在 `@(e or a)` は形 1 で正しく起きる。
+#[test]
+fn fix_event_with_named_event() {
+    let s = module(
+        "event e; reg a;
+         initial begin a = 0; #1 -> e; #1 a = 1; end
+         initial begin @(e) $display(\"e %0t\", $time); end
+         initial begin @(e or a) $display(\"ea %0t\", $time); @(e or a) $display(\"ea %0t\", $time); end",
+    );
+    assert_eq!(run(&s), "e 1\nea 1\nea 2\n");
+}
+
+/// §11.5.1: パラメータの選択で範囲外の部分は X (`P[i]`、`P[i -: 4]`)。
+#[test]
+fn fix_value_select_out_of_range() {
+    let s = module(
+        "parameter [7:0] P = 8'hA5; integer i;
+         initial begin
+           i = 9; $display(\"%b %b\", P[i], P[i -: 4]);
+           i = -1; $display(\"%b %b\", P[i], P[i -: 4]);
+           i = 2; $display(\"%b %b\", P[i], P[i -: 4]);
+           i = 7; $display(\"%b %b\", P[i], P[i -: 4]);
+           i = 'bx; $display(\"%b %b\", P[i], P[i -: 4]);
+           $display(\"%b\", P[9:6]);
+         end",
+    );
+    assert_eq!(run(&s), "x xx10\nx xxxx\n1 101x\n1 1010\nx xxxx\nxx10\n");
+}
+
+/// 左辺の添字に副作用のあるブロッキング代入: 右辺は添字の評価の前の値。
+#[test]
+fn fix_blocking_lhs_index_effects() {
+    let s = module(
+        "integer a; reg [7:0] m [0:3];
+         function integer g(input integer x); begin a = a + 10; g = x; end endfunction
+         initial begin a = 1; m[g(2)] = a; $display(\"%0d %0d\", m[2], a); end",
+    );
+    assert_eq!(run(&s), "1 11\n");
+}
+
+/// inout の引数 (§13.3): 呼び出しの時点の値を渡し、戻ったら書き戻す。幅が違えば代入と同じ変換。
+#[test]
+fn fix_inout_args() {
+    let s = module(
+        "reg [7:0] x; reg [3:0] n; reg [7:0] m [0:1]; integer i;
+         task inc(inout [7:0] v); v = v + 1; endtask
+         task inc2(inout [7:0] v); begin #1 v = v + 2; end endtask
+         initial begin
+           x = 8'd5; inc(x); $display(\"%0d\", x);
+           n = 4'd15; inc(n); $display(\"%0d\", n);
+           m[0] = 0; m[1] = 7; i = 1;
+           fork inc2(m[i]); #0 i = 0; join
+           $display(\"%0d %0d\", m[0], m[1]);
+         end",
+    );
+    assert_eq!(run(&s), "6\n0\n0 9\n");
+}
+
+/// `$strobe` の引数の関数 (static の局所変数だけを書く) は Postponed で評価される (§21.2.2、B-2)。
+#[test]
+fn fix_strobe_with_function() {
+    let s = module(
+        "integer a;
+         function integer g(input integer x); integer k; begin k = x * 2; g = k + 1; end endfunction
+         initial begin a = 1; $strobe(\"s=%0d\", g(a)); a = 5; #1 $display(\"done\"); end",
+    );
+    assert_eq!(run(&s), "s=11\ndone\n");
+}
