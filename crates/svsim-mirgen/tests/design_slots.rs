@@ -292,7 +292,18 @@ fn init_actions_5_5() {
         })
         .unwrap();
     assert_eq!(d.consts.real(rc), Some(2.0));
-    // `a + 1` と `-1` (単項の演算) は関数で実行する。
+    // `-1` (定数式) は定数評価で畳む (M1-T14b-fix)。
+    let i = g.sig("top", "i");
+    let ic = d
+        .init
+        .iter()
+        .find_map(|x| match *x {
+            InitAction::Const { sig, value, .. } if sig == i => Some(value),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(d.consts.words(ic), &[0xffff_ffff, 0]);
+    // 信号を読む `a + 1` は関数で実行する。
     let runs: Vec<_> = d
         .init
         .iter()
@@ -301,7 +312,7 @@ fn init_actions_5_5() {
             _ => None,
         })
         .collect();
-    assert_eq!(runs.len(), 2);
+    assert_eq!(runs.len(), 1);
     assert!(
         runs.iter()
             .all(|s| matches!(s, FuncSource::InitExpr { .. }))

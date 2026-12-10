@@ -19,6 +19,8 @@
 //! - 出力ポートの親の側の式は左辺値 (変換なし) なので、**ポートの型 → 接続先の型**の変換を mirgen が
 //!   入れる ([`out_conversions`]。STATUS「T11 の申し送り」)。
 
+use std::collections::HashSet;
+
 use svsim_elab::{PortConn, PortInfo, Specialization, TypedModule};
 use svsim_mir::{LocalSigId, VType};
 use svsim_sema::hir::{DeclId, DeclKind, ExprId, ExprKind, ModuleDef, PortDir};
@@ -61,7 +63,7 @@ pub fn decide(
     child: &ModuleDef,
     child_spec: &Specialization,
     port: &PortInfo,
-    taken: &[DeclId],
+    taken: &HashSet<DeclId>,
 ) -> PortAction {
     if conn.dir == PortDir::Inout || port.dir == PortDir::Inout {
         return PortAction::Skip;
@@ -105,6 +107,7 @@ pub fn decide(
 /// 式の無いポート (空のポート) は空。作業用の列でたどる。
 pub fn port_child_decls(child: &ModuleDef, port: &PortInfo) -> Vec<DeclId> {
     let mut out = Vec::new();
+    let mut seen: HashSet<DeclId> = HashSet::new();
     let Some(root) = port.expr else {
         out.extend(port.decl);
         return out;
@@ -116,7 +119,7 @@ pub fn port_child_decls(child: &ModuleDef, port: &PortInfo) -> Vec<DeclId> {
                 if matches!(
                     child.decls[*d].kind,
                     DeclKind::Var | DeclKind::Net(_) | DeclKind::Event
-                ) && !out.contains(d)
+                ) && seen.insert(*d)
                 {
                     out.push(*d);
                 }

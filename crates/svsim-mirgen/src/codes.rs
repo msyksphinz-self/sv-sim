@@ -11,11 +11,16 @@ pub const EL0401: DiagCode = DiagCode("EL0401");
 /// 設計全体の信号の配置、またはインスタンスごとの信号表 (`inst_slots`/`inst_refs`) が `u32` の範囲を
 /// 溢れる (plan.md §5.1、R-24)。
 pub const EL0402: DiagCode = DiagCode("EL0402");
+/// automatic なサブルーチンの引数・戻り値がフレーム (`u32` ワード) に収まらない (plan.md §5.4、R-24)。
+pub const EL0403: DiagCode = DiagCode("EL0403");
+/// `` `unconnected_drive pull0/pull1`` の下のモジュールの未接続の入力ポート (§22.9。引き上げ・引き下げの
+/// 強さは M2)。
+pub const UN0401: DiagCode = DiagCode("UN0401");
 
 /// この crate の全診断コード。一意性は svsim-driver の単体テストで全 crate の表を集めて検査する (plan.md §2.7)。
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
-pub const ALL: &[DiagCode] = &[EL0401, EL0402];
+pub const ALL: &[DiagCode] = &[EL0401, EL0402, EL0403, UN0401];
 
 #[cfg(test)]
 mod tests {

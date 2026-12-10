@@ -33,8 +33,10 @@
 //!   ドライバの表は M2 の多重ドライバの解決で使い直す)。
 //! - 新しいプロセス (fork の子) と関数 (`SysArgs`) は表の末尾に足し、`SpecInfo.procs`/`funcs` にも足す。
 //!   fork の子は `proc_insts` に入れない。フレームの区分は [`Generated::frame_classes`] を使い続ける。
+//! - **デバッグ情報と書式**: `design.debug` (命令 → ソースの位置) と `design.formats` (事前に解析した
+//!   書式) は T14c が埋める (ここでは空のまま)。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use svsim_common::diag::{DiagCode, DiagSink, Diagnostic, Label};
 use svsim_common::source::Span;
@@ -51,7 +53,7 @@ use svsim_mir::{
 use svsim_sema::hir::{self, DeclId, ModuleDef, PortDir, StmtKind, SubrId, SubrKind};
 
 use crate::codes;
-use crate::init::{fill_of, fold_init, intern_const};
+use crate::init::{InitEval, fill_of, fold_init, intern_const};
 use crate::layout::{LayoutFail, alloc_storage, signal_kind_of, var_decl_of};
 use crate::ports::{PortAction, PortConnSource, decide, out_conversions, port_child_decls};
 use crate::slots::{ReadLeaf, SiteRes, SlotOrigin, SpecMap, number_decls, walk_reads};
@@ -148,10 +150,27 @@ struct SpecWork {
     ca_proc: Vec<ProcId>,
     /// `procs[i]` のプロセス。
     behav_proc: Vec<ProcId>,
-    /// ネット宣言の代入のプロセス。
-    nda_proc: Vec<(DeclId, ProcId)>,
-    /// ポート接続のプロセス ((def, port) → ProcId)。
-    pc_proc: Vec<((u32, u32), ProcId)>,
+    /// ネット宣言の代入のプロセス (`DeclId` の添字)。
+    nda_proc: Vec<Option<ProcId>>,
+    /// ポート接続のプロセス (`[def][port]`)。
+    pc_proc: Vec<Vec<Option<ProcId>>>,
+    /// この特殊化の最初の `ProcId` (`cont_procs` の後に `behav_procs` が続く連続した番号)。
+    proc_base: u32,
+    /// コラプスした子のポート (`[def]` ごとに (子の宣言, 親の宣言) を子の宣言の順に並べたもの)。
+    collapse_map: Vec<Vec<(DeclId, DeclId)>>,
+}
+
+impl SpecWork {
+    /// 子のインスタンスの定義 `def` のポート `port` の扱い (`port_conns` は子のポートの順に 1 個ずつ)。
+    fn action(&self, def: u32, port: u32) -> Option<PortAction> {
+        self.actions.get(def as usize)?.get(port as usize).copied()
+    }
+
+    /// 子の定義 `def` で子の宣言 `child` をコラプスした親の宣言。
+    fn collapsed_parent(&self, def: u32, child: DeclId) -> Option<DeclId> {
+        let v = self.collapse_map.get(def as usize)?;
+        v.binary_search_by_key(&child, |x| x.0).ok().map(|i| v[i].1)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -273,24 +292,51 @@ pub fn generate_instances(
 
     // ---- 2. ポートの接続: コラプスの判定と規則 (4) ----
     let mut work: Vec<SpecWork> = Vec::with_capacity(n_specs);
+    let mut unsupported = false;
     let mut port_srcs: Vec<Vec<PortConnSource>> = Vec::with_capacity(n_specs);
     for (sid, sp) in elab.specs.iter_enumerated() {
         let m = &hir.modules[sp.module];
         let mut actions = Vec::with_capacity(sp.children.len());
+        let mut collapse_map = Vec::with_capacity(sp.children.len());
         let mut srcs = Vec::new();
         for (def, ch) in sp.children.iter().enumerate() {
             let csp = &elab.specs[ch.spec];
             let cm = &hir.modules[csp.module];
-            let mut taken = Vec::new();
+            let mut taken: HashSet<DeclId> = HashSet::new();
+            let mut cmap: Vec<(DeclId, DeclId)> = Vec::new();
             let mut acts = Vec::with_capacity(ch.port_conns.len());
-            for conn in &ch.port_conns {
+            for (i, conn) in ch.port_conns.iter().enumerate() {
+                debug_assert_eq!(conn.port as usize, i, "port_conns is in port order");
                 let Some(port) = csp.ports.get(conn.port as usize) else {
                     acts.push(PortAction::Skip);
                     continue;
                 };
                 let a = decide(m, &sp.typed, conn, cm, csp, port, &taken);
                 match a {
-                    PortAction::Collapse { child_decl, .. } => taken.push(child_decl),
+                    PortAction::Collapse {
+                        child_decl,
+                        parent_decl,
+                    } => {
+                        taken.insert(child_decl);
+                        cmap.push((child_decl, parent_decl));
+                    }
+                    PortAction::Unconnected
+                        if port.dir == PortDir::Input && cm.unconnected_drive.is_some() =>
+                    {
+                        // §22.9: `unconnected_drive pull0/pull1` の下の未接続の入力は引き上げ・引き下げ
+                        // (強さ pull のドライバ) になる。強さは M2。
+                        err(
+                            diags,
+                            codes::UN0401,
+                            conn.span,
+                            format!(
+                                "an unconnected input port of `{}` under `unconnected_drive` is \
+                                 not supported yet (planned for M2, §22.9)",
+                                interner.resolve(cm.name)
+                            ),
+                        );
+                        unsupported = true;
+                    }
                     PortAction::Conn => {
                         let Some(pe) = conn.expr else { unreachable!() };
                         let decls = port_child_decls(cm, port);
@@ -333,16 +379,20 @@ pub fn generate_instances(
                 acts.push(a);
             }
             actions.push(acts);
+            cmap.sort_unstable_by_key(|x| x.0);
+            collapse_map.push(cmap);
         }
         work.push(SpecWork {
+            pc_proc: actions.iter().map(|a| vec![None; a.len()]).collect(),
             actions,
             cont_procs: Vec::new(),
             behav_procs: Vec::new(),
             inits: Vec::new(),
             ca_proc: Vec::new(),
             behav_proc: Vec::new(),
-            nda_proc: Vec::new(),
-            pc_proc: Vec::new(),
+            nda_proc: vec![None; m.decls.len()],
+            proc_base: 0,
+            collapse_map,
         });
         port_srcs.push(srcs);
     }
@@ -362,9 +412,14 @@ pub fn generate_instances(
             let automatic = sd.lifetime == hir::Lifetime::Automatic;
             let mut fb = FrameBuilder::new();
             let mut autos: IndexVec<AutoId, AutoInfo> = IndexVec::new();
+            let mut frame_overflow = false;
             let mut place = |decl: Option<DeclId>, ty: svsim_mir::VType| -> ParamPlace {
                 if automatic {
-                    let off = fb.alloc(ty.storage_words()).unwrap_or(0);
+                    // 引数の合計が u32 ワードを溢れうる (幅の大きな引数が多数)。診断は下で出す。
+                    let off = fb.alloc(ty.storage_words()).unwrap_or_else(|_| {
+                        frame_overflow = true;
+                        0
+                    });
                     ParamPlace::Auto(autos.push(AutoInfo {
                         name: decl.map(|d| m.decls[d].name),
                         ty,
@@ -372,9 +427,10 @@ pub fn generate_instances(
                         array: None,
                     }))
                 } else {
+                    // static のサブルーチンの引数・戻り値は static な変数で、規則 (2) の番号を持つ。
                     ParamPlace::Static(
                         decl.and_then(|d| map.decl_slot(d))
-                            .unwrap_or(LocalSigId::new(0)),
+                            .expect("an argument of a static subroutine has a local slot"),
                     )
                 }
             };
@@ -393,6 +449,18 @@ pub fn generate_instances(
                 })
                 .collect();
             let ret = sig.ret.map(|t| (t, place(sd.ret, t)));
+            if frame_overflow {
+                err(
+                    diags,
+                    codes::EL0403,
+                    sd.span,
+                    format!(
+                        "the arguments of `{}` do not fit in a frame of 2^32 words (plan §5.4)",
+                        interner.resolve(sd.name)
+                    ),
+                );
+                unsupported = true;
+            }
             let body = stub_body(Terminator::Return, autos, fb, &mut classes);
             let fid = funcs.push(Func {
                 kind: match sd.kind {
@@ -415,7 +483,9 @@ pub fn generate_instances(
             map.subr_funcs.push(fid);
             spec_funcs[sid.index()].push(fid);
         }
-        // 初期化子 (変数だけ。ネット宣言の代入は連続代入)。
+        // 初期化子 (変数だけ。ネット宣言の代入は連続代入)。単純な形は直接、それ以外は定数評価で畳む。
+        let interner_ro: &Interner = interner;
+        let mut evcx: Option<InitEval<'_>> = None;
         for (d, x) in m.decls.iter_enumerated() {
             let Some(init) = x.init else { continue };
             if !matches!(x.kind, hir::DeclKind::Var) {
@@ -428,8 +498,11 @@ pub fn generate_instances(
                 continue;
             };
             let ty = sp.typed.decl_type(d).vtype;
-            let k = match fold_init(&sp.typed, root).and_then(|v| intern_const(&mut consts, ty, &v))
-            {
+            let v = fold_init(&sp.typed, root).or_else(|| {
+                evcx.get_or_insert_with(|| InitEval::new(m, interner_ro, &sp.typed))
+                    .eval(root)
+            });
+            let k = match v.and_then(|v| intern_const(&mut consts, ty, &v)) {
                 Some(c) => InitKind::Const(c),
                 None => {
                     let body = stub_body(
@@ -519,14 +592,14 @@ pub fn generate_instances(
         for pcs in std::mem::take(&mut port_srcs[sid.index()]) {
             let span = sp.children[pcs.def as usize]
                 .port_conns
-                .iter()
-                .find(|c| c.port == pcs.port)
+                .get(pcs.port as usize)
                 .map_or(m.span, |c| c.span);
             cont.push((span, ProcSource::PortConn(Box::new(pcs))));
         }
         cont.sort_by_key(|(s, _)| *s);
         let w = &mut work[sid.index()];
         w.ca_proc = vec![ProcId::new(0); m.cont_assigns.len()];
+        w.proc_base = procs.len() as u32;
         for (span, src) in cont {
             let mut reads: Vec<LocalSigId> = Vec::new();
             let mut add = |leaf: ReadLeaf| {
@@ -592,9 +665,11 @@ pub fn generate_instances(
                 span,
             });
             match &src {
-                ProcSource::NetDeclAssign { decl } => w.nda_proc.push((*decl, p)),
+                ProcSource::NetDeclAssign { decl } => w.nda_proc[decl.index()] = Some(p),
                 ProcSource::ContAssign { index } => w.ca_proc[*index as usize] = p,
-                ProcSource::PortConn(pc) => w.pc_proc.push(((pc.def, pc.port), p)),
+                ProcSource::PortConn(pc) => {
+                    w.pc_proc[pc.def as usize][pc.port as usize] = Some(p);
+                }
                 ProcSource::Behavioral { .. } => {}
             }
             proc_src.push(src);
@@ -627,6 +702,10 @@ pub fn generate_instances(
             w.behav_proc.push(p);
             w.behav_procs.push(p);
         }
+    }
+
+    if unsupported {
+        return None;
     }
 
     // ---- 6. 信号と inst_slots/inst_refs (前順) ----
@@ -674,24 +753,24 @@ pub fn generate_instances(
         let sp = &elab.specs[inst.spec];
         let m = &hir.modules[sp.module];
         let start = inst_slots.len() as u32;
-        // 親の側でコラプスした子のポート: 子の宣言 → 親の宣言。
-        let collapsed: &[PortAction] = match (inst.parent, inst.def) {
-            (Some(p), Some(def)) => &work[elab.insts[p].spec.index()].actions[def as usize],
-            _ => &[],
-        };
+        // 親の側でコラプスした子のポート: 子の宣言 → 親の宣言 (親の特殊化の表を二分探索)。
+        let parent_work = inst
+            .parent
+            .zip(inst.def)
+            .map(|(p, def)| (&work[elab.insts[p].spec.index()], def));
         for k in 0..map.n_decl_slots {
             let SlotOrigin::Decl(d) = map.slots[k as usize] else {
                 unreachable!()
             };
             let decl = &m.decls[d];
-            let drv = !elab.drivers.of(iid, d).is_empty();
-            let col = collapsed.iter().find_map(|a| match *a {
-                PortAction::Collapse {
-                    parent_decl,
-                    child_decl,
-                } if child_decl == d => Some(parent_decl),
-                _ => None,
-            });
+            // コラプスした接続そのもの (elab は PortIn/PortOut として記録する) はドライバに数えない
+            // (統合した信号の初期値の判定。M1-T14b-fix M-1)。
+            let drv = elab
+                .drivers
+                .of(iid, d)
+                .iter()
+                .any(|x| !is_collapsed_conn(elab, &work, x));
+            let col = parent_work.and_then(|(w, def)| w.collapsed_parent(def, d));
             if let (Some(pd), Some(parent)) = (col, inst.parent) {
                 let pmap = &maps[mir_spec(elab.insts[parent].spec)];
                 let pslot = pmap
@@ -705,6 +784,10 @@ pub fn generate_instances(
                     decl: var_decl_of(decl, dt),
                 });
                 has_driver[e.sig.index()] |= drv;
+                // 構成員に変数 (`output reg`) があれば変数 (初期値 X。M1-T14b-fix 6)。
+                if signal_kind_of(decl, false) == Some(SignalKind::Var) {
+                    signals[e.sig].kind = SignalKind::Var;
+                }
                 inst_slots.push(e);
                 continue;
             }
@@ -825,18 +908,22 @@ pub fn generate_instances(
             proc_insts.push(ProcInst { proc: p, inst: iid });
         }
     }
+    // 特殊化のプロセスは `proc_base` から連続 (連続代入・ポート接続の後に initial/always) なので、
+    // (インスタンス, 本体) → 実体は表引きで求まる。
     let proc_inst_of = |iid: InstId, p: ProcId| -> Option<ProcInstId> {
         let w = &work[elab.insts[iid].spec.index()];
-        if let Some(k) = w.cont_procs.iter().position(|&x| x == p) {
-            return Some(ProcInstId::new(base_cont[iid.index()] as usize + k));
+        let k = p.as_u32().checked_sub(w.proc_base)? as usize;
+        let nc = w.cont_procs.len();
+        if k < nc {
+            Some(ProcInstId::new(base_cont[iid.index()] as usize + k))
+        } else if k - nc < w.behav_procs.len() {
+            Some(ProcInstId::new(base_behav[iid.index()] as usize + k - nc))
+        } else {
+            None
         }
-        w.behav_procs
-            .iter()
-            .position(|&x| x == p)
-            .map(|k| ProcInstId::new(base_behav[iid.index()] as usize + k))
     };
-    let mut lists: IndexVec<SignalId, Vec<ProcInstId>> =
-        signals.iter().map(|_| Vec::new()).collect();
+    // 静的な感度: (信号, 実体) の組を 1 本の列に集めて並べ替え、CSR にする。
+    let mut pairs: Vec<(SignalId, ProcInstId)> = Vec::new();
     for (pi, x) in proc_insts.iter_enumerated() {
         let (ProcKind::ContAssign { sens: s } | ProcKind::PortConn { sens: s }) =
             procs[x.proc].kind
@@ -846,10 +933,29 @@ pub fn generate_instances(
         let start = insts[x.inst].slots.start;
         for it in &sens[s].items {
             let e = inst_slots[(start + it.slot.as_u32()) as usize];
-            lists[e.sig].push(pi);
+            pairs.push((e.sig, pi));
         }
     }
-    let static_sens = StaticSensTable::from_lists(&lists);
+    pairs.sort_unstable();
+    pairs.dedup();
+    let mut ss_starts = Vec::with_capacity(signals.len() + 1);
+    let mut ss_procs = Vec::with_capacity(pairs.len());
+    let mut it = pairs.into_iter().peekable();
+    ss_starts.push(0u32);
+    for (sg, _) in signals.iter_enumerated() {
+        while let Some(&(s2, pi)) = it.peek() {
+            if s2 != sg {
+                break;
+            }
+            ss_procs.push(pi);
+            it.next();
+        }
+        ss_starts.push(ss_procs.len() as u32);
+    }
+    let static_sens = StaticSensTable {
+        starts: ss_starts,
+        procs: ss_procs,
+    };
 
     // ---- 8. ドライバ (plan.md §5.6) ----
     let mut drivers: IndexVec<DriverId, DriverInfo> = IndexVec::new();
@@ -867,18 +973,21 @@ pub fn generate_instances(
             }
             svsim_elab::DriverKind::NetDeclAssign => (
                 DriverKind::ContAssign,
-                ww.nda_proc
-                    .iter()
-                    .find(|(x, _)| *x == d.decl)
-                    .map(|(_, p)| *p),
+                ww.nda_proc.get(d.decl.index()).copied().flatten(),
             ),
             svsim_elab::DriverKind::PortIn { child, port }
             | svsim_elab::DriverKind::PortOut { child, port } => {
                 let Some(def) = elab.insts[child].def else {
                     continue;
                 };
-                match ww.pc_proc.iter().find(|(k, _)| *k == (def, port)) {
-                    Some((_, p)) => (DriverKind::PortConn, Some(*p)),
+                match ww
+                    .pc_proc
+                    .get(def as usize)
+                    .and_then(|v| v.get(port as usize))
+                    .copied()
+                    .flatten()
+                {
+                    Some(p) => (DriverKind::PortConn, Some(p)),
                     None => continue, // コラプスした (ドライバは相手側のもの) か未接続
                 }
             }
@@ -973,6 +1082,27 @@ pub fn generate_instances(
         func_src,
         frame_classes: classes,
     })
+}
+
+/// ドライバ `x` がコラプスした接続そのもの (`whole_port` の PortIn/PortOut で、その (子, ポート) を
+/// 親の特殊化でコラプスした) か。
+fn is_collapsed_conn(elab: &ElabDesign, work: &[SpecWork], x: &svsim_elab::Driver) -> bool {
+    let (svsim_elab::DriverKind::PortIn { child, port }
+    | svsim_elab::DriverKind::PortOut { child, port }) = x.kind
+    else {
+        return false;
+    };
+    if !x.whole_port {
+        return false;
+    }
+    let c = &elab.insts[child];
+    let (Some(parent), Some(def)) = (c.parent, c.def) else {
+        return false;
+    };
+    matches!(
+        work[elab.insts[parent].spec.index()].action(def, port),
+        Some(PortAction::Collapse { .. })
+    )
 }
 
 /// 階層参照の解決先のインスタンス。

@@ -102,6 +102,8 @@ pub struct Gen {
     pub gen_: Option<Generated>,
     /// mirgen の診断 (位置順)。
     pub gen_diags: Vec<Diagnostic>,
+    /// mirgen (`generate_instances`) だけの時間。
+    pub gen_time: std::time::Duration,
 }
 
 /// 複数のファイルをエラボして mirgen (インスタンス側) を通す。
@@ -119,6 +121,7 @@ pub fn gen_files(files: &[(&str, &str)], opts: &ElabOptions) -> Gen {
     let hir = lower_design(&inputs, &sm, &mut interner, &mut fd);
     let design = elaborate_with(hir, &mut interner, opts, &mut NoResolver, &mut fd);
     let mut gd = DiagSink::new();
+    let t0 = std::time::Instant::now();
     let gen_ = if fd.has_errors() {
         None
     } else {
@@ -126,7 +129,9 @@ pub fn gen_files(files: &[(&str, &str)], opts: &ElabOptions) -> Gen {
             .as_ref()
             .and_then(|d| generate_instances(d, &mut interner, &mut gd))
     };
+    let gen_time = t0.elapsed();
     Gen {
+        gen_time,
         sm,
         interner,
         design,

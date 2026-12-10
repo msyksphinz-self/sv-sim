@@ -9,11 +9,13 @@
 //!    ネット宣言の代入 (`wire w = e;`) は初期化子ではなく連続代入 (§10.3.1) で、手順 3 のプロセスになる。
 //! 3. プロセスの起動は runtime が `proc_insts` の順に行う (§6.5 規則 1)。
 
+use svsim_common::Interner;
 use svsim_elab::TypedModule;
 use svsim_logic::{Logic, LogicVec};
 use svsim_mir::{ConstPool, ConstRef, InitFill, SignalKind, VType};
-use svsim_sema::consteval::ConstValue;
-use svsim_sema::typeck::{ConvKind, TExprId, TExprKind};
+use svsim_sema::consteval::{ConstValue, eval_const};
+use svsim_sema::hir::ModuleDef;
+use svsim_sema::typeck::{ConvKind, NoHier, TExprId, TExprKind, TyCx, TyOptions};
 
 /// 信号の既定の初期値 (§5.5 手順 1)。何もしなくてよい (アリーナの 0 のまま) なら `None`。
 pub fn fill_of(kind: SignalKind, ty: VType, has_driver: bool) -> Option<InitFill> {
@@ -95,6 +97,30 @@ pub fn fold_init(typed: &TypedModule, root: TExprId) -> Option<ConstValue> {
         v = conv_const(kind, x.ty, v);
     }
     Some(v)
+}
+
+/// 定数評価の文脈 (特殊化 1 個分。型付きの式と定数を写したもの)。初期化子を定数に畳むときだけ作る。
+pub struct InitEval<'a> {
+    cx: TyCx<'a>,
+}
+
+static NO_HIER: NoHier = NoHier;
+
+impl<'a> InitEval<'a> {
+    /// 特殊化の型検査の結果から作る (型付きの式と定数を写す)。
+    pub fn new(m: &'a ModuleDef, interner: &'a Interner, typed: &TypedModule) -> Self {
+        let mut cx = TyCx::new(m, interner, &NO_HIER, TyOptions::default());
+        cx.texprs = typed.texprs.clone();
+        cx.consts = typed.consts.clone();
+        InitEval { cx }
+    }
+
+    /// 初期化子 `root` を定数評価する (§11.2.1 の定数式: 演算子・パラメータ・リテラルだけの式。
+    /// `integer i = -1;`、`reg [7:0] b = W - 1;`)。信号・関数呼び出し・`$time` 等を含めば `None`
+    /// (`InitAction::Run` にする)。
+    pub fn eval(&self, root: TExprId) -> Option<ConstValue> {
+        eval_const(&self.cx, root).ok()
+    }
 }
 
 /// 定数を信号の型 `ty` で定数プールに入れる。型が合わない (実数と整数、幅) ときは代入と同じに変換する。
