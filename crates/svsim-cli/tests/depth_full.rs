@@ -54,7 +54,6 @@ fn limit_expression_through_elab_and_mir() {
 
 // TC33 の表の 5 行目: 上限ちょうどの式を実行すると 2048 (a = 1 の 2048 項)
 #[test]
-#[ignore = "needs M1-T14c (process bodies)"]
 fn limit_expression_runs() {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("ok.v"), module(&chain(MAX))).unwrap();

@@ -200,7 +200,6 @@ endmodule
 
 // TC62: plusargs (§21.6)。$finish(2) でも終了コード 0 (TC63)
 #[test]
-#[ignore = "needs M1-T14c (process bodies)"]
 fn plusargs_values() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path();
@@ -221,14 +220,13 @@ fn plusargs_values() {
 
 // TC63: 実行時エラーは 3 (デルタの上限、燃料)、$stop は 0
 #[test]
-#[ignore = "needs M1-T14c (process bodies)"]
 fn runtime_exit_codes() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path();
     write(
         p,
         "osc.v",
-        "module top; reg a; initial a = 0; always @(a) a <= ~a; endmodule\n",
+        "module top; reg a; initial #1 a = 0; always @(a) a <= ~a; endmodule\n",
     );
     let o = svsim(p, &["run", "osc.v", "--max-delta", "100"]);
     assert_eq!(o.status.code(), Some(3), "{}", err(&o));

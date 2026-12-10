@@ -300,17 +300,17 @@ pub fn compile_here(cfg: &CompileConfig, upto: CompileStage) -> CompileOutput {
 /// `gen` の `design.procs[p].body`・`design.funcs[f].body` を、[`Generated::proc_src`]・
 /// [`Generated::func_src`] から作った本体で置き換える。誤りは `diags` に出し、続けられなければ `false`。
 ///
-/// T14c が入るまでは何もしない (本体は枠のまま) で `true` を返す。T14c の統合ではこの関数の中身だけを
-/// 差し替える (`svsim_mirgen::body::generate_bodies(gen_, elab, diags)` を呼び、`diags` にエラーが
-/// 無ければ `true`)。
+/// `svsim_mirgen::body::generate_bodies` を呼び、この呼び出しでエラーが増えなければ `true` (M1-T14c 統合済み)。
 pub fn build_bodies(
     gen_: &mut Generated,
     elab: &ElabDesign,
     interner: &mut Interner,
     diags: &mut DiagSink,
 ) -> bool {
-    let _ = (gen_, elab, interner, diags);
-    true
+    let _ = interner;
+    let before = diags.error_count();
+    svsim_mirgen::body::generate_bodies(gen_, elab, diags);
+    diags.error_count() == before
 }
 
 /// 使い方の誤り (終了コード 2) の診断があるか。
