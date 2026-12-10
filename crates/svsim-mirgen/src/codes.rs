@@ -29,7 +29,9 @@ pub const UN0406: DiagCode = DiagCode("UN0406");
 /// この crate の全診断コード。一意性は svsim-driver の単体テストで全 crate の表を集めて検査する (plan.md §2.7)。
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
-pub const ALL: &[DiagCode] = &[EL0401, EL0402, EL0403, EL0404, UN0401, UN0404, UN0405, UN0406];
+pub const ALL: &[DiagCode] = &[
+    EL0401, EL0402, EL0403, EL0404, UN0401, UN0404, UN0405, UN0406,
+];
 
 #[cfg(test)]
 mod tests {
