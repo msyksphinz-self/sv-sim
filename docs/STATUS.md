@@ -69,8 +69,8 @@
 | M1-T6e | ivtest の Parse の Fail 17 件の調査とパーサ修正 (Unexpected 9 → 1) | implementer | done |
 | M1-T6d | 空の `;` 項目の受理 (S-1 の Unexpected 2 件) | implementer | done |
 | M1-T11 | 型検査・定数評価 (波7、M1-T11-fix 済み) | implementer | done |
-| M1-T12 | エラボレーション (波8) — レビュー修正中 (M1-T12-fix、レート制限で中断、worktree w10-t12fix) | implementer | review |
-| M1-T14b | MIR 生成 (1) インスタンス側 (波9) — レート制限で中断、worktree w10-t14b に途中成果 | implementer | doing |
+| M1-T12 | エラボレーション (波8、M1-T12-fix 済み) | implementer | done |
+| M1-T14b | MIR 生成 (1) インスタンス側 (波9) | implementer | doing |
 | M1-T14c〜T19 | 波10〜12 (plan.md §13.2) | implementer | todo |
 | M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
 | M1-TR | テスト実行 | test-runner | todo |
