@@ -919,7 +919,15 @@ impl Cx<'_> {
                             continue;
                         };
                         let ty = self.data_type(pd.data_type(), dd.dims());
-                        self.m.decls[d].ty = ty;
+                        if self.aux[d].has_data {
+                            // `input [7:0] x; reg [7:0] x;`: 型は変数の宣言の側。方向の宣言の
+                            // 型は範囲の一致の検査用に残す (§23.2.2.1 と同じ規則)。
+                            if let DeclRole::SubrArg { port_ty, .. } = &mut self.m.decls[d].role {
+                                *port_ty = Some(ty);
+                            }
+                        } else {
+                            self.m.decls[d].ty = ty;
+                        }
                     }
                 }
                 SyntaxKind::VarDecl => self.lower_var_decl(VarDecl::cast(dn).expect("VarDecl")),

@@ -315,6 +315,10 @@ pub enum DeclRole {
         subr: SubrId,
         /// 方向。
         dir: PortDir,
+        /// 旧形式の引数で、方向の宣言 (`input [7:0] x;`) と別に変数の宣言 (`reg [7:0] x;`) が
+        /// あるとき、方向の宣言の側に書いた型 ([`Decl::ty`] は変数の宣言の側)。モジュールの
+        /// 非 ANSI のポート (§23.2.2.1) と同じ規則で、範囲の一致は型検査が見る。
+        port_ty: Option<HirType>,
     },
     /// 関数の戻り値の変数 (関数名と同じ名前。§13.4.1)。
     SubrReturn(SubrId),

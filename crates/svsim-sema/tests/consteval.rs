@@ -91,6 +91,45 @@ fn clog2_values() {
     });
 }
 
+/// $clog2 の引数に X/Z (§20.8.1 は結果を決めていない。暫定 [V-10]、VCS 確認 c10a): 定数式では
+/// 警告 SM0124 を出して値は X。範囲に使えば別に SM0108。定数関数のループの中で何度評価しても
+/// 警告は 1 個。実行時の式 (`initial` の中) は畳み込まないので警告しない (実行時は X)。
+#[test]
+fn clog2_unknown_v10() {
+    let l = lower(
+        "module m; localparam W = $clog2(8'bx), U = $clog2(4'b1z0), K = $clog2(8);\n\
+         reg [7:0] r; initial r = $clog2(8'bx); endmodule",
+    );
+    l.assert_clean();
+    with_typeck(&l, "m", |cx| {
+        let (w, _) = param(cx, &l, "W");
+        assert!(w.as_logic().unwrap().0.has_unknown());
+        let (u, _) = param(cx, &l, "U");
+        assert!(u.as_logic().unwrap().0.has_unknown());
+        assert_eq!(int_of(&param(cx, &l, "K").0), 3);
+        assert_eq!(ty_codes(cx), vec!["SM0124", "SM0124"]);
+        assert!(
+            cx.diagnostics()
+                .iter()
+                .all(|d| d.severity == svsim_common::diag::Severity::Warning)
+        );
+    });
+    let l = lower("module m; reg [$clog2(4'bx):0] q; endmodule");
+    with_typeck(&l, "m", |cx| {
+        assert_eq!(ty_codes(cx), vec!["SM0124", "SM0108"]);
+    });
+    let l = lower(
+        "module m; function integer f(input integer n); integer i; begin f = 0;\n\
+         for (i = 0; i < n; i = i + 1) f = $clog2(4'bx); end endfunction\n\
+         localparam V = f(5); endmodule",
+    );
+    l.assert_clean();
+    with_typeck(&l, "m", |cx| {
+        let _ = param(cx, &l, "V");
+        assert_eq!(ty_codes(cx), vec!["SM0124"]);
+    });
+}
+
 /// 範囲の式 (§7.4): `reg [W-1:0] r` は幅 8。X を含む範囲は SM0108。
 #[test]
 fn ranges() {

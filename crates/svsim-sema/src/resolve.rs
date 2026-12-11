@@ -23,7 +23,9 @@
 //! - 暗黙のネットを作るのは、ポートの接続・連続代入の左辺の**式全体が単純な識別子**のときだけ
 //!   (連結の要素 `assign {a, b} = ...` の未宣言の名前は `SM0001`)。
 //! - 非 ANSI のポート宣言とネット・変数の宣言 (`output q; reg q;`) は、どちらの順でも 1 つの宣言に
-//!   まとめる。両方にネット・変数の型を書いたら `SM0003`。
+//!   まとめる。両方にネット・変数の型を書いたら `SM0003`。関数・タスクの旧形式の引数と変数の宣言
+//!   (`input n; reg [7:0] n;`、`input v; integer v;`) も同じ規則でまとめる (M1-T27)。範囲は片方にだけ
+//!   あればその範囲 (両方にあれば一致を型検査が見る)。
 //! - モジュール項目の `specparam` (specify の外のものも) は読み飛ばして無視する (plan.md §1.3) ので、
 //!   その名前は宣言しない。式で参照すると `SM0001` になる。
 //! - automatic の関数・タスクの項目は、その関数・タスク自身の中からでも階層名では参照できない
@@ -577,9 +579,17 @@ impl Cx<'_> {
         if let Some(list) = ports {
             for (it, dir, _) in tf_effective(list) {
                 let Some(t) = it.name() else { continue };
-                let role = DeclRole::SubrArg { subr: s, dir };
+                let role = DeclRole::SubrArg {
+                    subr: s,
+                    dir,
+                    port_ty: None,
+                };
                 if let Some(d) = self.declare(sc, t, DeclKind::Var, role, it.syntax()) {
                     self.m.subrs[s].args.push(d);
+                    let a = &mut self.aux[d];
+                    a.has_port = true;
+                    a.ansi = true;
+                    a.port_typed = true;
                 }
             }
         }
@@ -588,13 +598,14 @@ impl Cx<'_> {
             match dn.kind() {
                 SyntaxKind::PortDecl => {
                     let pd = PortDecl::cast(dn).expect("PortDecl");
-                    let dir = pd.direction().map(port_dir).unwrap_or(PortDir::Input);
-                    let kind = Self::var_kind(pd.data_type());
-                    for dd in pd.declarators() {
-                        let Some(t) = dd.name() else { continue };
-                        let role = DeclRole::SubrArg { subr: s, dir };
-                        if let Some(d) = self.declare(sc, t, kind, role, dd.syntax()) {
-                            self.m.subrs[s].args.push(d);
+                    self.collect_subr_port_decl(pd, s, sc);
+                }
+                SyntaxKind::VarDecl => {
+                    let vd = VarDecl::cast(dn).expect("VarDecl");
+                    let kind = Self::var_kind(vd.data_type());
+                    for decl in vd.declarators() {
+                        if let Some(t) = Declarator::cast(decl).and_then(|x| x.name()) {
+                            self.declare_subr_data(sc, t, kind, decl);
                         }
                     }
                 }
@@ -603,6 +614,73 @@ impl Cx<'_> {
         }
         if let Some(b) = body {
             self.collect_stmt(b, sc);
+        }
+    }
+
+    /// 旧形式の引数の方向の宣言 `input [7:0] a;` (1364-2005 §10.2.1/§10.4.1、1800-2023 §13.3/§13.4)。
+    ///
+    /// 方向の宣言に変数の型 (`reg`/`integer`/`time`/`real`/`realtime`) が無ければ、同じスコープの
+    /// 変数の宣言 (`reg [7:0] a;`、`integer a;`) と、どちらの順でも 1 つの引数にまとめる。
+    /// 規格はタスク・関数についてこの形を明文では書いていないので、モジュールの非 ANSI のポート
+    /// (§23.2.2.1、1364-2005 §12.3.3) と同じ規則にする: 型を書いた側どうしの重複、方向の宣言の
+    /// 重複、変数の宣言の重複は `SM0003`。範囲の一致は型検査 (`SM0111`/`SM0115`)。
+    fn collect_subr_port_decl(&mut self, pd: PortDecl<'_>, s: crate::hir::SubrId, sc: ScopeId) {
+        let dir = pd.direction().map(port_dir).unwrap_or(PortDir::Input);
+        let typed = pd.data_type().and_then(|x| x.keyword()).is_some();
+        let kind = Self::var_kind(pd.data_type());
+        for dd in pd.declarators() {
+            let Some(t) = dd.name() else { continue };
+            let name = self.tok_sym(t);
+            let role = DeclRole::SubrArg {
+                subr: s,
+                dir,
+                port_ty: None,
+            };
+            if let Some(ScopeItem::Decl(d)) = self.m.scopes[sc].get(name) {
+                let a = self.aux[d];
+                if !a.has_port
+                    && a.has_data
+                    && !typed
+                    && self.m.decls[d].kind == DeclKind::Var
+                    && self.m.decls[d].role == DeclRole::Plain
+                {
+                    // `reg [7:0] a; input [7:0] a;` (変数の宣言の後の方向の宣言)。
+                    self.aux[d].has_port = true;
+                    self.m.decls[d].role = role;
+                    self.node_decl.insert(dd.syntax().id(), d);
+                    self.m.subrs[s].args.push(d);
+                    continue;
+                }
+            }
+            if let Some(d) = self.declare(sc, t, kind, role, dd.syntax()) {
+                self.m.subrs[s].args.push(d);
+                let a = &mut self.aux[d];
+                a.has_port = true;
+                a.port_typed = typed;
+            }
+        }
+    }
+
+    /// 関数・タスクの直下の変数の宣言。型の無い旧形式の引数と同じ名前ならまとめる
+    /// ([`Self::collect_subr_port_decl`])。
+    fn declare_subr_data(
+        &mut self,
+        sc: ScopeId,
+        t: TokenRef<'_>,
+        kind: DeclKind,
+        node: NodeRef<'_>,
+    ) {
+        let name = self.tok_sym(t);
+        if let Some(ScopeItem::Decl(d)) = self.m.scopes[sc].get(name) {
+            let a = self.aux[d];
+            if a.has_port && !a.has_data && !a.port_typed && !a.ansi && kind == DeclKind::Var {
+                self.aux[d].has_data = true;
+                self.node_decl.insert(node.id(), d);
+                return;
+            }
+        }
+        if let Some(d) = self.declare(sc, t, kind, DeclRole::Plain, node) {
+            self.aux[d].has_data = true;
         }
     }
 

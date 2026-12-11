@@ -61,7 +61,7 @@ use svsim_logic::{LogicVec, MAX_WIDTH};
 use svsim_mir::{ArgKind, FmtArg, FormatSpec, SysFuncId, VType};
 
 use crate::codes;
-use crate::consteval::{ConstError, ConstValue, eval_const};
+use crate::consteval::{ConstError, ConstNote, ConstValue, eval_const, eval_const_noted};
 use crate::hir::*;
 use crate::types::{Bounds, DeclType, TypeError, value_type, with_sign};
 
@@ -801,9 +801,13 @@ impl<'a> TyCx<'a> {
                 let mut packed = decl.ty.packed;
                 if let DeclRole::Port {
                     port_ty: Some(pt), ..
+                }
+                | DeclRole::SubrArg {
+                    port_ty: Some(pt), ..
                 } = &decl.role
                 {
                     // §23.2.2.1: どちらかが signed なら signed。範囲は同じでなければならない。
+                    // 関数・タスクの旧形式の引数 (`input [7:0] x; reg [7:0] x;`) も同じ規則。
                     if pt.signing == Some(true) {
                         signing = Some(true);
                     }
@@ -897,7 +901,7 @@ impl<'a> TyCx<'a> {
     fn const_i64(&mut self, e: ExprId, what: &str) -> Option<i64> {
         let id = typeck_expr(self, e, Ctx::SelfDetermined);
         let span = self.espan(e);
-        match eval_const(self, id) {
+        match self.eval_required(id) {
             Ok(ConstValue::Int { v, signed }) => {
                 if v.has_unknown() {
                     self.error(
@@ -934,6 +938,23 @@ impl<'a> TyCx<'a> {
                 None
             }
         }
+    }
+
+    /// 定数式でなければならない位置 (パラメータの値、範囲、複製の回数) の式を評価し、評価中の
+    /// 注意 ([`ConstNote`]) を警告にする。誤りの診断は呼び出し側 ([`Self::report_const_err`])。
+    fn eval_required(&mut self, id: TExprId) -> Result<ConstValue, ConstError> {
+        let (r, notes) = eval_const_noted(self, id);
+        for n in notes {
+            match n {
+                ConstNote::Clog2Unknown(sp) => self.warn(
+                    codes::SM0124,
+                    sp,
+                    "the argument of `$clog2` in a constant expression contains x or z; \
+                     the result is x",
+                ),
+            }
+        }
+        r
     }
 
     /// 定数評価の誤りを診断する。
@@ -1042,7 +1063,7 @@ impl<'a> TyCx<'a> {
                 _ => Ctx::SelfDetermined,
             };
             let id = typeck_expr(self, init, ctx);
-            match eval_const(self, id) {
+            match self.eval_required(id) {
                 Ok(v) => Some(v),
                 Err(e) => {
                     let n = format!("value of parameter `{}`", self.name(d));
@@ -1993,7 +2014,7 @@ impl<'a> TyCx<'a> {
     fn count_compute(&mut self, e: ExprId) -> Option<u32> {
         let id = typeck_expr(self, e, Ctx::SelfDetermined);
         let sp = self.espan(e);
-        match eval_const(self, id) {
+        match self.eval_required(id) {
             Ok(ConstValue::Int { v, signed }) => {
                 if v.has_unknown() {
                     self.error(

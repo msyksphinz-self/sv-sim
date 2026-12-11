@@ -81,7 +81,8 @@ pub const SM0108: DiagCode = DiagCode("SM0108");
 pub const SM0109: DiagCode = DiagCode("SM0109");
 /// 定数関数の評価で燃料が尽きた (無限ループの疑い。plan.md §4.2)。
 pub const SM0110: DiagCode = DiagCode("SM0110");
-/// 非 ANSI のポート宣言とネット・変数の宣言で範囲が違う (§23.2.2.1)。
+/// 非 ANSI のポート宣言とネット・変数の宣言で範囲が違う (§23.2.2.1。関数・タスクの旧形式の引数と
+/// 変数の宣言も同じ)。
 pub const SM0111: DiagCode = DiagCode("SM0111");
 /// イベント式・イベントの起動の誤り (実数・名前付きイベントの `posedge`/`negedge`、`->` の対象が
 /// 名前付きイベントでない。§9.4.2、§15.5.1)。
@@ -105,6 +106,9 @@ pub const SM0121: DiagCode = DiagCode("SM0121");
 pub const SM0122: DiagCode = DiagCode("SM0122");
 /// 警告: ポートの接続の幅が違う (§23.3.3)。
 pub const SM0123: DiagCode = DiagCode("SM0123");
+/// 警告: 定数式 (パラメータの値、範囲、複製の回数) の評価で `$clog2` の引数が X/Z を含んだ
+/// (§20.8.1 は結果を決めていない。値は X。暫定 [V-10]。X の値を範囲・回数に使えば別に `SM0108`/`SM0105`)。
+pub const SM0124: DiagCode = DiagCode("SM0124");
 
 /// M2 のネットの型 (`wand`、`wor`、`tri0`、`tri1`、`trireg`、`supply0`、`supply1`、`triand`、
 /// `trior`、`uwire`。§6.7)。
@@ -162,7 +166,7 @@ pub const ALL: &[DiagCode] = &[
     UN0202, UN0203, UN0204, UN0205, UN0206, UN0207, UN0208, UN0209, UN0210, UN0211, UN0212, UN0213,
     UN0214, UN0215, UN0216, UN0217, UN0218, SM0101, SM0102, SM0103, SM0104, SM0105, SM0106, SM0107,
     SM0108, SM0109, SM0110, SM0111, SM0112, SM0113, SM0114, SM0115, SM0120, SM0121, SM0122, SM0123,
-    SM0116, SM0117, UN0219,
+    SM0116, SM0117, UN0219, SM0124,
 ];
 
 #[cfg(test)]

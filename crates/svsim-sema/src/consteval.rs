@@ -144,17 +144,37 @@ type R<T> = Result<T, ConstError>;
 pub const UNSUPPORTED_ARRAY: &str = "an unpacked array variable in a constant function";
 
 /// 型検査済みの式 `e` を評価する (plan.md §4.2)。診断はしない (呼び出し側が [`ConstError`] を診断する)。
+/// 評価中の注意 ([`ConstNote`]) は捨てる。定数式でなければならない位置の評価は
+/// [`eval_const_noted`] を使う。
 pub fn eval_const(cx: &TyCx<'_>, e: TExprId) -> Result<ConstValue, ConstError> {
-    let ev = Ev {
+    eval_const_noted(cx, e).0
+}
+
+/// 評価は成り立つが、利用者に知らせるべきこと (警告の材料)。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ConstNote {
+    /// `$clog2` の引数が X/Z を含んだ (§20.8.1 は結果を決めていない。結果は X。暫定 [V-10])。
+    /// 位置は `$clog2` の呼び出し。
+    Clog2Unknown(Span),
+}
+
+/// [`eval_const`] と同じだが、評価中の注意 ([`ConstNote`]) も返す。注意は出現順で、同じものは
+/// 1 回だけ (定数関数のループの中で何度評価しても 1 個)。呼び出し側が診断する。
+pub fn eval_const_noted(
+    cx: &TyCx<'_>,
+    e: TExprId,
+) -> (Result<ConstValue, ConstError>, Vec<ConstNote>) {
+    let mut ev = Ev {
         cx,
         frames: Vec::new(),
         fuel: Cell::new(cx.opts.const_fuel),
         depth: 0,
         vals: Vec::new(),
         chain: Vec::new(),
+        notes: Vec::new(),
     };
-    let mut ev = ev;
-    ev.eval(e)
+    let r = ev.eval(e);
+    (r, ev.notes)
 }
 
 struct Frame {
@@ -172,6 +192,8 @@ struct Ev<'c, 'a> {
     vals: Vec<ConstValue>,
     /// 1 オペランドの演算の連鎖の作業列 ([`Ev::ev_chain`])。
     chain: Vec<TExprId>,
+    /// 評価中の注意 ([`eval_const_noted`])。
+    notes: Vec<ConstNote>,
 }
 
 fn lv(l: Logic) -> LogicVec {
@@ -509,10 +531,16 @@ impl Ev<'_, '_> {
             }
             SysFuncId::Clog2 => {
                 let (v, _) = self.int(arg(0)?)?;
-                // §20.8.1。X/Z を含めば X (暫定 [V-10])。
+                // §20.8.1。X/Z を含めば X (暫定 [V-10])。呼び出し側が警告する (`SM0124`)。
                 let r = match v.clog2() {
                     Some(n) => LogicVec::from_u64(32, u64::from(n)),
-                    None => LogicVec::filled(32, Logic::X),
+                    None => {
+                        let note = ConstNote::Clog2Unknown(span);
+                        if !self.notes.contains(&note) {
+                            self.notes.push(note);
+                        }
+                        LogicVec::filled(32, Logic::X)
+                    }
                 };
                 Ok(self.mk(r, t))
             }
