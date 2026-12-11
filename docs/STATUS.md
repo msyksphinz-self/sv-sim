@@ -78,7 +78,7 @@
 | M1-T27 | sema: 非 ANSI ポートの integer/reg 再宣言の誤拒否 (ivtest 17 件)、`$clog2(8'bx)` の診断 (c10a) | implementer | done |
 | M1-T28 | runtime: Active 領域の中の繰り返しの上限 (ivtest br1000 の Timeout)、V-28 の `$monitoron` の暫定値の見直し | implementer | done |
 | M1-T29 | ivtest の CE を sv-sim が通す 32 件の調査 | implementer | doing |
-| M1-TR | M1 の受け入れ判定 (test-runner) | test-runner | todo |
+| M1-TR | M1 の受け入れ判定 (test-runner) | test-runner | doing |
 | M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
 | M1-TR | テスト実行 | test-runner | todo |
 
