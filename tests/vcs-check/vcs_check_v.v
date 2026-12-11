@@ -741,8 +741,8 @@ module vcs_check_v;
   //      second $monitor call  21.2.3 / M1 6.4.  RAW: compare the VCSRAW
   //      v28a lines with svsim=.  Provisional: one line per slot, printed
   //      when a value differs from the last printed one ($time excluded),
-  //      $monitoron does not print by itself, a new $monitor replaces the
-  //      old one and prints in its own slot.
+  //      $monitoron prints at once even without a change (21.2.3), a new
+  //      $monitor replaces the old one and prints in its own slot.
   // ==================================================================
   integer v28_m, v28_n;
 
@@ -774,7 +774,7 @@ module vcs_check_v;
       #1;                               // 409
       $monitoroff;
       vc_raw_chk("v28a", "V-28",
-                 "mon1 t=400 m=0 / mon1 t=401 m=3 / mon1 t=403 m=4 / mon2 t=406 n=0 / mon2 t=407 n=1");
+                 "mon1 t=400 m=0 / mon1 t=401 m=3 / mon1 t=403 m=4 / mon1 t=405 m=4 / mon2 t=406 n=0 / mon2 t=407 n=1");
     end
   endtask
 

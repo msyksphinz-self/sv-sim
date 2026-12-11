@@ -29,11 +29,7 @@ use std::time::Duration;
 use common::{RunOutput, copy_tree, repo_root, run_svsim_env};
 
 /// 暫定と違うことが分かっている項目 (項目 ID、理由)。一致するようになったら失敗にして消させる。
-const PENDING: &[(&str, &str)] = &[(
-    "c10a",
-    "V-10 `localparam W10_P = $clog2(8'bx);` gives no diagnostic (provisional: a diagnostic on \
-         the W10-A line; sema constant evaluation, M1-T11/T12)",
-)];
+const PENDING: &[(&str, &str)] = &[];
 
 /// `provisional.txt` の 1 項目。
 struct Item {
