@@ -361,8 +361,40 @@ fn timing(lw: &mut Lw<'_, '_>, t: &Timing, body: Option<StmtId>) {
     }
 }
 
+/// `fork` の入れ子の上限 (fork の子の段数。この段数の子までは作る)。fork の子から祖先のフレームを
+/// たどる段数は `u8` (`AutoPlace::up`、検証器の env の鎖) なので 255 まで。超えたら `EL0405`
+/// (M1-T18-fix m-8)。
+pub const MAX_FORK_NESTING: usize = 255;
+
+/// 本体 `code` の fork の子としての段数 (`ForkChild` をたどった数。プロセス・関数の本体は 0)。
+fn fork_depth(d: &svsim_mir::MirDesign, mut code: svsim_mir::CodeRef) -> usize {
+    let mut n = 0;
+    while let svsim_mir::CodeRef::Proc(p) = code {
+        match d.procs[p].kind {
+            svsim_mir::ProcKind::ForkChild { parent } => {
+                n += 1;
+                code = parent;
+                if n > MAX_FORK_NESTING + 1 {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    n
+}
+
 /// `fork ... join` (§9.3.2)。
 fn fork(lw: &mut Lw<'_, '_>, scope: MirScopeId, stmts: &[StmtId]) {
+    if fork_depth(lw.d, lw.code) + 1 > MAX_FORK_NESTING {
+        let span = stmts.first().map_or(lw.b.span, |s| lw.src.m.stmts[*s].span);
+        lw.error(
+            crate::codes::EL0405,
+            span,
+            format!("`fork` is nested too deeply (at most {MAX_FORK_NESTING} levels)"),
+        );
+        return;
+    }
     let mut children = Vec::with_capacity(stmts.len());
     for &s in stmts {
         let sc = stmt_scope(lw, s, scope);

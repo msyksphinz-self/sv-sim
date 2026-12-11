@@ -205,7 +205,9 @@ fn stack_probe() {
 /// 全段の測定・テストの形 (上限ちょうどの深さ)。0〜7 は svsim-sema の `typeck_stack.rs` の形と同じ
 /// (型検査・定数評価の最悪の形)、8 は括弧と連鎖の組み合わせ、9 は `max_nesting` ちょうどの呼び出しの
 /// 入れ子 (パーサの最悪の形)、10 は定数関数の再帰 256 段 (定数評価の呼び出しの深さの上限ちょうど)。
-pub const FULL_CASES: usize = 11;
+/// 11〜14 は文の入れ子 (M1-T18-fix m-4): `begin` 500 段、`case` 500 段、`if` 500 段 (else の無い入れ子)、
+/// `fork` 255 段 (mirgen の上限 `MAX_FORK_NESTING` ちょうど)。
+pub const FULL_CASES: usize = 15;
 
 /// 形 `k` のソース (モジュールの doc の [`FULL_CASES`])。
 fn full_case(k: usize) -> String {
@@ -261,6 +263,25 @@ fn full_case(k: usize) -> String {
              wire [31:0] w; assign w = {}0{};\nendmodule\n",
             "f(".repeat(510),
             ")".repeat(510)
+        ),
+        11 => format!(
+            "module m; reg a; initial {}a = 1;{}\nendmodule\n",
+            "begin ".repeat(500),
+            " end".repeat(500)
+        ),
+        12 => format!(
+            "module m; reg a; initial {}a = 1;{}\nendmodule\n",
+            "case (a) 1'b0: ".repeat(500),
+            " endcase".repeat(500)
+        ),
+        13 => format!(
+            "module m; reg a; initial {}a = 1;\nendmodule\n",
+            "if (a) ".repeat(500)
+        ),
+        14 => format!(
+            "module m; reg a; initial {}#1 a = 1;{}\nendmodule\n",
+            "fork ".repeat(255),
+            " join".repeat(255)
         ),
         _ => "module m; function automatic integer f(input integer n); \
               if (n <= 0) f = 0; else f = f(n - 1) + 1; endfunction\n\
@@ -321,7 +342,7 @@ fn codes_of(ds: &[svsim_common::diag::Diagnostic]) -> Vec<&'static str> {
 }
 
 /// 全段のスタックの測定用 (記録用、手で実行する):
-/// `STACK_KB=<KiB> CASE=<0..10> cargo test -p svsim-driver --test depth compile_stack_probe -- --ignored`。
+/// `STACK_KB=<KiB> CASE=<0..14> cargo test -p svsim-driver --test depth compile_stack_probe -- --ignored`。
 /// 形 `CASE` を、指定の大きさのスタックのスレッドで [`compile_here`] に通す (溢れるとプロセスが abort する
 /// ので、大きさを変えて外から二分探索する)。
 #[test]
@@ -341,7 +362,7 @@ fn compile_stack_probe() {
 }
 
 // plan.md §7.1 (N-5): 全段の各形が DEFAULT_STACK_SIZE の 1/8 のスタックで通る (8 倍の余裕)。
-// M1-T14c (本体側の MIR 生成) を足して必要量が増え、余裕が崩れたらここで落ちる (プロセスごと abort する)
+// 段階 (mirgen の本体側等) の変更で必要量が増え、余裕が崩れたらここで落ちる (プロセスごと abort する)
 #[test]
 fn full_pipeline_fits_in_an_eighth() {
     let d = tempfile::tempdir().unwrap();

@@ -33,13 +33,15 @@
 //! | 括弧 256 段と連鎖 | 全段 | 781 KiB | 形 8 |
 //! | 関数呼び出しの入れ子 510 段 (`assign w = f(f(...))`) | 全段 | 1418 KiB | 形 9 |
 //! | 定数関数の再帰 255 段 | 全段 | 1147 KiB | 形 10 |
+//! | `begin` / `case` / `if` の入れ子 500 段、`fork` の入れ子 255 段 | 全段 | 1323 / 1195 / 733 / 733 KiB | 形 11〜14 |
 //! | 定数関数の再帰 × 深い本体 (`SM0109` で止まる形) | 型検査 | 1323 KiB | M1-T11 `typeck_stack.rs` |
 //!
-//! 既知の最大は約 1.5 MiB。plan.md §7.1 の「全段の最大の 8 倍以上」は 12 MiB で、MIR の本体側 (M1-T14c)
-//! がまだ無い (式の木を再帰で下ろすので必要量が増える) ことを見込んで、その 2 倍強の 32 MiB にした
-//! (既知の最大の約 21 倍)。`tests/depth.rs` の `full_pipeline_fits_in_an_eighth` が、全段の各形が
-//! `DEFAULT_STACK_SIZE / 8` (4 MiB) のスタックで通ることを確かめる (8 倍の余裕が崩れたら落ちる)。
-//! M1-T14c の統合後に `compile_stack_probe` で測り直し、必要ならこの定数を上げる。
+//! 「全段」は本体側の MIR 生成 (M1-T14c) を含めた値 (M1-T18-fix で測り直した。T14c の前と同じ値で、本体側の
+//! 生成は式の木の深さに比例するスタックを lowering・型検査より多くは使わない)。全段の最大は約 1.42 MiB
+//! (形 9)、パースまでの最悪 (呼び出しの入れ子 512 段) は約 1.5 MiB。plan.md §7.1 の「全段の最大の 8 倍以上」
+//! は 12 MiB で、32 MiB はその約 2.7 倍 (既知の最大の約 21 倍) の余裕を持たせた値。`tests/depth.rs` の
+//! `full_pipeline_fits_in_an_eighth` が、全段の各形が `DEFAULT_STACK_SIZE / 8` (4 MiB) のスタックで通る
+//! ことを確かめる (8 倍の余裕が崩れたら落ちる)。段階を変えたら `compile_stack_probe` で測り直す。
 //!
 //! panic はこの関数の呼び出し元に伝わる (`resume_unwind`)。コーパスの runner は `catch_unwind` で
 //! 捕まえる (plan.md §8.1)。
@@ -147,8 +149,22 @@ impl Default for FrontendConfig {
 }
 
 impl FrontendConfig {
+    /// `preprocess`/`parse` のコマンドの設定: [`FrontendConfig::from_options`] に加え、`--frontend-fuel` が
+    /// 無ければ `--fuel` もフロントエンドの燃料にする (M1-T18-fix M-3)。
+    pub fn from_options_front(o: &Options) -> FrontendConfig {
+        let mut c = FrontendConfig::from_options(o);
+        if o.frontend_fuel.is_none()
+            && let Some(f) = o.fuel
+        {
+            c.preproc.fuel = f;
+            c.parse.fuel = f;
+        }
+        c
+    }
+
     /// コマンドラインのオプションから作る (`-sverilog`、`+incdir+`、`+define+`、`--jobs`、`--max-errors`、
-    /// `--fuel`、`--trace-includes`)。
+    /// `--frontend-fuel`、`--trace-includes`)。`--fuel` は使わない (実行の燃料。`preprocess`/`parse` の
+    /// コマンドは [`FrontendConfig::from_options_front`])。
     pub fn from_options(o: &Options) -> FrontendConfig {
         let mut preproc = PreprocOptions {
             incdirs: o.incdirs.clone(),
@@ -162,7 +178,7 @@ impl FrontendConfig {
             ..PreprocOptions::default()
         };
         let mut parse = ParseOptions::default();
-        if let Some(f) = o.fuel {
+        if let Some(f) = o.frontend_fuel {
             preproc.fuel = f;
             parse.fuel = f;
         }

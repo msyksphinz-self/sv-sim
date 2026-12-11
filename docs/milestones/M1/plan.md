@@ -1068,11 +1068,12 @@ svsim mir [オプション] <ファイル>... [--dump]             MIR の表示
   -top <name> (--top)         -timescale=<u>/<p>     -sverilog (.v も 1800 のキーワード)
   -l <logfile>
 独自のオプション:
-  --vcd <file>  --max-delta <n>  --fuel <n>  --diag-format human|json  --jobs <n>
+  --vcd <file>  --vcd-date  --max-delta <n>  --fuel <n>  --frontend-fuel <n>  --diag-format human|json  --jobs <n>
   --max-errors <n> (既定 1000)  --max-call-depth <n> (既定 10000)  --max-frame-words <n> (既定 2^26)
-  --sched-order fifo|reverse (既定 fifo。§6.5 規則 7)
+  --sched-order fifo|reverse|shuffle:<seed> (既定 fifo。§6.5 規則 7)  --lint
 ```
-- `-v`/`-y`/`+libext+` (VCS のライブラリの探索) は業務の filelist でよく使われるので M1 で入れる。未解決のモジュールの名前から、`-y` のディレクトリの `<名前><libext>` を探す (§4.5 の段階 1)。
+- **燃料** (M1-T18-fix M-3): `--fuel` は `run`/`elab`/`mir` では実行の燃料 (命令数) だけに使う。プリプロセッサ・パーサの燃料は `--frontend-fuel` (無指定はそれぞれの既定値)。`preprocess`/`parse` では、`--frontend-fuel` が無ければ従来どおり `--fuel` もフロントエンドの燃料にする。
+- `-v`/`-y`/`+libext+` (VCS のライブラリの探索) は業務の filelist でよく使われるので M1 で入れる。未解決のモジュールの名前から、`-v` のファイル (指定順) の中、次に `-y` のディレクトリの `<名前><libext>` を探す (§4.5 の段階 1。`-v` を常に先に探す [要VCS確認 V-59])。HIR に足すのは要求された名前のモジュール (とそれがさらに要求するもの) だけで、入力ファイルで定義済みの名前はライブラリから取らない (入力が優先。M1-T18-fix M-2)。ライブラリのファイルは入力ファイルの `` `timescale``・マクロを引き継がない (`-timescale=` で単位を与える。[要VCS確認 V-58])。
 - **filelist の書き方** (R-18): 行注釈 `//` とブロック注釈 `/* */`、環境変数 `$VAR`・`${VAR}` の展開 (未定義はエラー `DR`)、空白・改行区切り。`#` で始まる行の扱い (暫定: 行注釈) と、`-f` の中の相対パス (ファイル名と `+incdir+`) の基準 (暫定: `-f` はカレントディレクトリ、`-F` は filelist のディレクトリ) は [要VCS確認 V-39]。
 - 意味のない VCS のオプション (`-full64`、`-debug_access+all`、`-kdb`、`-lca` 等) は警告して無視する (PLAN §10.4)。それ以外の未知のオプションはエラー (終了コード 2)。
 - `+` で始まり上のどれでもない引数は plusarg として `$test$plusargs`/`$value$plusargs` に渡す。
@@ -1144,7 +1145,13 @@ sv-tests は大半が SV の機能のテストで、M1 のパーサの範囲 (Ve
 - テスト計画エージェントは、この一覧を独立のスクリプトで検算する。
 
 ### 8.4 sv-tests の `:assert:` 規約
-sv-tests の Simulate の判定は、出力の行の `:assert: (<式>)` を Python の `eval` で評価する (sv-tests の `tools/logparser.py`)。sv-sim は **`eval` を使わず**、小さな評価器で `True`/`False`、整数、`== != < <= > >=`、`and`/`or`/`not`、括弧だけを受け付ける。それ以外の形は `Fail { category: "assert-unparsable" }`。
+sv-tests の Simulate の判定は、出力の行の `:assert: (<式>)` を Python の `eval` で評価する (sv-tests の `tools/logparser.py`)。sv-sim は **`eval` を使わず**、小さな評価器で次だけを受け付ける (意味は Python と同じ。M1-T18-fix M-1 で実数と文字列を追加):
+- 値: `True`/`False`、10 進の整数 (i128 の範囲)、実数のリテラル (`20.0`、`1.`、`.5`、`1e3`。f64)、文字列 (`'...'`、`"..."`。隣り合う文字列は連結)。
+- 演算: `== != < <= > >=` (連鎖できる)、`and`/`or`/`not`、単項の `+`/`-`、括弧。
+- 比較: 整数と実数は数として比べる (`20 == 20.0` は真)。文字列どうしは `== !=` と辞書順の大小。文字列と数の `==` は偽、`!=` は真、大小比較は評価できない (Python の TypeError)。
+- 評価できないもの: 名前・呼び出し・算術、整数の `_` 区切り (`1_000`)、基数付きの整数 (`0x10`)、i128 を超える整数、先頭が 0 の整数。
+
+それ以外の形は `Fail { category: "assert-unparsable" }`。偽は `Fail { category: "assert-failed" }`。出力に `:assert:` の行が 1 つも無いケースは、実行時エラーが無ければ `Pass`。
 
 ### 8.5 ivtest (Icarus のテストスイート) の取得と計測 (M1-T20、Q-4: 計測のみ)
 - マニフェストに `ivtest` を追加する: `git = "https://github.com/steveicarus/iverilog"`、`rev` は v13_0 のコミット `dfeee909ed9f20b4870dd93423156c0170c0e1ff` (計画時に `git ls-remote` で確認)、`sparse = ["ivtest/"]`。ライセンスは GPL (取得するだけでリポジトリに取り込まないので CLAUDE.md §3 に反しない。U-8 マネージャ決定。T20 で `ivtest/COPYING` を確認して記入する)。

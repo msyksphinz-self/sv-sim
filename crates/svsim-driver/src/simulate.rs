@@ -8,19 +8,24 @@
 //! - VCD (plan.md §6.7、STATUS「T18 への申し送り」): 書き出し先 ([`VcdOpener`]) は必ず設定する
 //!   (しないと `$dumpvars` があっても何も書かない)。CLI は [`FileVcdOpener`] (相対パスは作業ディレクトリ
 //!   から)。`--vcd <file>` は [`VcdState::dump_all`](svsim_runtime::vcd::VcdState::dump_all) (設計に
-//!   `$dumpvars` が無くても全信号)、`--vcd-date` は `set_date` に現在時刻 ([`vcd_date_now`])。
+//!   `$dumpvars` が無くても全信号。このとき設計の `$dumpfile` のファイルは書かない)、`--vcd-date` は
+//!   `set_date` に現在時刻 ([`vcd_date_now`])。
 //!   入出力の誤りは runtime が `RT0107` の警告で出し、実行の後で [`SimRun::vcd_error`] にも返す。
 //! - 実行は呼び出したスレッドで行う (インタプリタは Rust の再帰を使わない。plan.md §6.6、R-7)。
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use svsim_common::diag::{Diagnostic, render_json};
+use svsim_common::intern::Interner;
+use svsim_common::source::SourceMap;
 use svsim_interp::exec::Interp;
+use svsim_mir::MirDesign;
 use svsim_runtime::vcd::{FileVcdOpener, VcdOpener};
 use svsim_runtime::{OutputSink, RtDiag, SimOptions, SimResult, Simulation};
 
 use crate::compile::CompileOutput;
-use crate::options::Options;
+use crate::options::{DiagFormat, Options};
 
 /// コマンドラインのオプションから実行の設定を作る (モジュールの doc)。
 pub fn sim_options(o: &Options) -> SimOptions {
@@ -87,6 +92,8 @@ pub struct SimRun {
 }
 
 /// コンパイルの結果の MIR を実行する。MIR が無ければ (コンパイルエラー) `None`。
+///
+/// MIR の設計を複製する (`c` を後で使う場合のため)。複製しない版は [`simulate_owned`]。
 pub fn simulate(
     c: &CompileOutput,
     opts: SimOptions,
@@ -94,20 +101,59 @@ pub fn simulate(
     sink: Box<dyn OutputSink>,
 ) -> Option<SimRun> {
     let g = c.mir.as_ref()?;
-    let design = Arc::new(g.design.clone());
+    Some(simulate_design(
+        Arc::new(g.design.clone()),
+        Arc::clone(&c.interner),
+        Arc::clone(&c.sm),
+        opts,
+        vcd,
+        sink,
+    ))
+}
+
+/// [`simulate`] の、コンパイルの結果を受け取って MIR の設計を複製しない版 (CLI・コーパスの runner。m-6)。
+pub fn simulate_owned(
+    c: CompileOutput,
+    opts: SimOptions,
+    vcd: VcdSettings,
+    sink: Box<dyn OutputSink>,
+) -> Option<SimRun> {
+    let g = c.mir?;
+    Some(simulate_design(
+        Arc::new(g.design),
+        c.interner,
+        c.sm,
+        opts,
+        vcd,
+        sink,
+    ))
+}
+
+/// MIR の設計を実行する (名前とソースの表付き)。
+///
+/// `vcd.dump_all` (`--vcd <file>`) があれば、設計の `$dumpfile` は無視して (そのファイルは書かない)
+/// `--vcd` のファイルに全信号を出す (plan.md §6.7。`$dumpvars` も何も足さない)。
+pub fn simulate_design(
+    design: Arc<MirDesign>,
+    names: Arc<Interner>,
+    sources: Arc<SourceMap>,
+    opts: SimOptions,
+    vcd: VcdSettings,
+    sink: Box<dyn OutputSink>,
+) -> SimRun {
     let mut sim = Simulation::new(Arc::clone(&design), Interp::new(), opts, sink);
-    sim.set_interner(Arc::clone(&c.interner));
-    sim.set_source_map(Arc::clone(&c.sm));
+    sim.set_interner(Arc::clone(&names));
+    sim.set_source_map(sources);
     if let Some(op) = vcd.opener {
         sim.vcd_mut().set_opener(op);
     }
     sim.vcd_mut().set_date(vcd.date);
     if let Some(f) = &vcd.dump_all {
-        sim.vcd_mut().dump_all(&design, Some(&c.interner), f);
+        sim.vcd_mut().dump_all(&design, Some(&names), f);
     }
     let result = sim.run();
     let vcd_error = sim.vcd_mut().io_error().map(str::to_string);
-    Some(SimRun { result, vcd_error })
+    SimRun { result, vcd_error }
 }
 
 /// `--vcd-date` の `$date` の中身: 現在時刻 (UTC、`YYYY-MM-DD HH:MM:SS UTC`)。
@@ -145,30 +191,82 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// 実行時の診断を出力用の 1 行 (改行付き) にする。`--diag-format` に従う (M1-T18-fix m-2):
+/// `human` は `error[RT0001]: … (at time t)`、`json` は [`svsim_common::diag::render_json`] の形
+/// (位置は無く、時刻は注記 `at time t`)。
+pub fn render_rt_diag(d: &RtDiag, format: DiagFormat) -> String {
+    match format {
+        DiagFormat::Human => format!("{d}\n"),
+        DiagFormat::Json => {
+            let diag = Diagnostic::new(d.severity, d.message.clone())
+                .with_code(d.code)
+                .with_note(format!("at time {}", d.time));
+            format!("{}\n", render_json(&SourceMap::new(), &diag))
+        }
+    }
+}
+
+/// ログファイルの書き込みの誤り (最初の 1 件) を共有する入れ物 ([`ConsoleSink::log_error`])。
+pub type LogError = Arc<Mutex<Option<String>>>;
+
 /// CLI の出力先: シミュレーションの標準出力をプロセスの標準出力に、実行時の診断を標準エラー出力に書き、
 /// `-l` のログファイルがあればどちらもそこにも書く (VCS の `-l` と同じ用途)。
-#[derive(Debug, Default)]
+///
+/// 標準出力とログはバッファしてまとめて書く (m-6)。標準出力と標準エラー出力の内容の前後が端末で崩れない
+/// よう、診断を書く前と [`OutputSink::flush`] (runtime が終了時・`$fflush` で呼ぶ) と、落とすときに
+/// 書き出す。ログの書き込みの誤りは最初の 1 件を [`ConsoleSink::log_error`] に残し、以後ログには書かない。
 pub struct ConsoleSink {
-    log: Option<std::fs::File>,
-    /// ログファイルへの書き込みの誤り (最初の 1 件)。
-    log_error: Option<String>,
+    out: std::io::BufWriter<std::io::Stdout>,
+    log: Option<std::io::BufWriter<std::fs::File>>,
+    log_error: LogError,
+    format: DiagFormat,
+}
+
+impl std::fmt::Debug for ConsoleSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConsoleSink")
+            .field("log", &self.log.is_some())
+            .field("format", &self.format)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ConsoleSink {
-    /// 作る (`log` は開いたログファイル)。
-    pub fn new(log: Option<std::fs::File>) -> Self {
+    /// 作る (`log` は開いたログファイル、`format` は実行時の診断の形式)。
+    pub fn new(log: Option<std::fs::File>, format: DiagFormat) -> Self {
         ConsoleSink {
-            log,
-            log_error: None,
+            out: std::io::BufWriter::with_capacity(1 << 16, std::io::stdout()),
+            log: log.map(|f| std::io::BufWriter::with_capacity(1 << 16, f)),
+            log_error: Arc::new(Mutex::new(None)),
+            format,
         }
+    }
+
+    /// ログファイルの書き込みの誤りの入れ物 (シンクを `Simulation` に渡す前に複製を取っておく)。
+    pub fn log_error(&self) -> LogError {
+        Arc::clone(&self.log_error)
     }
 
     fn write_log(&mut self, bytes: &[u8]) {
         if let Some(f) = &mut self.log
             && let Err(e) = f.write_all(bytes)
         {
-            self.log_error.get_or_insert_with(|| e.to_string());
-            self.log = None;
+            self.fail_log(e);
+        }
+    }
+
+    fn fail_log(&mut self, e: std::io::Error) {
+        let mut g = self.log_error.lock().unwrap_or_else(|p| p.into_inner());
+        g.get_or_insert_with(|| e.to_string());
+        self.log = None;
+    }
+
+    fn flush_all(&mut self) {
+        let _ = self.out.flush();
+        if let Some(f) = &mut self.log
+            && let Err(e) = f.flush()
+        {
+            self.fail_log(e);
         }
     }
 }
@@ -176,21 +274,25 @@ impl ConsoleSink {
 impl OutputSink for ConsoleSink {
     fn write_stdout(&mut self, bytes: &[u8]) {
         // 標準出力が閉じていても止まらない (出力の失敗はシミュレーションの結果に影響させない)
-        let _ = std::io::stdout().lock().write_all(bytes);
+        let _ = self.out.write_all(bytes);
         self.write_log(bytes);
     }
 
     fn diag(&mut self, d: &RtDiag) {
-        let line = format!("{d}\n");
+        let line = render_rt_diag(d, self.format);
+        let _ = self.out.flush();
         let _ = std::io::stderr().lock().write_all(line.as_bytes());
         self.write_log(line.as_bytes());
     }
 
     fn flush(&mut self) {
-        let _ = std::io::stdout().lock().flush();
-        if let Some(f) = &mut self.log {
-            let _ = f.flush();
-        }
+        self.flush_all();
+    }
+}
+
+impl Drop for ConsoleSink {
+    fn drop(&mut self) {
+        self.flush_all();
     }
 }
 

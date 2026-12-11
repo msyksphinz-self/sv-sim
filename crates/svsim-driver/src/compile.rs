@@ -18,22 +18,24 @@
 //! 実行する ([`compile`])。lowering・型検査・定数評価・MIR 生成は式の木を再帰でたどるので、
 //! フロントエンドと同じ大きさのスタックが要る。大きさの根拠は [`crate::frontend`] の doc。
 //!
-//! # 本体側の MIR 生成 (T14c との継ぎ目)
-//! 本体 (プロセス・関数の CFG) を作るのは M1-T14c。driver はその呼び出しを [`build_bodies`] の
-//! 1 か所にまとめてある。T14c が入るまでは何もしない (本体は [`generate_instances`] が作った枠のまま:
-//! プロセスは何もせずに終わる・待つ、関数は何もせずに戻る)。
+//! # 本体側の MIR 生成
+//! 本体 (プロセス・関数の CFG) は [`build_bodies`] が `svsim_mirgen::body::generate_bodies` (M1-T14c) で作る。
 //!
 //! # `-v`/`-y`/`+libext+` (plan.md §7.1、§4.5 段階 1) — 暫定の規則 (報告事項)
 //! - エラボが未解決のモジュール名 `m` を見つけたら、(1) `-v` のファイルを指定順に読んで (各ファイルは
 //!   1 回だけ読む) `m` を定義するファイルを探し、(2) 無ければ `-y` のディレクトリを指定順に、
 //!   `+libext+` の拡張子を指定順に試して `<dir>/<m><ext>` を探す (`+libext+` が無ければ拡張子なしの
-//!   `<dir>/<m>`。VCS と同じ)。見つけたファイルは中のモジュールを全部 HIR に足す (同じファイルの
-//!   他のモジュールも、後でそのまま使える)。VCS はコマンドラインの `-v`/`-y` の順を混ぜて探すが、
-//!   ここでは `-v` を先に探す。
+//!   `<dir>/<m>`。VCS と同じ)。VCS はコマンドラインの `-v`/`-y` の順を混ぜて探すが、ここでは常に `-v` を
+//!   先に探す \[要VCS確認 V-59\]。
+//! - HIR に足すのは、**要求された名前のモジュールだけ** (と、そのモジュールがさらに要求するもの。
+//!   M1-T18-fix M-2)。同じファイルの他のモジュールは足さない。入力ファイルで定義済みの名前は探さないので、
+//!   ライブラリに同じ名前があっても入力が優先 (VCS と同じ)。ライブラリのファイルの lowering の診断は、
+//!   足したモジュールの宣言の範囲のものだけを出す (読み込み・プリプロセス・パースの診断はファイル全体)。
 //! - ライブラリのファイルは入力ファイルとは別のプリプロセッサで読む (入力ファイルのマクロ・
-//!   `` `timescale`` は引き継がない。`+define+`・`+incdir+` は効く)。\[要VCS確認\]
-//! - `-v` のファイルが無いのは使い方の誤り (`DR0001`、終了コード 2)。`-y` のディレクトリが無いのは
-//!   警告 (`DR0009`)。
+//!   `` `timescale`` は引き継がない。`+define+`・`+incdir+` は効く。`-timescale=` で単位を与える)
+//!   \[要VCS確認 V-58\]。
+//! - `-v` のファイルが無い・ディレクトリなのは使い方の誤り (`DR0001`、終了コード 2)。`-y` のディレクトリが
+//!   無いのは警告 (`DR0009`)。見つけたライブラリのファイルが読めないのはエラー (`DR0012`、終了コード 1)。
 
 use std::collections::HashSet;
 use std::panic::resume_unwind;
@@ -49,10 +51,6 @@ use svsim_mirgen::design::{Generated, generate_instances};
 use svsim_preproc::{DefaultNettype, DirectiveState, DirectiveStateTable};
 use svsim_sema::hir::{Hir, ModuleDirectives, NetKind, NetTypeOrNone, UnconnectedDrive};
 use svsim_sema::lower::{DirectiveTable, FileInput, lower_design, lower_into};
-use svsim_syntax::ast::AstNode;
-use svsim_syntax::ast::module::SourceText;
-use svsim_syntax::cst::SyntaxTree;
-use svsim_syntax::token::TokenKind;
 
 use crate::codes;
 use crate::frontend::{FrontStage, FrontendConfig, read_extra_file, run_frontend_here};
@@ -212,6 +210,8 @@ pub fn compile_here(cfg: &CompileConfig, upto: CompileStage) -> CompileOutput {
     }
     // フロントエンドより後の診断 (発行順を保つ)
     let mut later = DiagSink::new();
+    // -v/-y で読んだファイル (EL0011 に注記を足すため。m-1)
+    let mut lib_file_ids: Vec<svsim_common::source::FileId> = Vec::new();
     let mut interner = Interner::new();
     let mut elab = None;
     let mut mir = None;
@@ -238,6 +238,7 @@ pub fn compile_here(cfg: &CompileConfig, upto: CompileStage) -> CompileOutput {
         if !hit_max_errors && !later.has_errors_of_usage() {
             let mut resolver = LibraryResolver::new(cfg, &mut sm);
             elab = elaborate_with(hir, &mut interner, &cfg.elab, &mut resolver, &mut later);
+            lib_file_ids = resolver.file_ids();
             completed = Some(CompileStage::Elaborate);
             hit_max_errors = check_max_errors(&all, &mut later, cfg, "elaboration");
         }
@@ -251,7 +252,7 @@ pub fn compile_here(cfg: &CompileConfig, upto: CompileStage) -> CompileOutput {
         && let Some(e) = &elab
     {
         if let Some(mut g) = generate_instances(e, &mut interner, &mut later)
-            && build_bodies(&mut g, e, &mut interner, &mut later)
+            && build_bodies(&mut g, e, &mut later)
             && !later.has_errors()
         {
             match svsim_mir::verify(&g.design) {
@@ -281,7 +282,7 @@ pub fn compile_here(cfg: &CompileConfig, upto: CompileStage) -> CompileOutput {
             .cloned()
     });
     for d in later.diagnostics() {
-        all.emit(d.clone());
+        all.emit(annotate_library_timescale(d.clone(), &lib_file_ids));
     }
     CompileOutput {
         sm: Arc::new(sm),
@@ -301,16 +302,28 @@ pub fn compile_here(cfg: &CompileConfig, upto: CompileStage) -> CompileOutput {
 /// [`Generated::func_src`] から作った本体で置き換える。誤りは `diags` に出し、続けられなければ `false`。
 ///
 /// `svsim_mirgen::body::generate_bodies` を呼び、この呼び出しでエラーが増えなければ `true` (M1-T14c 統合済み)。
-pub fn build_bodies(
-    gen_: &mut Generated,
-    elab: &ElabDesign,
-    interner: &mut Interner,
-    diags: &mut DiagSink,
-) -> bool {
-    let _ = interner;
+pub fn build_bodies(gen_: &mut Generated, elab: &ElabDesign, diags: &mut DiagSink) -> bool {
     let before = diags.error_count();
     svsim_mirgen::body::generate_bodies(gen_, elab, diags);
     diags.error_count() == before
+}
+
+/// `-v`/`-y` のライブラリのモジュールに付いた `EL0011` (`` `timescale`` の無いモジュール) に、ライブラリは
+/// 入力の `` `timescale`` を引き継がないことの注記を足す (M1-T18-fix m-1、\[要VCS確認 V-58\])。
+fn annotate_library_timescale(
+    mut d: Diagnostic,
+    lib_files: &[svsim_common::source::FileId],
+) -> Diagnostic {
+    if d.code == Some(svsim_elab::codes::EL0011)
+        && d.primary_span()
+            .is_some_and(|sp| lib_files.contains(&sp.file))
+    {
+        d = d.with_note(
+            "-v/-y library files are read without the `timescale (and macros) of the input files; \
+             use -timescale=<unit>/<precision> to give them a time unit",
+        );
+    }
+    d
 }
 
 /// 使い方の誤り (終了コード 2) の診断があるか。
@@ -329,7 +342,15 @@ impl UsageErrors for DiagSink {
 /// `-v` のファイルと `-y` のディレクトリがあるかを調べる (モジュールの doc)。
 fn check_library_paths(cfg: &CompileConfig, sink: &mut DiagSink) {
     for f in &cfg.lib_files {
-        if !f.is_file() {
+        if f.is_dir() {
+            sink.emit(
+                Diagnostic::error(format!(
+                    "library file {} (-v) is a directory; use -y <dir> for a library directory",
+                    f.display()
+                ))
+                .with_code(codes::DR0001),
+            );
+        } else if !f.is_file() {
             sink.emit(
                 Diagnostic::error(format!("library file {} (-v) does not exist", f.display()))
                     .with_code(codes::DR0001),
@@ -415,15 +436,30 @@ pub fn directive_table(t: &DirectiveStateTable) -> DirectiveTable {
 // -v / -y / +libext+
 // ------------------------------------------------------------------------------------------------
 
-/// 読んだライブラリのファイル。
+/// 読んだライブラリのファイル。中のモジュールは全部、作業用の HIR に下ろしておき、要求された名前の
+/// モジュールだけを本物の HIR に移す (M1-T18-fix M-2)。
 struct LibFile {
     path: PathBuf,
-    tree: SyntaxTree,
-    table: DirectiveTable,
-    /// 定義しているモジュールの名前。
-    modules: Vec<String>,
-    /// HIR に足したか。
-    lowered: bool,
+    /// ソースマップの中のファイル。
+    file: svsim_common::source::FileId,
+    /// 作業用の HIR (このファイルのモジュールだけ)。
+    hir: Hir,
+    /// lowering の診断 (発行順)。モジュールを移すとき、その宣言の範囲の診断だけを出す。
+    diags: Vec<Diagnostic>,
+    /// `hir.modules` の添字ごとに、本物の HIR に移したか。
+    taken: Vec<bool>,
+}
+
+impl LibFile {
+    /// 名前が `name` のモジュールの添字 (まだ移していないもの)。
+    fn find(&self, name: &str, interner: &Interner) -> Option<usize> {
+        self.hir
+            .modules
+            .iter()
+            .enumerate()
+            .find(|(k, m)| !self.taken[*k] && interner.resolve(m.name) == name)
+            .map(|(k, _)| k)
+    }
 }
 
 /// `-v`/`-y`/`+libext+` のモジュール解決のフック ([`ModuleResolver`]。モジュールの doc の規則)。
@@ -450,36 +486,68 @@ impl<'a> LibraryResolver<'a> {
         }
     }
 
-    /// ファイルを読んでパースし、`files` に足す (読めなければ `None`)。
-    fn load(&mut self, path: &Path, diags: &mut DiagSink) -> Option<usize> {
+    /// ファイルを読んでパースし、作業用の HIR に下ろして `files` に足す (読めなければ `None`)。
+    /// 読み込み・プリプロセス・パースの診断は `diags` に出す (ファイル全体。パースまでの誤りは
+    /// どのモジュールを使うかに依らず設計の誤り)。
+    fn load(
+        &mut self,
+        path: &Path,
+        interner: &mut Interner,
+        diags: &mut DiagSink,
+    ) -> Option<usize> {
         if !self.tried.insert(path.to_path_buf()) {
             return self.files.iter().position(|f| f.path == path);
         }
-        let (pf, tree) = read_extra_file(&self.cfg.front, self.sm, diags, path)?;
+        // 見つけたファイルが読めないのは使い方の誤りではなくエラー (DR0001 → DR0012、終了コード 1)
+        let mut rd = DiagSink::new();
+        let r = read_extra_file(&self.cfg.front, self.sm, &mut rd, path);
+        for mut d in rd.diagnostics().iter().cloned() {
+            if d.code == Some(codes::DR0001) {
+                d.code = Some(codes::DR0012);
+            }
+            diags.emit(d);
+        }
+        let (pf, tree) = r?;
         let table = directive_table(&pf.directive_state);
-        let modules = module_names(&tree, self.sm);
+        let mut hir = Hir::default();
+        let mut sink = DiagSink::new();
+        let input = FileInput {
+            tree: &tree,
+            directives: &table,
+        };
+        lower_into(&mut hir, &[input], self.sm, interner, &mut sink);
+        let n = hir.modules.len();
         self.files.push(LibFile {
             path: path.to_path_buf(),
-            tree,
-            table,
-            modules,
-            lowered: false,
+            file: pf.file,
+            hir,
+            diags: sink.diagnostics().to_vec(),
+            taken: vec![false; n],
         });
         Some(self.files.len() - 1)
     }
 
-    /// `files[k]` を HIR に足す (1 回だけ)。
-    fn lower(&mut self, k: usize, hir: &mut Hir, interner: &mut Interner, diags: &mut DiagSink) {
+    /// `files[k]` のモジュール `m` を本物の HIR に移し、その宣言の範囲の lowering の診断を出す。
+    fn take(&mut self, k: usize, m: usize, hir: &mut Hir, diags: &mut DiagSink) {
         let f = &mut self.files[k];
-        if f.lowered {
-            return;
+        f.taken[m] = true;
+        let def = f.hir.modules[svsim_sema::hir::ModuleId::from_u32(m as u32)].clone();
+        let range = def.decl_span;
+        for d in &f.diags {
+            if d.primary_span()
+                .is_some_and(|sp| sp.file == range.file && sp.lo >= range.lo && sp.hi <= range.hi)
+            {
+                diags.emit(d.clone());
+            }
         }
-        f.lowered = true;
-        let input = FileInput {
-            tree: &f.tree,
-            directives: &f.table,
-        };
-        lower_into(hir, &[input], self.sm, interner, diags);
+        let name = def.name;
+        let id = hir.modules.push(def);
+        hir.by_name.insert(name, id);
+    }
+
+    /// 読んだライブラリのファイル (読んだ順)。
+    pub fn file_ids(&self) -> Vec<svsim_common::source::FileId> {
+        self.files.iter().map(|f| f.file).collect()
     }
 
     /// `-y` のディレクトリで探す候補のパス (指定順)。
@@ -506,12 +574,13 @@ impl ModuleResolver for LibraryResolver<'_> {
         diags: &mut DiagSink,
     ) -> bool {
         // (0) 既に読んだファイルにあれば
-        if let Some(k) = self
+        let found = self
             .files
             .iter()
-            .position(|f| !f.lowered && f.modules.iter().any(|m| m == name))
-        {
-            self.lower(k, hir, interner, diags);
+            .enumerate()
+            .find_map(|(k, f)| f.find(name, interner).map(|m| (k, m)));
+        if let Some((k, m)) = found {
+            self.take(k, m, hir, diags);
             return true;
         }
         // (1) -v のファイル (指定順。各ファイルは 1 回だけ読む)
@@ -521,10 +590,10 @@ impl ModuleResolver for LibraryResolver<'_> {
             if !path.is_file() {
                 continue; // check_library_paths が DR0001 を出している
             }
-            if let Some(k) = self.load(&path, diags)
-                && self.files[k].modules.iter().any(|m| m == name)
+            if let Some(k) = self.load(&path, interner, diags)
+                && let Some(m) = self.files[k].find(name, interner)
             {
-                self.lower(k, hir, interner, diags);
+                self.take(k, m, hir, diags);
                 return true;
             }
         }
@@ -533,33 +602,14 @@ impl ModuleResolver for LibraryResolver<'_> {
             if !cand.is_file() {
                 continue;
             }
-            let Some(k) = self.load(&cand, diags) else {
+            let Some(k) = self.load(&cand, interner, diags) else {
                 continue;
             };
-            if self.files[k].modules.iter().any(|m| m == name) {
-                self.lower(k, hir, interner, diags);
+            if let Some(m) = self.files[k].find(name, interner) {
+                self.take(k, m, hir, diags);
                 return true;
             }
         }
         false
     }
-}
-
-/// CST のモジュールの名前 (エスケープ識別子は先頭の `\` を除く。§5.6.1)。
-fn module_names(tree: &SyntaxTree, sm: &SourceMap) -> Vec<String> {
-    let Some(st) = SourceText::cast(tree.root()) else {
-        return Vec::new();
-    };
-    st.modules()
-        .filter_map(|md| md.name())
-        .map(|t| {
-            let text = t.text(sm);
-            let s = if t.kind() == TokenKind::EscapedIdent && !text.is_empty() {
-                &text[1..]
-            } else {
-                text
-            };
-            String::from_utf8_lossy(s).into_owned()
-        })
-        .collect()
 }

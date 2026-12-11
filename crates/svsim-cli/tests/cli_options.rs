@@ -1,7 +1,6 @@
 //! `svsim` コマンドのオプションと終了コード (B-8、test-plan M1-TC62/TC63、plan.md §7.1、§7.2。M1-T18)。
 //!
-//! 実際の実行ファイルを起動して確かめる。実行の結果 (`$display` の出力、plusargs の値、実行時エラー)
-//! に依るものは、本体側の MIR 生成 (M1-T14c) が入るまで `#[ignore]` にしてある (統合後に外す)。
+//! 実際の実行ファイルを起動して確かめる (実行の結果に依るものも含む。本体側の MIR 生成 M1-T14c は統合済み)。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -181,7 +180,7 @@ fn sverilog_option() {
     assert!(err(&o).contains("UN"), "{}", err(&o));
 }
 
-// ---- M1-T14c (本体側の MIR 生成) の統合後に外すテスト ----
+// ---- 実行の結果に依るテスト ----
 
 const PLUSARGS: &str = r#"
 module top;
@@ -253,4 +252,225 @@ fn runtime_exit_codes() {
             .unwrap()
             .contains("hi\n")
     );
+}
+
+// TC62: -timescale= は `timescale の無いモジュールに効く (§3.14.2.3)。精度 1ns では #1.5 は 2ns に丸まる
+#[test]
+fn timescale_option_effect() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(
+        p,
+        "ts.v",
+        "module top; initial begin #1.5 $display(\"%0.1f\", $realtime); $finish(0); end endmodule\n",
+    );
+    let first = |args: &[&str]| {
+        let o = svsim(p, args);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", err(&o));
+        out(&o).lines().next().unwrap_or_default().to_string()
+    };
+    assert_eq!(first(&["run", "ts.v", "-timescale=1ns/1ns"]), "2.0");
+    assert_eq!(first(&["run", "ts.v", "-timescale=1ns/100ps"]), "1.5");
+    // 既定 (1s/1s、V-19 の暫定) も精度 1 なので丸まる
+    assert_eq!(first(&["run", "ts.v"]), "2.0");
+    // `timescale のあるモジュールには効かない
+    write(
+        p,
+        "ts2.v",
+        "`timescale 1ns/100ps\nmodule top; initial begin #1.5 $display(\"%0.1f\", $realtime); $finish(0); end endmodule\n",
+    );
+    assert_eq!(first(&["run", "ts2.v", "-timescale=1ns/1ns"]), "1.5");
+}
+
+// TC67 / Q-7: --max-call-depth は上限ちょうどまで許し、+1 で RT0003・終了コード 3。
+// f(k) の活性化は f(k)〜f(0) の k+1 段 (プロセス本体の活性化は数えない。T15b の数え方)
+#[test]
+fn max_call_depth_boundary() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let rec = |k: usize| {
+        format!(
+            "module top; function automatic integer f(input integer n); \
+             if (n <= 0) f = 0; else f = f(n - 1) + 1; endfunction\n\
+             initial $display(\"%0d\", f({k})); endmodule\n"
+        )
+    };
+    write(p, "ok.v", &rec(49));
+    write(p, "over.v", &rec(50));
+    let o = svsim(p, &["run", "ok.v", "--max-call-depth", "50"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(out(&o).lines().next(), Some("49"));
+    let o = svsim(p, &["run", "over.v", "--max-call-depth", "50"]);
+    assert_eq!(o.status.code(), Some(3), "{}", err(&o));
+    assert!(err(&o).contains("RT0003"), "{}", err(&o));
+}
+
+// R-7: --max-frame-words の境界。通る最小の値 M を探し、M - 1 で RT0004・終了コード 3 になることを確かめる
+#[test]
+fn max_frame_words_boundary() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(
+        p,
+        "fr.v",
+        "module top; function automatic integer f(input integer n); reg [6399:0] big; \
+         begin big = 0; if (n <= 0) f = 0; else f = f(n - 1) + 1; end endfunction\n\
+         initial $display(\"%0d\", f(3)); endmodule\n",
+    );
+    let code = |w: u64| {
+        svsim(p, &["run", "fr.v", "--max-frame-words", &w.to_string()])
+            .status
+            .code()
+    };
+    // 4 段の活性化 × 6400 ビットの局所変数 (1 段あたり 200 ワード以上) は 800 ワードでは足りない
+    assert_eq!(code(800), Some(3));
+    assert_eq!(code(1 << 20), Some(0));
+    let (mut lo, mut hi) = (800u64, 1u64 << 20);
+    while hi - lo > 1 {
+        let m = (lo + hi) / 2;
+        if code(m) == Some(0) {
+            hi = m;
+        } else {
+            lo = m;
+        }
+    }
+    // 上限ちょうど (hi) は通り、hi - 1 は RT0004
+    assert_eq!(code(hi), Some(0));
+    let o = svsim(
+        p,
+        &["run", "fr.v", "--max-frame-words", &(hi - 1).to_string()],
+    );
+    assert_eq!(o.status.code(), Some(3));
+    assert!(err(&o).contains("RT0004"), "{}", err(&o));
+}
+
+// Q-7 / N-14: --max-delta の境界。時刻 1 に NBA の反映がちょうど 10 回起きる設計
+#[test]
+fn max_delta_boundary() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(
+        p,
+        "dl.v",
+        "module top; reg [31:0] a; always @(a) if (a < 10) a <= a + 1; initial #1 a = 0; endmodule\n",
+    );
+    let o = svsim(p, &["run", "dl.v", "--max-delta", "10"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let o = svsim(p, &["run", "dl.v", "--max-delta", "9"]);
+    assert_eq!(o.status.code(), Some(3), "{}", err(&o));
+    assert!(err(&o).contains("RT0002"), "{}", err(&o));
+}
+
+// plan.md §6.7: --vcd-date は $date に現在時刻、無ければ固定の文字列。--vcd に入力ファイルと同じパスは DR0013
+#[test]
+fn vcd_date_and_conflict() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(p, "a.v", "module top; reg r; endmodule\n");
+    let o = svsim(p, &["run", "a.v", "--vcd", "w.vcd", "--vcd-date"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let v = std::fs::read_to_string(p.join("w.vcd")).unwrap();
+    assert!(
+        v.starts_with("$date\n\t20") && v.contains(" UTC\n$end"),
+        "{v}"
+    );
+    let o = svsim(p, &["run", "a.v", "--vcd", "w.vcd"]);
+    assert_eq!(o.status.code(), Some(0));
+    let v = std::fs::read_to_string(p.join("w.vcd")).unwrap();
+    assert!(!v.contains(" UTC"), "{v}");
+    let o = svsim(p, &["run", "a.v", "--vcd", "a.v"]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    assert!(err(&o).contains("DR0013"), "{}", err(&o));
+    assert_eq!(
+        std::fs::read_to_string(p.join("a.v")).unwrap(),
+        "module top; reg r; endmodule\n"
+    );
+}
+
+// §21.6: $value$plusargs の %b / %o
+#[test]
+fn plusargs_binary_and_octal() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(
+        p,
+        "pb.v",
+        "module top; reg [7:0] h; initial begin h = 0;\n\
+         $display(\"%0d %b\", $value$plusargs(\"bb=%b\", h), h);\n\
+         $display(\"%0d %b\", $value$plusargs(\"oo=%o\", h), h); end endmodule\n",
+    );
+    let o = svsim(p, &["run", "pb.v", "+bb=1010", "+oo=17"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(out(&o), "1 00001010\n1 00001111\n");
+}
+
+// m-2: 実行時の診断も --diag-format json に従う。m-3: ログの誤りは DR0011・終了コード 2 (どのコマンドでも)
+#[test]
+fn json_runtime_diags_and_log_errors() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(
+        p,
+        "a.v",
+        "module top; reg c; initial forever #1 c = ~c; endmodule\n",
+    );
+    let o = svsim(p, &["run", "a.v", "--fuel", "100", "--diag-format", "json"]);
+    assert_eq!(o.status.code(), Some(3));
+    let e = err(&o);
+    assert!(
+        e.lines()
+            .any(|l| l.starts_with('{') && l.contains("\"RT0001\"")),
+        "{e}"
+    );
+    for c in ["run", "elab", "mir", "parse", "preprocess"] {
+        let o = svsim(
+            p,
+            &[c, "a.v", "--fuel", "100", "-l", "/nonexistent/dir/x.log"],
+        );
+        assert_eq!(o.status.code(), Some(2), "{c}: {}", err(&o));
+        assert!(err(&o).contains("DR0011"), "{c}: {}", err(&o));
+    }
+    // 実行時エラー (3) とログの誤りが重なったら 3 のまま
+    #[cfg(target_os = "linux")]
+    {
+        let o = svsim(p, &["run", "a.v", "--fuel", "100", "-l", "/dev/full"]);
+        assert_eq!(o.status.code(), Some(3), "{}", err(&o));
+        assert!(err(&o).contains("DR0011"), "{}", err(&o));
+        let o = svsim(p, &["elab", "a.v", "--dump-hier", "-l", "/dev/full"]);
+        assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    }
+}
+
+// M-3: run の --fuel は実行の燃料だけ (フロントエンドは既定の燃料のまま)。--frontend-fuel はフロントエンド
+#[test]
+fn fuel_options() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(
+        p,
+        "a.v",
+        "module top; reg [7:0] a, b, c, d, e; initial begin a = 1; b = 2; c = 3; $display(\"%0d\", a + b + c); end endmodule\n",
+    );
+    // 小さな --fuel でもパースは通る (実行の燃料が尽きるので 3)
+    let o = svsim(p, &["run", "a.v", "--fuel", "2"]);
+    assert_eq!(o.status.code(), Some(3), "{}", err(&o));
+    assert!(
+        err(&o).contains("RT0001") && !err(&o).contains("SY0006"),
+        "{}",
+        err(&o)
+    );
+    let o = svsim(p, &["run", "a.v", "--fuel", "100000"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(out(&o), "6\n");
+    // --frontend-fuel はフロントエンドの燃料 (尽きれば PP0007/SY0006 でコンパイルエラー)
+    let o = svsim(p, &["run", "a.v", "--frontend-fuel", "5"]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(
+        err(&o).contains("PP0007") || err(&o).contains("SY0006"),
+        "{}",
+        err(&o)
+    );
+    // parse では従来どおり --fuel もフロントエンドの燃料
+    let o = svsim(p, &["parse", "a.v", "--fuel", "5"]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
 }

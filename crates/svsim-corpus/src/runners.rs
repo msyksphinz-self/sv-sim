@@ -41,10 +41,17 @@
 //!
 //! # `:assert:` の評価器 (M1 plan.md §8.4)
 //! sv-tests は `:assert:` の後ろを Python の `eval` で評価するが、ここでは `eval` を使わず、小さな評価器
-//! ([`eval_assert`]) で `True`/`False`、整数 (符号 `+`/`-` 付きも)、`== != < <= > >=` (Python と同じく連鎖
-//! できる: `1 < 2 < 3`)、`and`/`or`/`not`、括弧だけを受け付ける。意味は Python と同じ (`True == 1`、
-//! `and`/`or` は被演算子の値を返す、`not` は比較より優先順位が低い)。それ以外の形 (名前、文字列、
-//! 呼び出し、`x` の入った値) は評価できない。
+//! ([`eval_assert`]) で次だけを受け付ける (意味は Python と同じ):
+//! - 値: `True`/`False`、10 進の整数 (i128 の範囲)、実数 (`20.0`、`1.`、`.5`、`1e3`)、文字列
+//!   (`'...'`、`"..."`。隣り合う文字列は連結)。
+//! - 演算: `== != < <= > >=` (連鎖できる: `1 < 2 < 3`)、`and`/`or`/`not`、単項の `+`/`-`、括弧。
+//! - 比較: 数どうしは数として (`20 == 20.0` は真、`True == 1` も真)、文字列どうしは辞書順。文字列と数の
+//!   `==` は偽・`!=` は真、大小比較は評価できない (Python の TypeError)。
+//! - `and`/`or` は被演算子の値を返す、`not` は比較より優先順位が低い。
+//!
+//! 評価できない (`assert-unparsable`) もの: 名前 (`x`、`inf`、`nan`)、呼び出し、添字、算術演算、
+//! 整数の `_` 区切り (`1_000`)、基数付きの整数 (`0x10`)、i128 を超える整数、先頭が 0 の整数 (`007`)、
+//! 接頭辞付きの文字列 (`r'..'`)、閉じていない文字列。
 //!
 //! # 部分集合 `m1` (M1 plan.md §8.3)
 //! ケースのファイルを 1800-2023 のキーワード表で字句解析し、(a) 1364-2005 に無いキーワード、
@@ -52,9 +59,10 @@
 //! (c) `'0 '1 'x 'z` のどれも含まないケース。UVM のケースは除く。注釈・文字列の中は字句解析で除かれる。
 //! マクロの本体は字句として読む (指令の処理はしない)。
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use svsim_common::diag::{DiagSink, Diagnostic};
 use svsim_common::source::{FileOrigin, SourceMap};
@@ -66,7 +74,7 @@ use svsim_corpus::subset::SubsetRule;
 use svsim_driver::compile::{CompileConfig, CompileOutput, CompileStage, compile};
 use svsim_driver::frontend::{FrontStage, FrontendConfig, FrontendOutput, run_frontend};
 use svsim_driver::output::one_line;
-use svsim_driver::simulate::{SimRun, VcdSettings, simulate};
+use svsim_driver::simulate::{SimRun, VcdSettings, simulate_owned};
 use svsim_preproc::{PreprocOptions, ReadHook};
 use svsim_runtime::{ExitReason, MemorySink, RuntimeError, SimOptions, SimTime};
 use svsim_syntax::keywords::KeywordVersion;
@@ -83,9 +91,30 @@ pub fn pipeline() -> Pipeline {
     p.register(Box::new(FrontendRunner {
         stage: Stage::Parse,
     }));
-    p.register(Box::new(CompileRunner));
-    p.register(Box::new(SimulateRunner));
+    let (el, sim) = compile_runners();
+    p.register(Box::new(el));
+    p.register(Box::new(sim));
     p
+}
+
+/// Elaborate の runner がコンパイルした結果を、同じケースの Simulate の runner に渡す入れ物
+/// (ケースの id → 結果。Simulate が取り出す。M1-T18-fix m-6)。`target` が Simulate 以降で、Elaborate が
+/// `Pass` のケースだけを入れるので、入れ物に残るのは実行中のケースの分だけ。
+pub type CompileCache = Arc<Mutex<HashMap<String, CompileOutput>>>;
+
+/// 入れ物を共有する Elaborate と Simulate の runner の組。
+pub fn compile_runners() -> (CompileRunner, SimulateRunner) {
+    let cache = CompileCache::default();
+    (
+        CompileRunner {
+            cache: Arc::clone(&cache),
+        },
+        SimulateRunner { cache },
+    )
+}
+
+fn lock_cache(c: &CompileCache) -> std::sync::MutexGuard<'_, HashMap<String, CompileOutput>> {
+    c.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// フロントエンドの段階の runner。
@@ -116,7 +145,10 @@ impl StageRunner for FrontendRunner {
 }
 
 /// Elaborate の runner (sema、エラボ、MIR 生成。M1-T18)。
-pub struct CompileRunner;
+#[derive(Default)]
+pub struct CompileRunner {
+    cache: CompileCache,
+}
 
 impl StageRunner for CompileRunner {
     fn stage(&self) -> Stage {
@@ -129,7 +161,13 @@ impl StageRunner for CompileRunner {
             Err(e) => return checkout_missing(&e, env),
         };
         match catch_unwind(AssertUnwindSafe(|| compile(&cfg, CompileStage::Mir))) {
-            Ok(out) => compile_outcome(&out, env),
+            Ok(out) => {
+                let o = compile_outcome(&out, env);
+                if o == StageOutcome::Pass && case.expect.target >= Stage::Simulate {
+                    lock_cache(&self.cache).insert(case.id.clone(), out);
+                }
+                o
+            }
             Err(p) => panic_outcome(&*p),
         }
     }
@@ -141,8 +179,12 @@ pub const SIM_FUEL: u64 = 100_000_000;
 /// Simulate の runner の最大時刻 (全体の精度の刻み)。これより後のスロットは実行せず `Timeout`。
 pub const SIM_MAX_TIME: SimTime = 1 << 48;
 
-/// Simulate の runner (M1-T18)。
-pub struct SimulateRunner;
+/// Simulate の runner (M1-T18)。同じ組の Elaborate の runner ([`compile_runners`]) がコンパイルした
+/// 結果があればそれを使い、無ければ自分でコンパイルする。
+#[derive(Default)]
+pub struct SimulateRunner {
+    cache: CompileCache,
+}
 
 impl StageRunner for SimulateRunner {
     fn stage(&self) -> Stage {
@@ -155,12 +197,19 @@ impl StageRunner for SimulateRunner {
             Err(e) => return checkout_missing(&e, env),
         };
         let plusargs = case_plusargs(case);
-        let r = catch_unwind(AssertUnwindSafe(|| {
-            let out = compile(&cfg, CompileStage::Mir);
-            let o = compile_outcome(&out, env);
-            if o != StageOutcome::Pass {
-                return o;
-            }
+        let cached = lock_cache(&self.cache).remove(&case.id);
+        let r = catch_unwind(AssertUnwindSafe(move || {
+            let out = match cached {
+                Some(out) => out,
+                None => {
+                    let out = compile(&cfg, CompileStage::Mir);
+                    let o = compile_outcome(&out, env);
+                    if o != StageOutcome::Pass {
+                        return o;
+                    }
+                    out
+                }
+            };
             let sink = MemorySink::new();
             let opts = SimOptions {
                 fuel: SIM_FUEL,
@@ -168,7 +217,7 @@ impl StageRunner for SimulateRunner {
                 plusargs: plusargs.clone(),
                 ..SimOptions::default()
             };
-            match simulate(&out, opts, VcdSettings::default(), Box::new(sink.clone())) {
+            match simulate_owned(out, opts, VcdSettings::default(), Box::new(sink.clone())) {
                 Some(run) => sim_outcome(&run, &sink.stdout_string()),
                 None => StageOutcome::Fail {
                     category: "no-mir".into(),
@@ -418,15 +467,73 @@ pub fn eval_assert(expr: &str) -> Result<bool, ()> {
     if p.pos != toks.len() {
         return Err(());
     }
-    Ok(v != 0)
+    Ok(v.truthy())
 }
 
 /// `:assert:` の式の括弧・`not`・単項の符号の入れ子の上限 (再帰で評価するため)。
 pub const MAX_ASSERT_DEPTH: u32 = 200;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ATok {
+/// `:assert:` の式の値 (Python の `int`/`bool`、`float`、`str` に当たる)。
+#[derive(Clone, PartialEq, Debug)]
+enum AVal {
     Int(i128),
+    Float(f64),
+    Str(String),
+}
+
+impl AVal {
+    /// Python の真偽 (0、0.0、空の文字列が偽)。
+    fn truthy(&self) -> bool {
+        match self {
+            AVal::Int(v) => *v != 0,
+            AVal::Float(v) => *v != 0.0,
+            AVal::Str(s) => !s.is_empty(),
+        }
+    }
+
+    /// 数として (int は f64 に。i128 の範囲の大きな整数は丸めうるが、`:assert:` の用途では問題にしない)。
+    fn num(&self) -> Option<f64> {
+        match self {
+            AVal::Int(v) => Some(*v as f64),
+            AVal::Float(v) => Some(*v),
+            AVal::Str(_) => None,
+        }
+    }
+}
+
+/// 比較 (Python の意味)。数どうしは数として (int どうしは正確に)、文字列どうしは辞書順 (コードポイント順)。
+/// 文字列と数は `==` が偽・`!=` が真、大小比較は評価できない (Python の TypeError)。
+fn compare(op: CmpOp, l: &AVal, r: &AVal) -> Result<bool, ()> {
+    use std::cmp::Ordering;
+    let ord: Option<Ordering> = match (l, r) {
+        (AVal::Int(a), AVal::Int(b)) => Some(a.cmp(b)),
+        (AVal::Str(a), AVal::Str(b)) => Some(a.cmp(b)),
+        (AVal::Str(_), _) | (_, AVal::Str(_)) => {
+            return match op {
+                CmpOp::Eq => Ok(false),
+                CmpOp::Ne => Ok(true),
+                _ => Err(()),
+            };
+        }
+        _ => {
+            // 数どうし (NaN は順序なし: == 以外は偽、!= は真)
+            l.num().zip(r.num()).and_then(|(a, b)| a.partial_cmp(&b))
+        }
+    };
+    Ok(match (op, ord) {
+        (CmpOp::Eq, o) => o == Some(Ordering::Equal),
+        (CmpOp::Ne, o) => o != Some(Ordering::Equal),
+        (_, None) => false,
+        (CmpOp::Lt, Some(o)) => o == Ordering::Less,
+        (CmpOp::Le, Some(o)) => o != Ordering::Greater,
+        (CmpOp::Gt, Some(o)) => o == Ordering::Greater,
+        (CmpOp::Ge, Some(o)) => o != Ordering::Less,
+    })
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum ATok {
+    Val(AVal),
     LParen,
     RParen,
     And,
@@ -445,6 +552,81 @@ enum CmpOp {
     Le,
     Gt,
     Ge,
+}
+
+/// 数のリテラル (`s` の先頭から)。10 進の整数 (`0` 以外は先頭が 0 でない)、実数 (`1.5`、`1.`、`.5`、
+/// `1e3`、`2.5E-3`)。`_` の区切り・`0x` 等の基数・i128 を超える整数は評価できない扱い。
+/// (値, 長さ) を返す。
+fn number_literal(s: &str) -> Result<(AVal, usize), ()> {
+    let b = s.as_bytes();
+    let digits = |from: usize| b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let int_len = digits(0);
+    let mut n = int_len;
+    let mut is_float = false;
+    if b.get(n) == Some(&b'.') {
+        let frac = digits(n + 1);
+        if int_len == 0 && frac == 0 {
+            return Err(());
+        }
+        n += 1 + frac;
+        is_float = true;
+    }
+    if matches!(b.get(n), Some(b'e' | b'E')) && n > 0 {
+        let mut k = n + 1;
+        if matches!(b.get(k), Some(b'+' | b'-')) {
+            k += 1;
+        }
+        let ed = digits(k);
+        if ed == 0 {
+            return Err(());
+        }
+        n = k + ed;
+        is_float = true;
+    }
+    let text = &s[..n];
+    if is_float {
+        return Ok((AVal::Float(text.parse::<f64>().map_err(|_| ())?), n));
+    }
+    // Python 3 は先頭が 0 の 10 進 (`007`) を受け付けない (`0`、`00` は可)
+    if text.len() > 1 && text.starts_with('0') && text.bytes().any(|c| c != b'0') {
+        return Err(());
+    }
+    Ok((AVal::Int(text.parse::<i128>().map_err(|_| ())?), n))
+}
+
+/// 文字列のリテラル (`'...'` か `"..."`。`s` は引用符から)。エスケープは `\\ \' \" \n \t \r \0` と、
+/// それ以外の `\x` (Python と同じく `\` と `x` のまま)。閉じていなければ評価できない。(値, 長さ) を返す。
+fn string_literal(s: &str) -> Result<(AVal, usize), ()> {
+    let q = s.chars().next().ok_or(())?;
+    let mut out = String::new();
+    let mut it = s.char_indices().skip(1);
+    while let Some((i, c)) = it.next() {
+        if c == q {
+            return Ok((AVal::Str(out), i + c.len_utf8()));
+        }
+        if c == '\n' {
+            return Err(());
+        }
+        if c == '\\' {
+            let (_, e) = it.next().ok_or(())?;
+            match e {
+                '\\' => out.push('\\'),
+                '\'' => out.push('\''),
+                '"' => out.push('"'),
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                '0' => out.push('\0'),
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Err(())
 }
 
 fn assert_tokens(s: &str) -> Result<Vec<ATok>, ()> {
@@ -469,14 +651,13 @@ fn assert_tokens(s: &str) -> Result<Vec<ATok>, ()> {
             b'>' if two == Some(b'=') => (ATok::Cmp(CmpOp::Ge), 2),
             b'<' => (ATok::Cmp(CmpOp::Lt), 1),
             b'>' => (ATok::Cmp(CmpOp::Gt), 1),
-            b'0'..=b'9' => {
-                let n = b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
-                let text = &s[i..i + n];
-                // Python 3 は先頭が 0 の 10 進 (`007`) を受け付けない (`0`、`00` は可)
-                if text.len() > 1 && text.starts_with('0') && text.bytes().any(|c| c != b'0') {
-                    return Err(());
-                }
-                (ATok::Int(text.parse::<i128>().map_err(|_| ())?), n)
+            b'\'' | b'"' => {
+                let (v, n) = string_literal(&s[i..])?;
+                (ATok::Val(v), n)
+            }
+            b'0'..=b'9' | b'.' => {
+                let (v, n) = number_literal(&s[i..])?;
+                (ATok::Val(v), n)
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 let n = b[i..]
@@ -484,8 +665,8 @@ fn assert_tokens(s: &str) -> Result<Vec<ATok>, ()> {
                     .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_')
                     .count();
                 let t = match &s[i..i + n] {
-                    "True" => ATok::Int(1),
-                    "False" => ATok::Int(0),
+                    "True" => ATok::Val(AVal::Int(1)),
+                    "False" => ATok::Val(AVal::Int(0)),
                     "and" => ATok::And,
                     "or" => ATok::Or,
                     "not" => ATok::Not,
@@ -495,9 +676,19 @@ fn assert_tokens(s: &str) -> Result<Vec<ATok>, ()> {
             }
             _ => return Err(()),
         };
-        // 数字・名前の直後に名前・数字が続くもの (`1and`、`2x`) は受け付けない
-        if let (ATok::Int(_) | ATok::And | ATok::Or | ATok::Not, Some(&next)) = (t, b.get(i + n))
-            && (next.is_ascii_alphanumeric() || next == b'_')
+        // 数・名前の直後に名前・数字・`.`・引用符が続くもの (`1and`、`2x`、`1_000`、`0x10`、`1.2.3`) は
+        // 受け付けない
+        let wordish = matches!(
+            t,
+            ATok::Val(AVal::Int(_) | AVal::Float(_)) | ATok::And | ATok::Or | ATok::Not
+        );
+        if wordish
+            && let Some(&next) = b.get(i + n)
+            && (next.is_ascii_alphanumeric()
+                || next == b'_'
+                || next == b'.'
+                || next == b'\''
+                || next == b'"')
         {
             return Err(());
         }
@@ -514,8 +705,12 @@ struct AssertParser<'a> {
 }
 
 impl AssertParser<'_> {
-    fn peek(&self) -> Option<ATok> {
-        self.toks.get(self.pos).copied()
+    fn peek(&self) -> Option<&ATok> {
+        self.toks.get(self.pos)
+    }
+
+    fn at(&self, t: &ATok) -> bool {
+        self.peek() == Some(t)
     }
 
     fn enter(&mut self) -> Result<(), ()> {
@@ -527,12 +722,12 @@ impl AssertParser<'_> {
     }
 
     /// `or` (Python: 左が真なら左の値、偽なら右の値)。
-    fn or_expr(&mut self) -> Result<i128, ()> {
+    fn or_expr(&mut self) -> Result<AVal, ()> {
         let mut v = self.and_expr()?;
-        while self.peek() == Some(ATok::Or) {
+        while self.at(&ATok::Or) {
             self.pos += 1;
             let r = self.and_expr()?;
-            if v == 0 {
+            if !v.truthy() {
                 v = r;
             }
         }
@@ -540,12 +735,12 @@ impl AssertParser<'_> {
     }
 
     /// `and` (Python: 左が偽なら左の値、真なら右の値)。
-    fn and_expr(&mut self) -> Result<i128, ()> {
+    fn and_expr(&mut self) -> Result<AVal, ()> {
         let mut v = self.not_expr()?;
-        while self.peek() == Some(ATok::And) {
+        while self.at(&ATok::And) {
             self.pos += 1;
             let r = self.not_expr()?;
-            if v != 0 {
+            if v.truthy() {
                 v = r;
             }
         }
@@ -553,60 +748,64 @@ impl AssertParser<'_> {
     }
 
     /// `not` (比較より優先順位が低い)。
-    fn not_expr(&mut self) -> Result<i128, ()> {
-        if self.peek() == Some(ATok::Not) {
+    fn not_expr(&mut self) -> Result<AVal, ()> {
+        if self.at(&ATok::Not) {
             self.pos += 1;
             self.enter()?;
             let v = self.not_expr()?;
             self.depth -= 1;
-            return Ok(i128::from(v == 0));
+            return Ok(AVal::Int(i128::from(!v.truthy())));
         }
         self.comparison()
     }
 
     /// 比較の連鎖 (`a < b < c` は `a < b and b < c`)。
-    fn comparison(&mut self) -> Result<i128, ()> {
+    fn comparison(&mut self) -> Result<AVal, ()> {
         let mut left = self.unary()?;
         let mut result = true;
         let mut any = false;
-        while let Some(ATok::Cmp(op)) = self.peek() {
+        while let Some(&ATok::Cmp(op)) = self.peek() {
             self.pos += 1;
             let right = self.unary()?;
-            let ok = match op {
-                CmpOp::Eq => left == right,
-                CmpOp::Ne => left != right,
-                CmpOp::Lt => left < right,
-                CmpOp::Le => left <= right,
-                CmpOp::Gt => left > right,
-                CmpOp::Ge => left >= right,
-            };
-            result &= ok;
+            // Python は偽になった時点で残りを評価しないが、ここでは型の誤り (TypeError) を
+            // 決定的にするため全部評価する
+            result &= compare(op, &left, &right)?;
             any = true;
             left = right;
         }
         if any {
-            Ok(i128::from(result))
+            Ok(AVal::Int(i128::from(result)))
         } else {
             Ok(left)
         }
     }
 
-    /// 単項の `+`/`-` と原子 (整数、`True`/`False`、括弧)。
-    fn unary(&mut self) -> Result<i128, ()> {
+    /// 単項の `+`/`-` と原子 (数、文字列 (隣り合う文字列は連結)、`True`/`False`、括弧)。
+    fn unary(&mut self) -> Result<AVal, ()> {
         match self.peek() {
             Some(ATok::Minus) | Some(ATok::Plus) => {
-                let neg = self.peek() == Some(ATok::Minus);
+                let neg = self.at(&ATok::Minus);
                 self.pos += 1;
                 self.enter()?;
                 let v = self.unary()?;
                 self.depth -= 1;
-                if neg {
-                    v.checked_neg().ok_or(())
-                } else {
-                    Ok(v)
+                match (neg, v) {
+                    (_, AVal::Str(_)) => Err(()),
+                    (false, v) => Ok(v),
+                    (true, AVal::Int(v)) => v.checked_neg().map(AVal::Int).ok_or(()),
+                    (true, AVal::Float(v)) => Ok(AVal::Float(-v)),
                 }
             }
-            Some(ATok::Int(v)) => {
+            Some(ATok::Val(AVal::Str(_))) => {
+                let mut s = String::new();
+                while let Some(ATok::Val(AVal::Str(p))) = self.peek() {
+                    s.push_str(p);
+                    self.pos += 1;
+                }
+                Ok(AVal::Str(s))
+            }
+            Some(ATok::Val(v)) => {
+                let v = v.clone();
                 self.pos += 1;
                 Ok(v)
             }
@@ -615,7 +814,7 @@ impl AssertParser<'_> {
                 self.enter()?;
                 let v = self.or_expr()?;
                 self.depth -= 1;
-                if self.peek() != Some(ATok::RParen) {
+                if !self.at(&ATok::RParen) {
                     return Err(());
                 }
                 self.pos += 1;
@@ -1038,8 +1237,6 @@ mod tests {
         for bad in [
             "",
             "(x.y)",
-            "('a' == 'a')",
-            "\"a\" == \"a\"",
             "f(1)",
             "(1 == 1",
             "1 == 1)",
@@ -1057,6 +1254,49 @@ mod tests {
             assert_eq!(t(bad), Err(()), "{bad:?}");
         }
         assert_eq!(t("00 == 0"), Ok(true));
+        // M1-T18-fix M-1: 実数 (int と float は数として比較)
+        assert_eq!(t("(20.000000 == 20.0)"), Ok(true));
+        assert_eq!(t("(12.450000 == 12.45)"), Ok(true));
+        assert_eq!(t("20 == 20.0"), Ok(true));
+        assert_eq!(t("1.5 > 1"), Ok(true));
+        assert_eq!(t("-2.5 < -2"), Ok(true));
+        assert_eq!(
+            t("1e3 == 1000 and .5 == 0.5 and 1. == 1 and 2.5E-1 == 0.25"),
+            Ok(true)
+        );
+        assert_eq!(t("0.0"), Ok(false));
+        assert_eq!(t("not 0.0"), Ok(true));
+        // 文字列: == != と辞書順、文字列と数の == は偽、!= は真
+        assert_eq!(t("('somestring' == 'somestring')"), Ok(true));
+        assert_eq!(t("(\"ab\" == 'ab')"), Ok(true));
+        assert_eq!(t("'ff' == 'fe'"), Ok(false));
+        assert_eq!(t("'a' < 'b' < 'c'"), Ok(true));
+        assert_eq!(t("'B' < 'a'"), Ok(true));
+        assert_eq!(t("'abc' >= 'abd'"), Ok(false));
+        assert_eq!(t("'1' == 1"), Ok(false));
+        assert_eq!(t("'1' != 1"), Ok(true));
+        assert_eq!(t("('ab' 'c') == 'abc'"), Ok(true));
+        assert_eq!(t("'it\\'s' == \"it's\""), Ok(true));
+        assert_eq!(t("''"), Ok(false));
+        assert_eq!(t("(('%h' == 'ff') and ('00' == '00'))"), Ok(false));
+        assert_eq!(t("('0000_0000' == '0000_0000')"), Ok(true));
+        for bad in [
+            "'a' < 1",
+            "-'a'",
+            "'abc",
+            "\"abc'",
+            "1_000 == 1000",
+            "0x10 == 16",
+            "1.2.3 == 1",
+            "inf == inf",
+            "nan",
+            "r'a' == 'a'",
+            "1e == 1",
+            ". == 1",
+            "170141183460469231731687303715884105728 == 1",
+        ] {
+            assert_eq!(t(bad), Err(()), "{bad:?}");
+        }
         // 入れ子の上限
         let deep = format!("{}1{}", "(".repeat(150), ")".repeat(150));
         assert_eq!(t(&deep), Ok(true));
@@ -1078,7 +1318,12 @@ mod tests {
         );
         assert_eq!(
             check_asserts(":assert: ('%s' == 'abc')\n"),
-            Err(AssertFailure::Unparsable(":assert: ('%s' == 'abc')".into()))
+            Err(AssertFailure::False(":assert: ('%s' == 'abc')".into()))
+        );
+        assert_eq!(check_asserts(":assert:('abc' == 'abc')\n"), Ok(()));
+        assert_eq!(
+            check_asserts(":assert: (x == 1)\n"),
+            Err(AssertFailure::Unparsable(":assert: (x == 1)".into()))
         );
     }
 
@@ -1170,8 +1415,8 @@ mod tests {
             ("two.v", "module a; endmodule\nmodule b; endmodule\n"),
             ("un.v", "module top; wand w; endmodule\n"),
         ]);
-        let el = CompileRunner;
-        let sim = SimulateRunner;
+        let el = CompileRunner::default();
+        let sim = SimulateRunner::default();
         assert_eq!(el.stage(), Stage::Elaborate);
         assert_eq!(sim.stage(), Stage::Simulate);
         let ok = case_target(&["ok.v"], Stage::Simulate, None);
@@ -1256,5 +1501,53 @@ mod tests {
         assert!(case_plusargs(&c).is_empty());
         c.meta.insert("plusargs".into(), "+a=1  +b ++c".into());
         assert_eq!(case_plusargs(&c), ["a=1", "b", "+c"]);
+    }
+
+    // m-6: Simulate は同じ組の Elaborate のコンパイル結果を使い回す (入れ物は空に戻る)
+    #[test]
+    fn simulate_reuses_compile_result() {
+        let (_d, env) = setup(&[(
+            "ok.v",
+            "module top; initial $display(\":assert: (1 == 1)\"); endmodule\n",
+        )]);
+        let (el, sim) = compile_runners();
+        let c = case_target(&["ok.v"], Stage::Simulate, None);
+        assert_eq!(el.run(&c, &env), StageOutcome::Pass);
+        assert_eq!(lock_cache(&sim.cache).len(), 1);
+        assert_eq!(sim.run(&c, &env), StageOutcome::Pass);
+        assert!(lock_cache(&sim.cache).is_empty());
+        // target が Elaborate のケースは入れない
+        let e = case_target(&["ok.v"], Stage::Elaborate, None);
+        assert_eq!(el.run(&e, &env), StageOutcome::Pass);
+        assert!(lock_cache(&sim.cache).is_empty());
+        // 入れ物に無ければ自分でコンパイルする
+        assert_eq!(sim.run(&c, &env), StageOutcome::Pass);
+    }
+
+    // M-1: sv-tests の 20.5--itor、20.5--real-bits-conv、22.5.1--define_and_resetall の形
+    #[test]
+    fn real_and_string_asserts_in_simulation() {
+        let (_d, env) = setup(&[
+            (
+                "itor.v",
+                "module top(); initial begin $display(\":assert: (%f == 20.0)\", $itor(20)); end endmodule\n",
+            ),
+            (
+                "bits.v",
+                "module top(); initial begin $display(\":assert: (%f == 12.45)\", $bitstoreal($realtobits(12.45))); end endmodule\n",
+            ),
+            (
+                "str.v",
+                "`define SOMESTRING \"somestring\"\n`resetall\nmodule top (); initial begin $display(\":assert:('%s' == '%s')\", `SOMESTRING, \"somestring\"); end endmodule\n",
+            ),
+        ]);
+        let sim = SimulateRunner::default();
+        for f in ["itor.v", "bits.v", "str.v"] {
+            assert_eq!(
+                sim.run(&case_target(&[f], Stage::Simulate, None), &env),
+                StageOutcome::Pass,
+                "{f}"
+            );
+        }
     }
 }

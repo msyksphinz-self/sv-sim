@@ -85,7 +85,7 @@ pub use svsim_mir::{TimeExp, Timescale};
 pub use svsim_runtime::SchedOrder;
 
 /// 解釈したオプション (plan.md §7.1)。フロントエンドが使うのはファイル・`+incdir+`・`+define+`・
-/// `-sverilog`・`--diag-format`・`--jobs`・`--max-errors`・`--fuel`・`--trace-includes`・`--dump-cst`。
+/// `-sverilog`・`--diag-format`・`--jobs`・`--max-errors`・`--frontend-fuel`・`--trace-includes`・`--dump-cst`。
 /// エラボ以降 (M1-T18) は `-v`/`-y`/`+libext+`・`-top`・`-timescale=`・`--lint`、実行は plusargs・
 /// `--sched-order`・`--max-delta`・`--max-call-depth`・`--max-frame-words`・`--fuel`・`--vcd`・`--vcd-date`。
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -118,8 +118,11 @@ pub struct Options {
     pub jobs: usize,
     /// `--max-errors` (既定 [`DEFAULT_MAX_ERRORS`])。
     pub max_errors: usize,
-    /// `--fuel` (プリプロセッサ・パーサの燃料と、実行の燃料 (命令数)。無指定ならそれぞれの既定値)。
+    /// `--fuel`: `run`/`elab`/`mir` では実行の燃料 (命令数) だけ。`preprocess`/`parse` では
+    /// (`--frontend-fuel` が無ければ) フロントエンドの燃料 (M1 の互換。M1-T18-fix M-3)。
     pub fuel: Option<u64>,
+    /// `--frontend-fuel`: プリプロセッサ (トークン数) とパーサの燃料。無指定ならそれぞれの既定値。
+    pub frontend_fuel: Option<u64>,
     /// `--vcd <file>`: 設計に `$dumpvars` が無くても全信号の VCD を出す (plan.md §6.7)。
     pub vcd: Option<PathBuf>,
     /// `--vcd-date`: VCD の `$date` に現在時刻を書く (無指定は決定性のため固定の文字列。plan.md §6.7)。
@@ -167,6 +170,7 @@ impl Default for Options {
             jobs: 0,
             max_errors: DEFAULT_MAX_ERRORS,
             fuel: None,
+            frontend_fuel: None,
             vcd: None,
             vcd_date: false,
             lint: false,
@@ -343,6 +347,10 @@ fn parse_words(
             "--fuel" => {
                 let v = value(&mut i, ctx)?;
                 o.fuel = Some(parse_num(name, &v, ctx)?);
+            }
+            "--frontend-fuel" => {
+                let v = value(&mut i, ctx)?;
+                o.frontend_fuel = Some(parse_num(name, &v, ctx)?);
             }
             "--jobs" | "-j" => {
                 let v = value(&mut i, ctx)?;
@@ -891,5 +899,31 @@ mod tests {
         for bad in ["bogus", "shuffle:", "shuffle:abc", "shuffle:-1"] {
             assert!(p(bad).is_err(), "{bad}");
         }
+    }
+
+    // M1-T18-fix M-3: --fuel は実行、--frontend-fuel はフロントエンド。preprocess/parse は --fuel も
+    #[test]
+    fn fuel_split() {
+        use crate::frontend::FrontendConfig;
+        let p = parse_args(&args(&["--fuel", "7"]), &no_env).unwrap();
+        assert_eq!(p.options.fuel, Some(7));
+        assert_eq!(p.options.frontend_fuel, None);
+        let def = FrontendConfig::default();
+        let c = FrontendConfig::from_options(&p.options);
+        assert_eq!(
+            (c.preproc.fuel, c.parse.fuel),
+            (def.preproc.fuel, def.parse.fuel)
+        );
+        let c = FrontendConfig::from_options_front(&p.options);
+        assert_eq!((c.preproc.fuel, c.parse.fuel), (7, 7));
+        let p = parse_args(&args(&["--fuel", "7", "--frontend-fuel=9"]), &no_env).unwrap();
+        assert_eq!(p.options.frontend_fuel, Some(9));
+        for c in [
+            FrontendConfig::from_options(&p.options),
+            FrontendConfig::from_options_front(&p.options),
+        ] {
+            assert_eq!((c.preproc.fuel, c.parse.fuel), (9, 9));
+        }
+        assert!(parse_args(&args(&["--frontend-fuel", "x"]), &no_env).is_err());
     }
 }

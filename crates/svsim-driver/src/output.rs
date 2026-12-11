@@ -66,6 +66,13 @@ fn push(out: &mut String, sm: &SourceMap, d: &Diagnostic, format: DiagFormat) {
     }
 }
 
+/// `-l` のログファイルを開けない・書けない診断 (`DR0011`、終了コード 2。M1-T18-fix m-3) を出力用の文字列にする。
+pub fn render_log_error(path: &std::path::Path, err: &str, format: DiagFormat) -> String {
+    let d = Diagnostic::error(format!("cannot write log file {}: {err}", path.display()))
+        .with_code(codes::DR0011);
+    render_diagnostics(&SourceMap::new(), &[d], format, 0)
+}
+
 /// 診断 1 件を 1 行にする (`file:line:col: severity[code]: message`)。コーパスの結果のメッセージ等に使う。
 pub fn one_line(sm: &SourceMap, d: &Diagnostic) -> String {
     let mut s = String::new();

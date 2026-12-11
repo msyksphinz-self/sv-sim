@@ -30,7 +30,7 @@ use crate::compile::{CompileConfig, CompileOutput, CompileStage, compile};
 use crate::frontend::{FrontStage, FrontendConfig, FrontendOutput, exit_code_of, run_frontend};
 use crate::options::ParsedArgs;
 use crate::output::render_diagnostics;
-use crate::simulate::{SimRun, VcdSettings, sim_options, simulate};
+use crate::simulate::{SimRun, VcdSettings, render_rt_diag, sim_options, simulate_owned};
 
 /// サブコマンドの結果。
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -83,7 +83,7 @@ pub fn preprocess_command(args: &ParsedArgs) -> CommandOutput {
     if let Some(o) = option_errors(args) {
         return o;
     }
-    let cfg = FrontendConfig::from_options(&args.options);
+    let cfg = FrontendConfig::from_options_front(&args.options);
     let out = run_frontend(&cfg, FrontStage::Preprocess);
     let mut stdout = String::new();
     let mut trace = String::new();
@@ -101,7 +101,7 @@ pub fn parse_command(args: &ParsedArgs) -> CommandOutput {
     if let Some(o) = option_errors(args) {
         return o;
     }
-    let cfg = FrontendConfig::from_options(&args.options);
+    let cfg = FrontendConfig::from_options_front(&args.options);
     let out = run_frontend(&cfg, FrontStage::Parse);
     let mut stdout = String::new();
     if args.options.dump_cst {
@@ -174,6 +174,9 @@ pub fn compile_for_run(args: &ParsedArgs) -> (Option<CompileOutput>, CommandOutp
     if let Some(o) = option_errors(args) {
         return (None, o);
     }
+    if let Some(o) = vcd_conflict(args) {
+        return (None, o);
+    }
     let out = compile(
         &CompileConfig::from_options(&args.options),
         CompileStage::Mir,
@@ -188,6 +191,31 @@ pub fn compile_for_run(args: &ParsedArgs) -> (Option<CompileOutput>, CommandOutp
         return (None, rep);
     }
     (Some(out), rep)
+}
+
+/// `--vcd` のファイルが入力ファイル (`-v` を含む) と同じなら使い方の誤り (`DR0013`、終了コード 2)。
+/// VCD で入力を上書きしないため。
+fn vcd_conflict(args: &ParsedArgs) -> Option<CommandOutput> {
+    let vcd = args.options.vcd.as_ref()?;
+    let same = |a: &std::path::Path, b: &std::path::Path| {
+        a == b
+            || matches!(
+                (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+                (Ok(x), Ok(y)) if x == y
+            )
+    };
+    let o = &args.options;
+    let hit = o.files.iter().chain(&o.lib_files).find(|f| same(f, vcd))?;
+    let d = svsim_common::diag::Diagnostic::error(format!(
+        "--vcd {} is also an input file; refusing to overwrite it",
+        hit.display()
+    ))
+    .with_code(crate::codes::DR0013);
+    Some(CommandOutput {
+        stdout: String::new(),
+        stderr: render_diagnostics(&SourceMap::new(), &[d], o.diag_format, o.max_errors),
+        exit_code: 2,
+    })
 }
 
 /// 実行の終了コード (plan.md §7.2): 実行時エラーは 3、それ以外 (`$finish`、事象が無くなった、
@@ -205,15 +233,16 @@ pub fn run_command(args: &ParsedArgs) -> CommandOutput {
         return rep;
     };
     let sink = MemorySink::new();
-    let run = simulate(
-        &c,
+    let run = simulate_owned(
+        c,
         sim_options(&args.options),
         VcdSettings::from_options(&args.options),
         Box::new(sink.clone()),
     );
     rep.stdout.push_str(&sink.stdout_string());
     for d in sink.diags() {
-        rep.stderr.push_str(&format!("{d}\n"));
+        rep.stderr
+            .push_str(&render_rt_diag(&d, args.options.diag_format));
     }
     if let Some(r) = run {
         rep.exit_code = run_exit_code(&r);

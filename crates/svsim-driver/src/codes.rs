@@ -28,20 +28,26 @@ pub const DR0008: DiagCode = DiagCode("DR0008");
 pub const DR0009: DiagCode = DiagCode("DR0009");
 /// 内部エラー: 生成した MIR が検証器 (`svsim_mir::verify`) を通らなかった (実行しない。M1-T18)。
 pub const DR0010: DiagCode = DiagCode("DR0010");
-/// `-l` のログファイルを開けない・書けない (エラー。M1-T18)。
+/// `-l` のログファイルを開けない・書けない (使い方の誤り、終了コード 2。M1-T18、M1-T18-fix m-3)。
 pub const DR0011: DiagCode = DiagCode("DR0011");
+
+/// `-v`/`-y` で見つけたライブラリのファイルが読めない (エラー、終了コード 1。M1-T18-fix)。
+pub const DR0012: DiagCode = DiagCode("DR0012");
+/// `--vcd` のファイルが入力ファイルと同じ (上書きを防ぐ。使い方の誤り、終了コード 2。M1-T18-fix)。
+pub const DR0013: DiagCode = DiagCode("DR0013");
 
 /// この crate の全診断コード。一意性は [`all_codes`] を使う単体テストで全 crate の表を集めて検査する
 /// (plan.md §2.7、受け入れ基準 A-4)。
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
-    DR0001, DR0002, DR0003, DR0004, DR0005, DR0006, DR0007, DR0008, DR0009, DR0010, DR0011,
+    DR0001, DR0002, DR0003, DR0004, DR0005, DR0006, DR0007, DR0008, DR0009, DR0010, DR0011, DR0012,
+    DR0013,
 ];
 
 /// 終了コード 2 (使い方の誤り。plan.md §7.2) にする診断コード。
 pub fn is_usage_error(code: DiagCode) -> bool {
-    code == DR0001 || code == DR0008
+    code == DR0001 || code == DR0008 || code == DR0011 || code == DR0013
 }
 
 /// 全 crate の診断コードの表 (crate 名, 表)。一意性の検査と、コードの一覧の表示に使う。

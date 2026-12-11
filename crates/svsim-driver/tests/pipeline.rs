@@ -329,3 +329,155 @@ fn sched_order_values() {
         assert!(v(bad).is_err(), "{bad:?}");
     }
 }
+
+// M-2: -v/-y のファイルから HIR に足すのは要求された名前のモジュールだけ。入力で定義済みの名前は入力が優先
+#[test]
+fn library_takes_only_requested_modules() {
+    let d = tempfile::tempdir().unwrap();
+    let top = write(
+        d.path(),
+        "top.v",
+        "module top; a ua(); shared us(); endmodule\nmodule shared; endmodule\n",
+    );
+    // a は b を要求する。shared は入力にもある (入力が優先)。unused は誰も要求しない (lowering の誤りを含むが
+    // 足さないので診断も出ない)
+    let lib = write(
+        d.path(),
+        "lib.v",
+        "module a; b ub(); endmodule\n\
+         module b; endmodule\n\
+         module shared; wire x; wire x; endmodule\n\
+         module unused; wire y; wire y; endmodule\n",
+    );
+    let out = compile_args(&[&s(&top), "-v", &s(&lib)], CompileStage::Mir);
+    assert!(out.diags.is_empty(), "{:?}", codes(&out));
+    assert_eq!(hier(&out), ["top", "top.ua", "top.ua.ub", "top.us"]);
+    let e = out.elab.as_ref().unwrap();
+    let names: Vec<&str> = e
+        .hir
+        .modules
+        .iter()
+        .map(|m| out.interner.resolve(m.name))
+        .collect();
+    assert_eq!(names, ["top", "shared", "a", "b"]);
+    // 入力の shared が使われている (ライブラリの shared は 2 重宣言で SM0003 になるはずが、出ていない)
+    let shared = e
+        .hir
+        .modules
+        .iter()
+        .find(|m| out.interner.resolve(m.name) == "shared");
+    assert_eq!(
+        shared.unwrap().file,
+        e.hir.modules.iter().next().unwrap().file
+    );
+    // 要求されたモジュールの中の lowering の誤りは出る
+    let bad = write(
+        d.path(),
+        "bad.v",
+        "module a; wire z; wire z; endmodule\nmodule b; endmodule\n",
+    );
+    let out = compile_args(&[&s(&top), "-v", &s(&bad)], CompileStage::Elaborate);
+    assert!(errors(&out).contains(&"SM0003"), "{:?}", codes(&out));
+}
+
+// m-1: ライブラリのモジュールの EL0011 に、`timescale を引き継がないことと -timescale= の注記
+#[test]
+fn library_timescale_note() {
+    let d = tempfile::tempdir().unwrap();
+    let top = write(
+        d.path(),
+        "top.v",
+        "`timescale 1ns/1ps\nmodule top; sub u(); endmodule\n",
+    );
+    write(d.path(), "lib/sub.v", "module sub; endmodule\n");
+    let lib = s(&d.path().join("lib"));
+    let out = compile_args(
+        &[&s(&top), "-y", &lib, "+libext+.v"],
+        CompileStage::Elaborate,
+    );
+    let el = out
+        .diags
+        .iter()
+        .find(|d| d.code.map(|c| c.0) == Some("EL0011"))
+        .expect("EL0011");
+    assert!(
+        el.notes.iter().any(|n| n.contains("-timescale=")),
+        "{:?}",
+        el.notes
+    );
+    // 入力ファイルどうしの EL0011 には付けない (`timescale は後のファイルに引き継がれるので、無い方を先に)
+    let two = write(d.path(), "two.v", "module sub2; endmodule\n");
+    let top2 = write(
+        d.path(),
+        "top2.v",
+        "`timescale 1ns/1ps\nmodule top2; sub2 u(); endmodule\n",
+    );
+    let out = compile_args(&[&s(&two), &s(&top2)], CompileStage::Elaborate);
+    let el = out
+        .diags
+        .iter()
+        .find(|d| d.code.map(|c| c.0) == Some("EL0011"))
+        .expect("EL0011");
+    assert!(
+        !el.notes.iter().any(|n| n.contains("-timescale=")),
+        "{:?}",
+        el.notes
+    );
+}
+
+// nit: -v にディレクトリ (2、-y を案内)、-y で見つけたファイルが読めない (DR0012、1)
+#[test]
+fn library_file_errors() {
+    let d = tempfile::tempdir().unwrap();
+    let top = write(d.path(), "top.v", "module top; sub u(); endmodule\n");
+    let out = compile_args(&[&s(&top), "-v", &s(d.path())], CompileStage::Elaborate);
+    let e = out
+        .diags
+        .iter()
+        .find(|d| d.code.map(|c| c.0) == Some("DR0001"))
+        .unwrap();
+    assert!(e.message.contains("use -y"), "{}", e.message);
+    assert_eq!(out.exit_code(), 2);
+    // 読めないファイル (ディレクトリを `sub.v` の名前で置く: is_file でないので候補にならない)。
+    // 読み込みの誤りは大きすぎるファイルで作る代わりに、名前がファイルでも読めない権限で作る (root では読めて
+    // しまうので、そのときは確かめない)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let f = write(d.path(), "lib/sub.v", "module sub; endmodule\n");
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&f).is_err() {
+            let lib = s(&d.path().join("lib"));
+            let out = compile_args(
+                &[&s(&top), "-y", &lib, "+libext+.v"],
+                CompileStage::Elaborate,
+            );
+            assert!(errors(&out).contains(&"DR0012"), "{:?}", codes(&out));
+            assert_eq!(out.exit_code(), 1);
+        }
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+}
+
+// m-8: fork の入れ子は 255 段まで (mirgen の MAX_FORK_NESTING)。256 段は EL0405 で MIR を作らない
+// (内部エラー DR0010 にならない)
+#[test]
+fn fork_nesting_limit() {
+    let d = tempfile::tempdir().unwrap();
+    let src = |n: usize| {
+        format!(
+            "module m; reg a; initial {}#1 a = 1;{}\nendmodule\n",
+            "fork ".repeat(n),
+            " join".repeat(n)
+        )
+    };
+    let ok = write(d.path(), "ok.v", &src(255));
+    let out = compile_args(&[&s(&ok)], CompileStage::Mir);
+    assert!(errors(&out).is_empty(), "{:?}", codes(&out));
+    assert!(out.mir.is_some());
+    let over = write(d.path(), "over.v", &src(256));
+    let out = compile_args(&[&s(&over)], CompileStage::Mir);
+    assert_eq!(errors(&out), ["EL0405"], "{:?}", codes(&out));
+    assert!(out.mir.is_none());
+    assert_eq!(out.exit_code(), 1);
+}

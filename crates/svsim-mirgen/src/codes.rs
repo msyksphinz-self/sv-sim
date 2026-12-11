@@ -16,6 +16,9 @@ pub const EL0402: DiagCode = DiagCode("EL0402");
 pub const EL0403: DiagCode = DiagCode("EL0403");
 /// (警告) 待つ信号の無いイベント制御・`wait` (`wait (0)`、`@(1)` 等。§9.4.2、N-2)。プロセスは永久に待つ。
 pub const EL0404: DiagCode = DiagCode("EL0404");
+/// `fork` の入れ子が深すぎる ([`crate::stmt::MAX_FORK_NESTING`] 段まで。fork の子から親のフレームを
+/// たどる段数 (`AutoPlace::up` と検証器の env の鎖) が `u8` のため。§9.3.2。M1-T18-fix m-8)。
+pub const EL0405: DiagCode = DiagCode("EL0405");
 /// `` `unconnected_drive pull0/pull1`` の下のモジュールの未接続の入力ポート (§22.9。引き上げ・引き下げの
 /// 強さは M2)。
 pub const UN0401: DiagCode = DiagCode("UN0401");
@@ -33,7 +36,7 @@ pub const UN0407: DiagCode = DiagCode("UN0407");
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
-    EL0401, EL0402, EL0403, EL0404, UN0401, UN0405, UN0406, UN0407,
+    EL0401, EL0402, EL0403, EL0404, EL0405, UN0401, UN0405, UN0406, UN0407,
 ];
 
 #[cfg(test)]
