@@ -73,7 +73,12 @@
 | M1-T14b | MIR 生成 (1) インスタンス側 (波9、M1-T14b-fix 済み) | implementer | done |
 | M1-T14c | MIR 生成 (2) 本体側 (波10、M1-T14c-fix 済み) | implementer | done |
 | M1-T18 | driver の完成 (エラボ〜実行、cli run/elab/mir、コーパスの Elaborate/Simulate runner、:assert: 評価器)。T14c に配線済み、`svsim run` でソースから実行可、M1-T18-fix 済み | implementer | done |
-| M1-T19 | 設計集の差分テスト (波12) — レート制限で中断、worktree w12-t19 に途中成果 | implementer | doing |
+| M1-T19 | 設計集の差分テスト (波12) | implementer | done |
+| M1-T26 | known_diff の仕組み (V-ID 以外の理由、expected.svsim.txt) と 5 本の登録 | implementer | todo |
+| M1-T27 | sema: 非 ANSI ポートの integer/reg 再宣言の誤拒否 (ivtest 17 件)、`$clog2(8'bx)` の診断 (c10a) | implementer | todo |
+| M1-T28 | runtime: Active 領域の中の繰り返しの上限 (ivtest br1000 の Timeout)、V-28 の `$monitoron` の暫定値の見直し | implementer | todo |
+| M1-T29 | ivtest の CE を sv-sim が通す 32 件の調査 | implementer | todo |
+| M1-TR | M1 の受け入れ判定 (test-runner) | test-runner | todo |
 | M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
 | M1-TR | テスト実行 | test-runner | todo |
 
@@ -237,6 +242,7 @@
 | 2026-12-11 | T18 レビュー | 修正後承認。終了コード・段階の流れ・VCD・暦計算・スタック 32 MiB・panic 0 は問題なし。major: `:assert:` が実数・文字列を受けない (sv-tests の Unexpected 3 件の原因 → 実数と文字列を足す、plan §8.4 更新)、`-v`/`-y` のファイルを丸ごと下ろして入力と同名のモジュールで SM0006 (→ 未解決の名前だけ下ろす)、`--fuel` がフロントエンドと実行を兼ねる (→ run の `--fuel` は実行用、`--frontend-fuel` を新設)。V-58: ライブラリが入力の `timescale/マクロを引き継ぐか。V-59: -v と -y の探索順。fork の入れ子 256 段以上で DR0010 → mirgen で診断 | マネージャ |
 | 2026-12-11 | レート制限の自動再開 | ユーザの指示: 解除時刻に自動で再開する。停止の通知が遅れて届くので、03:00〜16:00 の毎時の定時ジョブで止まったエージェントを確かめて再開する | ユーザ |
 | 2026-12-12 | T18-fix | 取り込み済み。sv-tests 全件: 最終判定 AsExpected 206 / Unexpected 0 / Undetermined 822。段階判定 Preprocess 918/924、Parse 130/834、Elaborate 91/820、Simulate 25/307 (いずれも Unexpected 0)。S-1 129/154 (83.8%)。m1 部分集合の Elaborate 90/142、Simulate 25/58。実行時エラー (3) とログの誤りが重なれば 3 を返す | マネージャ |
+| 2026-12-12 | T19 | 取り込み済み。設計集: 6 順序で 35 一致・既知の差 5 (b1_recursive_func は設計側の時刻 0 の競合で順序依存、ほか 4 本は順序に依らない)、VCD 6 本一致。B-5/B-9/B-11 (100 万サイクル 0.67 秒)/B-12 (変異 240 件 panic 0) 合格。B-10 は CHK 全一致、差 2 件 (v28a: `$monitoron` 直後の表示 — sv-sim の方が §21.2.3 に合う可能性、c10a: `$clog2(8'bx)` の診断なし)。ivtest 全段: Preprocess 1754/1769、Parse 1671/1769、Elaborate 1134/1769、Simulate 1011/1518、Timeout 1 (br1000)、panic 0。設計集の b1_recursive_func・monitor_strobe の作り直しは Icarus の期待出力の再生成 (CI、プッシュが要る) を待つ | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
