@@ -326,6 +326,15 @@ pub enum RuntimeError {
         /// 上限。
         limit: u64,
     },
+    /// 同じスレッドを、同じ Active 領域の区切りの中で上限 (`--max-delta`) を超えて再実行した
+    /// (プロセスが Active 領域の中で互いに起こし合う 0 遅延のループ。コードは RT0002。M1-T28)。
+    /// 数え方は [`SchedState`] の `note_run` の説明 (plan.md §6.3)。
+    ActiveLimit {
+        /// 時刻。
+        time: SimTime,
+        /// 上限。
+        limit: u64,
+    },
     /// 呼び出しの深さが上限を超えた (R-7)。
     CallDepth {
         /// 上限。
@@ -362,7 +371,7 @@ impl RuntimeError {
     pub fn code(&self) -> DiagCode {
         match self {
             RuntimeError::Fuel => codes::RT0001,
-            RuntimeError::DeltaLimit { .. } => codes::RT0002,
+            RuntimeError::DeltaLimit { .. } | RuntimeError::ActiveLimit { .. } => codes::RT0002,
             RuntimeError::CallDepth { .. } => codes::RT0003,
             RuntimeError::Frame(_) => codes::RT0004,
             RuntimeError::PostponedStore { .. } => codes::RT0005,
@@ -380,6 +389,11 @@ impl fmt::Display for RuntimeError {
             RuntimeError::DeltaLimit { time, limit } => write!(
                 f,
                 "too many delta cycles at time {time} (--max-delta {limit}); zero-delay loop?"
+            ),
+            RuntimeError::ActiveLimit { time, limit } => write!(
+                f,
+                "a process was re-activated more than {limit} times in one Active region at time \
+                 {time} (--max-delta {limit}); zero-delay loop between processes?"
             ),
             RuntimeError::CallDepth { limit } => {
                 write!(f, "subroutine call depth exceeds --max-call-depth {limit}")

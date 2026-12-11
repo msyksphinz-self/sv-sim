@@ -15,6 +15,11 @@
 //!
 //! デルタ 1 回 = 同じ時刻のスロットで Inactive を Active に移した、または NBA を反映した 1 回
 //! (N-14)。上限 (`max_delta`) ちょうどまで許し、超えたら `RT` エラー (Q-7)。
+//!
+//! デルタが増えない Active 領域の中のループ (2 つの `always @*` が共有する変数を書き合って互いに
+//! 起こし合う等) は、スレッドごとの「再実行」の回数で止める (M1-T28)。区切り (スロットの開始か直前の
+//! デルタから次のデルタまでの Active 領域) の中で同じスレッドを 2 回目以降に実行するたびに 1 数え、
+//! `max_delta` ちょうどまで許し、超えたら `RT0002` ([`RuntimeError::ActiveLimit`])。
 
 use std::sync::Arc;
 
@@ -41,7 +46,8 @@ pub struct SimOptions {
     pub sched_order: SchedOrder,
     /// 燃料 (`--fuel`。backend が [`RtCtx::consume_fuel`] で使う)。`u64::MAX` は実質無制限。
     pub fuel: u64,
-    /// 同じ時刻のデルタの回数の上限 (`--max-delta`。既定 10^6)。
+    /// 同じ時刻のデルタの回数の上限 (`--max-delta`。既定 10^6)。同じ値を、1 つのスレッドが同じ
+    /// Active 領域の区切りの中で再実行される回数の上限にも使う (M1-T28。plan.md §6.3)。
     pub max_delta: u64,
     /// サブルーチンの呼び出しの深さの上限 (`--max-call-depth`。既定 10000)。
     pub max_call_depth: u32,
@@ -468,6 +474,8 @@ impl<B: Backend> Simulation<B> {
     fn run_slot(&mut self) -> Result<Option<ExitReason>, RuntimeError> {
         loop {
             while let Some(th) = self.sched.pop_active() {
+                // Active 領域の中で互いに起こし合うループの上限 (M1-T28)。
+                self.sched.note_run(th, self.opts.max_delta)?;
                 self.sched.current = th;
                 let s = {
                     let (mut cx, backend) = self.parts(CtxMode::Normal);

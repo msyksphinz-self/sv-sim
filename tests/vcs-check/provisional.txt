@@ -66,7 +66,7 @@ v26g | V-26 | CHK   | v,v_sv | 3 -3
 v26h | V-26 | NOEXP | v,v_sv | ?
 v27a | V-27 | CHK   | v,v_sv | a=1
 v27b | V-27 | CHK   | v,v_sv | fired=x
-v28a | V-28 | RAW   | v,v_sv | mon1 t=400 m=0 / mon1 t=401 m=3 / mon1 t=403 m=4 / mon2 t=406 n=0 / mon2 t=407 n=1
+v28a | V-28 | RAW   | v,v_sv | mon1 t=400 m=0 / mon1 t=401 m=3 / mon1 t=403 m=4 / mon1 t=405 m=4 / mon2 t=406 n=0 / mon2 t=407 n=1
 v29a | V-29 | CHK   | v,v_sv | a=H b=B c=B d=B
 v30a | V-30 | CHK   | v,v_sv | 05 03 10 ff
 v31a | V-31 | CHK   | v,v_sv | 1.600000 1.300000 1.000000

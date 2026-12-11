@@ -920,6 +920,7 @@ impl<B: Backend> Simulation<B> {
 pub struct SimOptions { pub sched_order: SchedOrder /* Fifo | Reverse、§6.5 */, pub fuel: u64, pub max_delta: u64,
                         pub max_call_depth: u32, pub max_frame_words: u64, pub max_time: Option<SimTime> }
 ```
+- **`max_delta` の 2 つの用途** (M1-T28): (1) 同じ時刻のデルタの回数 (N-14、§6.6) と、(2) 1 つのスレッドが同じ Active 領域の区切りの中で再実行される回数 (§6.3「Active 領域の中の再実行」) の両方の上限。どちらも上限ちょうどまで許し、+1 で `RT0002` (Q-7)。(2) は `RuntimeError::ActiveLimit { time, limit }` (コードは (1) の `DeltaLimit` と同じ `RT0002`、文言だけ違う)。
 - **値の型** (N-19。中身は T13 が決めて §6.2 の API とともに固定する): `ValueRef<'a> { ty: VType, words: &'a [u64] }`、`ValueMut<'a> { ty: VType, words: &'a mut [u64] }` は M0 のプレーン分離の配置のまま (4 値は aval/bval の 2 プレーン、2 値は 1 プレーン、実数は 1 ワード)。アリーナ上かフレーム上かは区別しない (呼ぶ側がスライスを渡す)。`SysArgValue<'a>` は `Value(ValueRef)` / `Str(&[u8])` (文字列リテラル) / `Scope { inst: InstId, scope: MirScopeId }` (スコープの引数。backend がインスタンスの参照を解決する。M1-T24) / `Sig { inst: InstId, sig: SignalId }` (信号の引数。`inst` は名前を引くインスタンス。M1-T24) / `Empty` (`$display(a,,b)` の空の引数) / `Out(usize)` (書き戻しの引数。`outs` の番号) / `Mem(SignalId)` (メモリ全体)。**書き戻しの引数** (M1-T23): backend は書き込み先の今の値を作業領域に読み、`SysOut { value: ValueMut, written: bool }` にして `outs` で渡す。runtime は書いたら `written = true` にし、backend は呼び出しの後で `written` のものだけを書き込み先に書き戻す (信号なら `store` と同じ意味。結果の `dst` より先)。メモリの引数は runtime が `store` で要素を書く。**名前とソースの表** (M1-T23): `Simulation::set_interner(Arc<Interner>)`/`set_source_map(Arc<SourceMap>)` で与える (表示にだけ使い、スナップショット・内容ハッシュに入らない)。与えなければ `sym#<番号>`、`file#<番号>@<バイト位置>`。`SysOutcome` は `Continue` / `Finish { verbosity }` / `Stop` / `Error(RuntimeError)`。
 - **Postponed での利用者関数の副作用** (N-7): 合成関数 (`SysArgs`) の本体の禁止事項は検証器 (§5.7) が見るが、そこから呼んだ利用者関数の中の NBA・`->ev` は実行時に到達しうる。上記のとおり `schedule_nba`/`trigger` は Postponed で `RT` エラーを返し、`$finish`/`$stop` は `FuncOutcome` で runtime に伝わる (runtime はそのスロットの残りの Postponed の処理をせずに終える。V-22 と同じ扱い)。
 - **システムタスクの委譲先** (N-9): `RtCtx::sys_task`/`sys_func`/`strobe`/`monitor` と Postponed の手順は、`svsim-runtime::systask` (T16 の担当) の関数に委譲する。委譲先のシグネチャ (`systask::run_postponed` 等) は `RtCtx`・`MirDesign` の型が決まった後でないと書けないので、T1 ではなく **T13 が `systask/mod.rs` にスタブとして確定**させ、T16 が中身を書く。
@@ -966,6 +967,8 @@ pub struct SchedState {
     postponed: Vec<(FuncId, InstId)>,                    // このスロットの $strobe (予約順)
     monitor: Option<MonitorState>,                       // (FuncId, InstId)、前回の値のワード列、on/off
     delta: u64,
+    phase: u64,                                          // Active 領域の区切りの番号 (スロットの開始とデルタごとに +1。M1-T28)
+    reruns: IndexVec<ThreadId, (u64, u64)>,              // (最後に実行した区切りの番号, その区切りの中の再実行の回数) (M1-T28)
 }
 #[derive(Clone)] pub struct WaitList { entries: Vec<WaitEntry>, dead: u32 }
 #[derive(Clone)] pub struct WaitEntry { th: ThreadId, gen: u64, edge: EdgeFilter }
@@ -975,6 +978,12 @@ pub struct SchedState {
   - **世代は ID の枠に持つ** (N-1): `gens` は `threads` と別の表で、スレッドが `Done` になって ID を返しても値を戻さず、同じ ID で作り直したスレッドは続きの値から使う。`Done` のときも `gens[th]` を 1 増やし、`registered` の各信号の `dead` を増やす。これで、終わったスレッドの古い登録が同じ ID の新しいスレッドを起こすことはない。`u64` なので一周しない (毎ナノ秒 1 回起きても 500 年以上)。v2 の `Thread.wait_gen: u32` は削除した。B-4 に「`@(a or b)` で `a` で起きて終わった fork の子の ID を再利用したスレッドが、`b` の変化で起きない」を入れる。
   - **詰め直し**: 登録を足すとき、または走査するときに `dead * 2 > entries.len()` かつ `entries.len() >= 8` なら、無効な登録を順序を保って取り除く (`retain`。`swap_remove` は使わない)。これで各リストの長さは「有効な登録の 2 倍 + 8」以下に保たれる。決定的。B-4 に「`always @(a or b)` で `a` だけが 10^5 回変化しても `b` のリストの長さが一定以下」を入れる。
 - **静的な感度**: `static_sens[sig]` の `ProcInstId` のスレッドを、まだ入っていなければ Active に入れる (`queued`)。起きたら `entry` から再実行する。
+- **Active 領域の中の再実行の上限** (M1-T28): 2 つの `always @*` が共有する変数 (ループ変数等) を書き合うと、互いを Active 領域の中で起こし続け、Inactive・NBA を経ないのでデルタ (N-14) が増えず `--max-delta` で止まらない (ivtest br1000。規格どおりなら止まらない設計で、§9.4.2.2 により `@*` は読んだ変数を全部含む)。これを次の数え方で止める。
+  - **区切り**: スロットの開始、または直前のデルタ (Inactive を移した・NBA を反映した) から次のデルタまでの Active 領域。`phase` はスロットの開始とデルタごとに 1 増える。
+  - **再実行**: Active から取り出したスレッドを `run_proc` に渡す前に、`reruns[th].0 == phase` (同じ区切りで既に実行した) なら `reruns[th].1` を 1 増やし、違えば `(phase, 0)` にする。`reruns[th].1 > max_delta` なら `RT0002` (`RuntimeError::ActiveLimit`)。ID を再利用したスレッドは `(0, 0)` から数える。
+  - **上限は `--max-delta` と同じ値** (既定 10^6)。根拠: (a) 「同じ時刻の中の 0 遅延の繰り返し」という同じ種類の暴走を 1 つのつまみで制御する。デルタの上限と同じく上限ちょうどまで許し +1 でエラー (Q-7)。(b) 正しい設計で 1 つのスレッドが 1 つの区切りの中で再実行されるのは、組み合わせ回路の伝搬の段数 (グリッチ) や 0 遅延のハンドシェイク・fork-join の回数ぶんで、10^6 よりずっと小さい。(c) 回数はスレッドごとなので、プロセスの数が多い設計 (ゲートレベル等) で 1 つの区切りの実行の合計が 10^6 を超えても誤検出しない。(d) br1000 の形 (1 回の実行が数十命令) は燃料 (コーパスの `SIM_FUEL` 10^8) より先にこの上限で止まる (リリースビルドで約 7 秒、2×10^6 回の実行)。
+  - **決定的**: 数えるのはスレッドの ID と区切りの番号だけで、時刻・取り出し方 (§6.5 規則 7) が同じなら同じ箇所で止まる。費用は実行 1 回ごとに表の 1 要素の比較と加算だけで、時刻・デルタごとに表を消さない (区切りの番号で古い値を無効にする)。スナップショットに含まれる。
+  - 1 つのスレッドが中断せずに回り続けるループ (`always begin x = ~x; end`) は再実行ではないので、従来どおり燃料で止まる。
 - **代入内遅延の NBA** (`a <= #d b`) は `future[now+d].nba` に入れ、そのスロットの NBA 領域で反映する。
 - **`$random` の seed** (引数が無い場合の内部 seed) はアリーナの隠し変数。`$monitor` の状態は `MonitorState` (ワード列) に持つ。
 - **すべて添字とワード列だけ**で、`Clone` を実装する。M4 はこれを `FrameArena`、`WordArena` と合わせて直列化してディスクに保存できる。
@@ -1347,7 +1356,7 @@ M0 の V-1〜V-18 (M0 plan §11) はそのまま有効。M1 で次を追加す�
 | V-25 | `-sverilog` なしで `.v` の SV キーワード (`reg logic;`) を識別子に使えるか、`-sverilog` ありの場合。**`-sverilog` なしで `.sv` のファイルを渡したとき SV として扱うか** (`+systemverilogext+` が要るか。R-33) | §3.1 (`.v` は 1364-2005: 使える。`-sverilog` または `.sv`/`.svh`: 1800-2023) | — | §3.1 |
 | V-26 | 実数の表示: `%f %e %g` (1e20, 0.1, -0.0, 1.0/3, 1e-7)、`%10.3f`、`%-10.3f`、書式なしの実数の表示、`%d` に実数を渡した場合 | C の printf と同じ。書式なしは `%g` 相当、`%d` は整数に丸める | — | §6.4 |
 | V-27 | 変数宣言の初期化子と `initial` の順序 (`reg a = 1; initial $display(a);`) | 初期化子が先 (§6.8) | — | §5.5 |
-| V-28 | `$monitor`: 同じ時刻に複数回変化した場合 (1 回だけ表示)、`$monitoroff`/`$monitoron` の直後の表示、`$monitor` を 2 回呼んだ場合 | §6.4 | — | §6.4 |
+| V-28 | `$monitor`: 同じ時刻に複数回変化した場合 (1 回だけ表示)、`$monitoroff`/`$monitoron` の直後の表示、`$monitor` を 2 回呼んだ場合 | §6.4。`$monitoron` は値が変わっていなくても、呼んだスロットの Postponed で 1 回表示する (M1-T28: §21.2.3 の「`$monitoron` の呼び出しは、値の変化の有無にかかわらず、呼んだ直後に表示を出す (監視の開始時の値を示すため)」に合わせて暫定を確定。tests/vcs-check の v28a は `mon1 t=405 m=4` を含む) | — | §6.4 |
 | V-29 | `case` の式と項目の幅が違う場合の拡張 (符号付きと符号なしの混在)、`case` の項目に X を含む場合 | §4.4 | — | §4.4 |
 | V-30 | ポート幅の不一致 (入力・出力ポートで実引数が広い/狭い) の拡張・切り詰めと警告、符号付きのポート | §5.6 (§23.3.3 に従う) | — | §5.6 |
 | V-31 | 遅延の丸め (`` `timescale 1ns/100ps`` で `#1.55`)、X/Z の遅延、負の遅延 (`#(-1)`) | 四捨五入、X/Z は 0、負は符号なしとして解釈 | — | §6.1 |

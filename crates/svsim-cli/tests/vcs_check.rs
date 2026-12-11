@@ -29,19 +29,11 @@ use std::time::Duration;
 use common::{RunOutput, copy_tree, repo_root, run_svsim_env};
 
 /// 暫定と違うことが分かっている項目 (項目 ID、理由)。一致するようになったら失敗にして消させる。
-const PENDING: &[(&str, &str)] = &[
-    (
-        "v28a",
-        "V-28 $monitoron: sv-sim prints `mon1 t=405 m=4` right after $monitoron at 405 although the \
-         value did not change since the last printed line; the provisional value (README §5, \
-         provisional.txt) says $monitoron does not print by itself (runtime systask, M1-T16)",
-    ),
-    (
-        "c10a",
-        "V-10 `localparam W10_P = $clog2(8'bx);` gives no diagnostic (provisional: a diagnostic on \
+const PENDING: &[(&str, &str)] = &[(
+    "c10a",
+    "V-10 `localparam W10_P = $clog2(8'bx);` gives no diagnostic (provisional: a diagnostic on \
          the W10-A line; sema constant evaluation, M1-T11/T12)",
-    ),
-];
+)];
 
 /// `provisional.txt` の 1 項目。
 struct Item {

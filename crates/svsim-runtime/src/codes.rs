@@ -9,6 +9,8 @@ use svsim_common::diag::DiagCode;
 /// 燃料 (命令数、`--fuel`) が尽きた (plan.md §6.6)。
 pub const RT0001: DiagCode = DiagCode("RT0001");
 /// 同じ時刻のデルタの回数が `--max-delta` を超えた (0 遅延の無限ループ。plan.md §6.6、N-14)。
+/// 1 つのスレッドが同じ Active 領域の区切りの中で `--max-delta` を超えて再実行された場合も同じコード
+/// (Active 領域の中で互いに起こし合うループ。plan.md §6.3、M1-T28)。
 pub const RT0002: DiagCode = DiagCode("RT0002");
 /// サブルーチンの呼び出しの深さが `--max-call-depth` を超えた (plan.md §5.4、R-7)。
 pub const RT0003: DiagCode = DiagCode("RT0003");

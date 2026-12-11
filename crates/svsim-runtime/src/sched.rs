@@ -219,6 +219,10 @@ pub struct SchedState {
     pub(crate) sys: SysState,
     /// 今の時刻のデルタの回数 (N-14)。
     pub(crate) delta: u64,
+    /// Active 領域の区切りの番号。スロットの開始とデルタ 1 回ごとに 1 増える (0 は使わない。M1-T28)。
+    pub(crate) phase: u64,
+    /// スレッドの ID の枠ごとの (最後に実行した区切りの番号, その区切りの中での再実行の回数) (M1-T28)。
+    pub(crate) reruns: IndexVec<ThreadId, (u64, u64)>,
     /// 残りの燃料。
     pub(crate) fuel: u64,
     /// 実行中のスレッド (無ければ [`ThreadId::NONE`])。
@@ -257,6 +261,8 @@ impl SchedState {
             monitor: None,
             sys: SysState::default(),
             delta: 0,
+            phase: 1,
+            reruns: IndexVec::new(),
             fuel,
             current: ThreadId::NONE,
             started: false,
@@ -348,11 +354,14 @@ impl SchedState {
     pub(crate) fn alloc_thread(&mut self, t: Thread) -> ThreadId {
         if let Some(th) = self.free_threads.pop() {
             self.threads[th] = Some(t);
+            // ID を再利用したスレッドは、前のスレッドの再実行の回数を引き継がない (M1-T28)。
+            self.reruns[th] = (0, 0);
             th
         } else {
             let th = self.threads.push(Some(t));
             self.gens.push(0);
             self.queued.push(false);
+            self.reruns.push((0, 0));
             th
         }
     }
@@ -550,6 +559,7 @@ impl SchedState {
         debug_assert!(self.active.is_empty() && self.inactive.is_empty() && self.nba.is_empty());
         self.now = t;
         self.delta = 0;
+        self.phase += 1;
         if let Some(slot) = self.future.remove(&t) {
             for th in slot.active {
                 // 予約の後に終わったスレッドは無い (Delay 中のスレッドは終わらない)。
@@ -567,6 +577,35 @@ impl SchedState {
         self.delta += 1;
         if self.delta > max_delta {
             return Err(RuntimeError::DeltaLimit {
+                time: self.now,
+                limit: max_delta,
+            });
+        }
+        self.phase += 1;
+        Ok(())
+    }
+
+    /// Active から取り出したスレッド `th` を実行する前に、今の Active 領域の区切りの中での再実行を
+    /// 数える (M1-T28)。
+    ///
+    /// 区切り = スロットの開始、または直前のデルタ ([`bump_delta`](Self::bump_delta)) から、次のデルタ
+    /// までの Active 領域。同じ区切りの中で同じスレッドを 2 回目以降に実行することを「再実行」と呼び、
+    /// スレッドごとに数える。再実行の回数が `max_delta` を超えたら `Err` (上限ちょうどまで許す。
+    /// `--max-delta` の境界 (Q-7) と同じ)。2 つの `always @*` が共有する変数を書き合って、Active 領域の
+    /// 中で互いに起こし合う 0 遅延のループ (§4.4.2.2 の Active 領域を出ない。デルタが増えない) を止める。
+    ///
+    /// 数え方はスレッドの ID と区切りの番号だけで決まるので決定的 (取り出し方 `--sched-order` を変えても、
+    /// ループの中の同じスレッドが上限に達する)。費用は実行 1 回ごとに表の 1 要素の比較と加算。
+    pub(crate) fn note_run(&mut self, th: ThreadId, max_delta: u64) -> Result<(), RuntimeError> {
+        let phase = self.phase;
+        let e = &mut self.reruns[th];
+        if e.0 != phase {
+            *e = (phase, 0);
+            return Ok(());
+        }
+        e.1 += 1;
+        if e.1 > max_delta {
+            return Err(RuntimeError::ActiveLimit {
                 time: self.now,
                 limit: max_delta,
             });
