@@ -16,6 +16,11 @@ svsim-driver.workspace = true
 [dev-dependencies]
 # 結合テストで一時ディレクトリに入力ファイルを作るため (workspace の既存の依存)
 tempfile.workspace = true
+# 差分テスト (diff_designs) の設計集の列挙・正規化・VCD の比較 (M1-T19)
+svsim-difftest.workspace = true
+# 決定性 (内容ハッシュ) とスナップショットのテストで Simulation を直接使う (M1-T19。B-5、B-9)
+svsim-runtime.workspace = true
+svsim-interp.workspace = true
 
 [lints]
 workspace = true
