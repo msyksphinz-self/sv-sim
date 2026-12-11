@@ -1200,10 +1200,11 @@ sv-tests の Simulate の判定は、出力の行の `:assert: (<式>)` を Pyth
 ```
 tests/designs/<name>/
   top.v (と他の .v)         自作の設計とテストベンチ (Verilog-2005 の範囲。競合なし)
-  meta.toml                 top、引数、known_diff = ["V-8"] 等 (verilator は予約欄)
+  meta.toml                 top、引数、known_diff = ["V-8"] 等 (verilator は予約欄。known_diff の ID の形は §9.3)
   expected.icarus.txt       Icarus 12.0 の出力 (CI の成果物から取り込む)
   expected.vcd.icarus       (VCD を比べる設計だけ)
-  expected.svsim.txt        (known_diff がある場合だけ。sv-sim の期待出力と、差の理由)
+  expected.svsim.txt        (known_diff がある場合だけ。sv-sim の期待出力。差の理由は meta.toml の known_diff_reason)
+  README.md (tests/designs 直下)  known_diff・order_dependent・終了コードの規則と、登録済みの既知の差の一覧
 ```
 - 最低 30 本 (受け入れ基準 DT-1/B-1)。カバーする内容: カウンタ (同期・非同期リセット、ロード付き)、同期 FIFO (メモリ配列、full/empty)、シフトレジスタ、LFSR、ALU (`case`)、優先エンコーダ (`casez`/`casex`)、FSM、`$readmemh` のメモリ、タスクでバスを駆動するテストベンチ、ブロッキングとノンブロッキングの使い分け (スワップ)、`#0`、実行時に 0 になる `#d` (R-14)、代入内遅延、名前付きイベント、`wait`、`@(a + b)` と `@(posedge a[i])` (B-2)、`fork`/`join`、`$monitor`/`$strobe` (引数が式のもの)、全表示書式と幅指定、実数演算と `%f %e %g` と `(i/j)+2.0` (R-13)、timescale の組み合わせと `%t`/`$timeformat`、パラメータの上書きと位置・名前のポート接続、ポート幅の不一致、下向きの階層参照と階層名でのタスク呼び出し、X の伝搬 (未初期化、`if`/`case` の X、`?:` の条件 X)、符号付き演算、シフト、範囲外の部分選択、0 除算、`repeat` の X、`@*` の組合せ回路 (左辺に変数の添字があるもの、R-27)、NBA の左辺の動的な添字 (R-27)、`$random(seed)`、`?:` の選ばれない枝と `&&` の短絡される右辺にある `$random` (N-3)、plusargs、属性付きの RTL (R-6)。
 - **B-1 の設計** (M1-R B-1、R-8。必須): (1) `return a + f(n-1);` 形の automatic の再帰関数、(2) 同じ automatic タスク (`repeat (n) @(posedge clk)` と代入内遅延を含む) を 2 つのプロセスから同時に呼ぶ、(3) static のタスクの中の `repeat` の回数と代入内遅延が呼び出しごとに別であること (2 プロセスから時刻をずらして呼ぶ)、(4) automatic タスクの中の `fork`/`join` を 2 プロセスから呼び、子が親の automatic 変数を読み書きする (Q-2。子どうしの同期は信号か名前付きイベントで行い、automatic 変数を `wait`/`@` で待たない: N-2 で M1 は `UN`)、(5) `?:` の条件が X で両方の枝に関数呼び出しがある。
@@ -1214,7 +1215,13 @@ tests/designs/<name>/
 - 標準出力を行ごとに比べる。比べる前に次の行を除く: Icarus の `VCD info: dumpfile ... opened for output.`、`<file>:<line>: $finish called at <t> (<unit>)`、`... $stop called at ...`、sv-sim の `$finish`/`$stop` の行。
 - 終了コードは比べない (Icarus の `vvp -n` と sv-sim で意味が違うため)。
 - VCD は、両方を解析して「信号の階層名 → (時刻、その時刻の最終値) の列」にして比べる (識別子コード、ヘッダ、`$dumpvars` の書き方の違いは無視)。
-- `known_diff` に VCS 確認リストの ID があれば、`expected.svsim.txt` と比べる。既知の差は §12 の表 (Icarus が規格と違う挙動: 例 V-8) に限る。
+- `known_diff` に ID があれば、`expected.svsim.txt` と比べる (M1-T26 のマネージャ決定)。ID は次のどれかの形に限る (`svsim-difftest` の `meta.rs` が検査する):
+  - `V-<番号>`: VCS 確認リスト (§12) の項目 (例 V-7、V-8、V-57)。表は固定せず、`V-` + 1 以上の 10 進数の形なら受ける。
+  - `PLAN:<節>`: 計画の決定による差 (例 `PLAN:5.4`)。
+  - `ICARUS:<種類>`: Icarus 側の未対応・誤り (例 `ICARUS:SORRY`)。
+  `known_diff_reason` (差の理由) は必須。`expected.svsim.txt` は release ビルドの `svsim run ... --sched-order=fifo` の標準出力そのもの (標準エラーは含めない) で、作るときに `expected.icarus.txt` との差が理由で説明できる差だけであることを人が確かめる。sv-sim の出力が `expected.icarus.txt` と一致するようになったら差分テストを失敗にして、`known_diff` を消させる。
+- 終了コード: `known_diff` の設計で `meta.toml` に `svsim_exit_code` を書いた場合だけ、fifo の実行の sv-sim の終了コードを比べる (実行時エラーで終わり、出力だけでは検査が弱い設計用)。
+- 実行順の依存: 設計側の競合と切り分け済みの設計は、`meta.toml` に `order_dependent = true` と `order_dependent_reason` を書いて、実行順の間の違いを許す (`known_diff` も必須)。その場合も各実行順の出力は `expected.svsim.txt` か `expected.icarus.txt` のどちらかと一致しなければならず、全順序で同じになったら失敗にする。規則の詳細と登録済みの一覧は `tests/designs/README.md`。
 - **逆順の検査**: 各設計を `--sched-order=fifo` と `--sched-order=reverse` で実行し、正規化した出力 (と VCD を比べる設計では VCD) が互いに同じであることを確かめる (R-10)。
 - 差分テストは `cargo test -p svsim-cli --test diff_designs` で走る (Icarus 不要)。
 

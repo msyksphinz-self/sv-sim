@@ -2,3 +2,6 @@
 top = "top"
 description = "$sformat with constant and variable formats, $swrite/$swriteb/$swriteh/$swriteo with format strings, $write line building"
 covers = ["sformat", "swrite", "write", "format-runtime"]
+# M1-T26: %No の幅の差 (M0 の規則。V-7 で VCS を確認する)。
+known_diff = ["V-7"]
+known_diff_reason = "%No with N larger than the automatic width (`%5o` of 12'o7654, IEEE 1800-2023 §21.2.1.3): sv-sim pads with zeros (M0 §3.9 rule 5, M0 Q-7: `%5h` -> 000xx; [o07654]), Icarus pads with spaces ([o 7654]). V-7 decides"

@@ -209,6 +209,19 @@ impl Design {
         }))
     }
 
+    /// Icarus の期待出力 (`expected.icarus.txt`) を、`known_diff` の有無に関係なく読む。無ければ `Ok(None)`。
+    ///
+    /// `known_diff` の設計で、sv-sim の出力が Icarus と一致するようになった (既知の差が要らなくなった)
+    /// ことを見つけるのと、`order_dependent` の設計で各実行順の出力を照合するのに使う。
+    pub fn icarus_expected(&self) -> Result<Option<NormalizedOutput>, DesignError> {
+        let p = self.dir.join(EXPECTED_ICARUS);
+        match fs::read_to_string(&p) {
+            Ok(t) => Ok(Some(normalize_output(&t))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(DesignError::Io(p, e)),
+        }
+    }
+
     /// 期待の VCD (`expected.vcd.icarus`) のパス。`meta.vcd` が無い設計か、ファイルが無ければ `None`。
     pub fn expected_vcd_path(&self) -> Option<PathBuf> {
         self.meta.vcd.as_ref()?;
@@ -284,7 +297,7 @@ mod tests {
         assert!(load(&bad).is_err());
     }
 
-    /// TC39 known_diff: `known_diff = ["V-8"]` の設計は expected.svsim.txt と比べる (理由付き)。
+    /// TC39 known_diff: `known_diff = ["V-8"]` (M1-T26 以降は `PLAN:`・`ICARUS:` の形も) の設計は expected.svsim.txt と比べる (理由付き)。
     #[test]
     fn expected_selection() {
         let t = TempDir::new("expected");
@@ -320,6 +333,11 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(des.expected_vcd_path(), None);
+        // known_diff があっても Icarus の期待出力は別に読める (M1-T26)
+        assert_eq!(
+            des.icarus_expected().unwrap().unwrap().lines,
+            vec!["a".to_owned()]
+        );
     }
 
     #[test]

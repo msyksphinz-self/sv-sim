@@ -2,3 +2,6 @@
 top = "top"
 description = "$monitor with expression arguments and $strobe with expression arguments versus $display and NBAs"
 covers = ["monitor-expression", "strobe-expression", "postponed-region"]
+# M1-T26: Icarus 側の未対応 ($monitor/$strobe の引数の式)。
+known_diff = ["ICARUS:SORRY"]
+known_diff_reason = "Icarus 12 does not support expression arguments of $monitor/$strobe (IEEE 1800-2023 §21.2.2, §21.2.3): expected.icarus.txt contains only 'SORRY' lines and no simulation output, so it is not a valid reference. expected.svsim.txt is the sv-sim output, checked by hand against the comments in top.v (Postponed-region values, one line per time step, NBA values seen by $strobe)"

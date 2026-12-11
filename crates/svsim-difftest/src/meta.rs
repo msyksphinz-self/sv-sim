@@ -7,8 +7,11 @@
 //! defines = ["DEPTH=8"]             # 任意。iverilog の -D / sv-sim の +define+
 //! plusargs = ["+seed=3"]            # 任意。実行時の引数 (各要素は '+' で始まる)
 //! vcd = "dump.vcd"                  # 任意。設計が $dumpfile で書く VCD (比べる設計だけ)
-//! known_diff = ["V-8"]              # 任意。Icarus と sv-sim の既知の差 (§12 の ID だけ)
+//! known_diff = ["V-8"]              # 任意。Icarus と sv-sim の既知の差 (ID の形は [`check_known_diff_id`])
 //! known_diff_reason = "..."         # known_diff があるとき必須。差の理由
+//! svsim_exit_code = 3               # 任意 (known_diff があるときだけ)。fifo で実行した sv-sim の終了コード
+//! order_dependent = true            # 任意。--sched-order で出力が変わることを許す (設計側の競合)
+//! order_dependent_reason = "..."    # order_dependent = true のとき必須。理由
 //! covers = ["fifo", "readmemh"]     # 任意。§9.2 のカバー一覧のどれを含むか (TC38 の表用)
 //! b1 = 1                            # 任意。§9.2 の B-1 の必須設計の番号 (1〜5)
 //! timeout_sec = 60                  # 任意。1 回の実行の制限時間 (既定 60 秒)
@@ -21,10 +24,44 @@ use std::fmt;
 
 use serde::Deserialize;
 
-/// `known_diff` に書いてよい VCS 確認リストの ID (plan.md §12 のうち、Icarus が規格と違う挙動の項目)。
+/// `known_diff` の ID の形 (plan.md §9.3、M1-T26 のマネージャ決定)。どれか 1 つに当てはまること。
 ///
-/// 現時点では V-8 (条件が X の `?:` で両側が z、§11.4.11) だけ。増やすときは plan.md §12 と合わせる。
-pub const KNOWN_DIFF_IDS: &[&str] = &["V-8"];
+/// - `V-<番号>`: VCS 確認リスト (plan.md §12) の項目 (例 `V-8`、`V-57`)。番号は 1 以上の 10 進数
+///   (先頭の 0 は不可)。表を固定せず、形だけを見る。
+/// - `PLAN:<節>`: 計画の決定による差 (例 `PLAN:5.4`)。節は数字を `.` で区切ったもの。
+/// - `ICARUS:<種類>`: Icarus 側の未対応・誤り (例 `ICARUS:SORRY`)。種類は英大文字・数字・`_`・`-`
+///   (先頭は英大文字)。
+pub fn check_known_diff_id(id: &str) -> Result<(), String> {
+    let ok = if let Some(n) = id.strip_prefix("V-") {
+        is_positive_decimal(n)
+    } else if let Some(sec) = id.strip_prefix("PLAN:") {
+        !sec.is_empty() && sec.split('.').all(is_positive_decimal_or_zero)
+    } else if let Some(kind) = id.strip_prefix("ICARUS:") {
+        let mut it = kind.chars();
+        it.next().is_some_and(|c| c.is_ascii_uppercase())
+            && it.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == '-')
+    } else {
+        false
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "known_diff `{id}` must be `V-<number>` (plan.md §12), `PLAN:<section>` (e.g. PLAN:5.4) \
+             or `ICARUS:<KIND>` (e.g. ICARUS:SORRY)"
+        ))
+    }
+}
+
+/// `[1-9][0-9]*`。
+fn is_positive_decimal(s: &str) -> bool {
+    !s.starts_with('0') && is_positive_decimal_or_zero(s)
+}
+
+/// `0` か `[1-9][0-9]*`。
+fn is_positive_decimal_or_zero(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'))
+}
 
 /// 既定の実行の制限時間 (秒)。
 pub const DEFAULT_TIMEOUT_SEC: u64 = 60;
@@ -50,12 +87,24 @@ pub struct Meta {
     /// 設計が書く VCD のファイル名 (設計のディレクトリからの相対パス)。
     #[serde(default)]
     pub vcd: Option<String>,
-    /// 既知の差 (VCS 確認リストの ID)。空でなければ `expected.svsim.txt` と比べる。
+    /// 既知の差の ID ([`check_known_diff_id`] の形)。空でなければ `expected.svsim.txt` と比べる。
     #[serde(default)]
     pub known_diff: Vec<String>,
     /// 既知の差の理由。
     #[serde(default)]
     pub known_diff_reason: Option<String>,
+    /// `--sched-order=fifo` で実行した sv-sim の終了コード (`known_diff` があるときだけ書ける)。
+    /// 書けば差分テストが比べる (`expected.svsim.txt` が空のときなど、出力だけでは弱い場合に使う)。
+    #[serde(default)]
+    pub svsim_exit_code: Option<u8>,
+    /// 実行順 (`--sched-order`) で出力が変わることを許すか (設計側の競合で、切り分け済みのもの)。
+    /// 許す場合も、各実行順の出力は期待出力 (`expected.svsim.txt` か `expected.icarus.txt`) の
+    /// どれかと一致しなければならない。
+    #[serde(default)]
+    pub order_dependent: bool,
+    /// `order_dependent` の理由。
+    #[serde(default)]
+    pub order_dependent_reason: Option<String>,
     /// §9.2 のカバー一覧のうち、この設計が含むもの (自由記述のタグ)。
     #[serde(default)]
     pub covers: Vec<String>,
@@ -129,11 +178,11 @@ impl Meta {
             check_relative(v, "vcd")?;
         }
         for id in &self.known_diff {
-            if !KNOWN_DIFF_IDS.contains(&id.as_str()) {
-                return bad(format!(
-                    "known_diff `{id}` is not an ID of plan.md §12 (allowed: {})",
-                    KNOWN_DIFF_IDS.join(", ")
-                ));
+            check_known_diff_id(id).map_err(MetaError::Invalid)?;
+        }
+        for (i, id) in self.known_diff.iter().enumerate() {
+            if self.known_diff[..i].contains(id) {
+                return bad(format!("known_diff `{id}` is listed twice"));
             }
         }
         let has_reason = self
@@ -145,6 +194,27 @@ impl Meta {
         }
         if self.known_diff.is_empty() && self.known_diff_reason.is_some() {
             return bad("known_diff_reason without known_diff".into());
+        }
+        if self.svsim_exit_code.is_some() && self.known_diff.is_empty() {
+            return bad(
+                "svsim_exit_code needs known_diff (it checks expected.svsim.txt runs)".into(),
+            );
+        }
+        let has_order_reason = self
+            .order_dependent_reason
+            .as_deref()
+            .is_some_and(|r| !r.trim().is_empty());
+        if self.order_dependent && !has_order_reason {
+            return bad("order_dependent = true needs a non-empty order_dependent_reason".into());
+        }
+        if self.order_dependent && self.known_diff.is_empty() {
+            // fifo の出力が Icarus と一致する設計なら、他の順序の出力の照合先が無い
+            return bad(
+                "order_dependent needs known_diff (expected.svsim.txt is the fifo output)".into(),
+            );
+        }
+        if !self.order_dependent && self.order_dependent_reason.is_some() {
+            return bad("order_dependent_reason without order_dependent = true".into());
         }
         if let Some(n) = self.b1
             && !(1..=5).contains(&n)
@@ -241,12 +311,105 @@ anything = 1
         assert!(matches!(Meta::parse(""), Err(MetaError::Parse(_))));
     }
 
-    /// TC39: §12 に無い ID は設定の誤り。
+    /// TC39 (M1-T26 の決定で拡張): known_diff の ID は `V-<番号>`・`PLAN:<節>`・`ICARUS:<種類>` の形。
     #[test]
-    fn known_diff_must_be_listed_in_plan_section_12() {
-        let e = Meta::parse("top = \"t\"\nknown_diff = [\"V-7\"]\nknown_diff_reason = \"r\"\n")
+    fn known_diff_id_forms() {
+        for id in [
+            "V-1",
+            "V-7",
+            "V-8",
+            "V-57",
+            "V-100",
+            "PLAN:5",
+            "PLAN:5.4",
+            "PLAN:10.2.3",
+            "ICARUS:SORRY",
+            "ICARUS:BUG_12",
+            "ICARUS:X-PROP",
+        ] {
+            assert_eq!(check_known_diff_id(id), Ok(()), "{id}");
+            let m = Meta::parse(&format!(
+                "top = \"t\"\nknown_diff = [\"{id}\"]\nknown_diff_reason = \"r\"\n"
+            ))
+            .unwrap();
+            assert_eq!(m.known_diff, [id]);
+        }
+        for id in [
+            "",
+            "V-",
+            "V-0",
+            "V-08",
+            "V-8a",
+            "v-8",
+            "V8",
+            "V-+8",
+            "PLAN:",
+            "PLAN:5.",
+            "PLAN:.4",
+            "PLAN:5..4",
+            "PLAN:05",
+            "PLAN:a",
+            "plan:5.4",
+            "ICARUS:",
+            "ICARUS:sorry",
+            "ICARUS:1X",
+            "ICARUS:SO RRY",
+            "Icarus SORRY",
+            "plan §5.4",
+            "R-10",
+        ] {
+            assert!(check_known_diff_id(id).is_err(), "accepted: {id:?}");
+            let e = Meta::parse(&format!(
+                "top = \"t\"\nknown_diff = [\"{id}\"]\nknown_diff_reason = \"r\"\n"
+            ))
             .unwrap_err();
-        assert!(e.to_string().contains("V-7"), "{e}");
+            assert!(matches!(e, MetaError::Invalid(_)), "{id:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn known_diff_duplicate_is_error() {
+        assert!(
+            Meta::parse(
+                "top = \"t\"\nknown_diff = [\"V-7\", \"V-7\"]\nknown_diff_reason = \"r\"\n"
+            )
+            .is_err()
+        );
+        let m = Meta::parse(
+            "top = \"t\"\nknown_diff = [\"V-7\", \"PLAN:5.4\"]\nknown_diff_reason = \"r\"\n",
+        )
+        .unwrap();
+        assert_eq!(m.known_diff.len(), 2);
+    }
+
+    /// 終了コードと順序依存の印 (M1-T26)。
+    #[test]
+    fn exit_code_and_order_dependent() {
+        let m = Meta::parse(
+            "top = \"t\"\nknown_diff = [\"V-57\"]\nknown_diff_reason = \"r\"\nsvsim_exit_code = 3\n\
+             order_dependent = true\norder_dependent_reason = \"race at time 0\"\n",
+        )
+        .unwrap();
+        assert_eq!(m.svsim_exit_code, Some(3));
+        assert!(m.order_dependent);
+        let m = Meta::parse("top = \"t\"\n").unwrap();
+        assert_eq!(m.svsim_exit_code, None);
+        assert!(!m.order_dependent);
+        for text in [
+            // svsim_exit_code は known_diff の設計だけ
+            "top = \"t\"\nsvsim_exit_code = 0",
+            // 範囲外
+            "top = \"t\"\nknown_diff = [\"V-7\"]\nknown_diff_reason = \"r\"\nsvsim_exit_code = 256",
+            "top = \"t\"\nknown_diff = [\"V-7\"]\nknown_diff_reason = \"r\"\nsvsim_exit_code = -1",
+            // 理由が要る
+            "top = \"t\"\norder_dependent = true",
+            "top = \"t\"\norder_dependent = true\norder_dependent_reason = \"r\"",
+            "top = \"t\"\nknown_diff = [\"V-57\"]\nknown_diff_reason = \"r\"\norder_dependent = true\norder_dependent_reason = \" \"",
+            "top = \"t\"\norder_dependent_reason = \"r\"",
+            "top = \"t\"\norder_dependent = false\norder_dependent_reason = \"r\"",
+        ] {
+            assert!(Meta::parse(text).is_err(), "accepted: {text}");
+        }
     }
 
     #[test]

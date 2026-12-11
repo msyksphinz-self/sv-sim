@@ -11,9 +11,15 @@
 //! 2. **実行順の比較** (§6.5 規則 7、Q-11、B-5): fifo・reverse・shuffle:<seed> (seed は
 //!    [`SHUFFLE_SEEDS`] = 1, 2, 3, 0xdeadbeef) の正規化した出力 (と VCD) が全部同じこと。違えば
 //!    「競合の疑い」として失敗にする (設計側の競合か sv-sim の誤りかは人が切り分ける)。
-//! 3. **未登録の既知の差** ([`PENDING_KNOWN_DIFF`]): Icarus と出力が違うことが分かっていて、
-//!    まだ `meta.toml` の `known_diff` に書けないもの (理由は表の doc)。不一致を許し、理由を表示する。
-//!    一致するようになったら表から消すよう、失敗にする。
+//! 3. **既知の差** (`meta.toml` の `known_diff`、M1-T26): fifo の出力を `expected.svsim.txt` と比べ、
+//!    `svsim_exit_code` があれば fifo の終了コードも比べる。fifo の出力が `expected.icarus.txt` と
+//!    一致するようになったら、`known_diff` を消すよう失敗にする。
+//! 4. **実行順の依存を許す設計** (`meta.toml` の `order_dependent = true`、設計側の競合で切り分け済み):
+//!    実行順の間の違いを許すが、各実行順の出力は `expected.svsim.txt` か `expected.icarus.txt` の
+//!    どちらかと一致しなければならない。全実行順で同じになったら、印を消すよう失敗にする。
+//!
+//! 終了コードは、`svsim_exit_code` を書いた設計の fifo の実行だけで比べる (Icarus の終了コードとは
+//! 比べない。plan.md §9.3)。panic と制限時間切れは、どの設計・どの実行順でも失敗にする。
 //!
 //! 実行は設計ごと・順序ごとに新しい一時ディレクトリに設計を写して行う (`$readmemh` の相対パス、
 //! `$dumpfile` の出力先がそこになる)。`tests/designs` の中にはファイルを作らない。
@@ -34,75 +40,6 @@ use svsim_difftest::vcd::{VcdTrace, compare_vcd, parse_vcd};
 
 use common::{RunOutput, all_designs, par_map, run_design};
 
-/// Icarus と違うことが分かっていて、まだ `meta.toml` の `known_diff` に書けない設計。
-///
-/// `meta.toml` の `known_diff` は `svsim-difftest` の検査 (`KNOWN_DIFF_IDS`、plan.md §12) で
-/// V-8 しか受け付けず、他の ID を書くと `meta.toml` の誤りになって CI の `icarus-golden` も落ちる。また
-/// `known_diff` の設計は `expected.svsim.txt` と比べる規則 (§9.3) だが、その期待出力はまだ無い。
-/// そのため ID の登録 (plan.md §12 と `KNOWN_DIFF_IDS`) と `expected.svsim.txt` の作成をマネージャが
-/// 決めるまで、ここで不一致を許す (M1-T19 の報告を参照)。
-///
-/// 理由は STATUS の決定事項ログ (2026-12-06 M1-T16 既知の差、2026-12-11 T14c/T14c レビュー) による。
-struct PendingDiff {
-    /// 設計名。
-    design: &'static str,
-    /// 提案する ID (plan.md §12 に登録する候補)。
-    id: &'static str,
-    /// 差の理由。
-    reason: &'static str,
-    /// 実行順で出力が変わることも許すか (設計側の競合と切り分け済みのもの)。その理由。
-    order_race: Option<&'static str>,
-}
-
-const PENDING_KNOWN_DIFF: &[PendingDiff] = &[
-    PendingDiff {
-        design: "b1_recursive_func",
-        id: "V-57",
-        reason: "time-0 race in the design: `assign wfact = fact(k);` with `reg [3:0] k;` (no \
-                 initializer) is evaluated before the initial block sets k (plan §6.5 rule 1: \
-                 continuous assignments start first), so fact(X) recurses until the call-depth limit \
-                 (RT0003, exit 3). Icarus runs the initial block first. V-57: does VCS evaluate \
-                 continuous assignments at time 0 before initial blocks?",
-        order_race: Some(
-            "design race at time 0 (§4.7: the order of the continuous assignment and the initial \
-             block is not defined); reverse, shuffle:1 and shuffle:2 run the initial block first and \
-             match Icarus. Fix in the design: `reg [3:0] k = 4'd0;` (needs regenerating the Icarus \
-             output)",
-        ),
-    },
-    PendingDiff {
-        design: "b1_static_task_repeat",
-        id: "plan §5.4",
-        reason: "plan §5.4 decision: the right-hand value of an intra-assignment delay \
-                 (`sres = #(d) tag*100 + n;`) and the repeat count in a static task are kept per call; \
-                 Icarus keeps one copy per task, so the second overlapping call overwrites the first \
-                 call's pending value (Icarus 8: sres=202, sv-sim 8: sres=101, §9.4.5)",
-        order_race: None,
-    },
-    PendingDiff {
-        design: "display_formats",
-        id: "V-7",
-        reason: "%Nh/%Nb with N smaller than the automatic width (`%2h` of a 32-bit value, `%3b`): \
-                 sv-sim pads the minimal digits to N (M0 §3.9 rule 5, M0 Q-8), Icarus prints the \
-                 automatic width (00000011). V-7 (VCS check) decides",
-        order_race: None,
-    },
-    PendingDiff {
-        design: "sformat_swrite",
-        id: "V-7",
-        reason: "%No with N larger than the automatic width (`%5o` of 12'o7654): sv-sim pads with \
-                 zeros (M0 §3.9 rule 5, M0 Q-7: `%5h` -> 000xx), Icarus pads with spaces. V-7 decides",
-        order_race: None,
-    },
-    PendingDiff {
-        design: "monitor_strobe",
-        id: "Icarus SORRY",
-        reason: "the expected output contains Icarus 'SORRY' lines ($monitor with expression \
-                 arguments is not supported by Icarus), so the Icarus output is not a valid reference",
-        order_race: None,
-    },
-];
-
 /// 設計の 1 つの実行順での結果。
 struct OrderResult {
     order: SchedOrder,
@@ -121,8 +58,10 @@ struct DesignResult {
     order_problems: Vec<String>,
     /// 致命的な問題 (panic、制限時間)。既知の差でも許さない。
     fatal: Vec<String>,
-    /// 未登録の既知の差の項目。
-    pending: Option<&'static PendingDiff>,
+    /// 実行順の依存を許した (order_dependent) 場合の、実行順ごとの一致先の説明。
+    order_notes: Vec<String>,
+    /// `known_diff` の設計か。
+    known_diff: bool,
     /// 期待の VCD を比べたか。
     vcd_compared: bool,
 }
@@ -206,6 +145,34 @@ fn check_design(d: &Design) -> DesignResult {
         }
     }
 
+    // 3. 既知の差 (known_diff): 終了コードと、Icarus と一致するようになったか
+    let known_diff = !d.meta.known_diff.is_empty();
+    let icarus = match d.icarus_expected() {
+        Ok(x) => x,
+        Err(e) => {
+            expected_problems.push(format!("cannot read expected.icarus.txt: {e}"));
+            None
+        }
+    };
+    if let Some(code) = d.meta.svsim_exit_code
+        && base.out.code != Some(i32::from(code))
+    {
+        expected_problems.push(format!(
+            "exit code {:?} differs from svsim_exit_code = {code} (stderr: {})",
+            base.out.code,
+            base.out.stderr_head(5)
+        ));
+    }
+    if known_diff
+        && let Some(ic) = &icarus
+        && compare_lines(ic, &base.output).is_none()
+    {
+        expected_problems.push(format!(
+            "now matches expected.icarus.txt; remove known_diff {} from meta.toml",
+            d.meta.known_diff.join(",")
+        ));
+    }
+
     // 2. 実行順の比較 (§6.5 規則 7、Q-11)
     let order_runs: Vec<OrderRun> = runs
         .iter()
@@ -215,19 +182,60 @@ fn check_design(d: &Design) -> DesignResult {
             vcd: r.vcd.as_ref().and_then(|v| v.as_ref().ok().cloned()),
         })
         .collect();
-    let order_problems = compare_orders(&order_runs)
+    let mut order_problems: Vec<String> = compare_orders(&order_runs)
         .into_iter()
         .map(|s| s.to_string())
         .collect();
+    let mut order_notes = Vec::new();
+    if d.meta.order_dependent {
+        // 4. 順序の依存を許す設計: 違いは許すが、各実行順は期待出力のどれかと一致すること
+        let svsim_exp = match d.expected() {
+            Ok(Some(e @ Expected::KnownDiff { .. })) => Some(e.output().clone()),
+            _ => None,
+        };
+        let mut unexplained = Vec::new();
+        for r in &runs {
+            let which = if svsim_exp
+                .as_ref()
+                .is_some_and(|e| compare_lines(e, &r.output).is_none())
+            {
+                "expected.svsim.txt"
+            } else if icarus
+                .as_ref()
+                .is_some_and(|e| compare_lines(e, &r.output).is_none())
+            {
+                "expected.icarus.txt"
+            } else {
+                unexplained.push(r.order.to_string());
+                "NONE"
+            };
+            order_notes.push(format!("{}={which}", r.order));
+        }
+        if order_problems.is_empty() {
+            order_problems.push(
+                "order_dependent = true but every --sched-order gives the same output; remove \
+                 order_dependent from meta.toml"
+                    .into(),
+            );
+        } else if unexplained.is_empty() {
+            order_problems.clear();
+        } else {
+            order_problems.push(format!(
+                "order_dependent: the output of {} matches neither expected.svsim.txt nor \
+                 expected.icarus.txt",
+                unexplained.join(", ")
+            ));
+        }
+    }
 
-    let pending = PENDING_KNOWN_DIFF.iter().find(|p| p.design == d.name);
     DesignResult {
         name: d.name.clone(),
         runs,
         expected_problems,
         order_problems,
         fatal,
-        pending,
+        order_notes,
+        known_diff,
         vcd_compared,
     }
 }
@@ -265,17 +273,16 @@ fn designs_match_expected_in_every_order() {
     for r in &results {
         let exp_ok = r.expected_problems.is_empty();
         let ord_ok = r.order_problems.is_empty();
-        let status = match (exp_ok, r.pending) {
-            (true, None) => {
+        let status = match (exp_ok, r.known_diff) {
+            (true, false) => {
                 n_match += 1;
                 "MATCH"
             }
-            (false, Some(_)) => {
+            (true, true) => {
                 n_known += 1;
                 "KNOWN-DIFF"
             }
-            (true, Some(_)) => "XPASS",
-            (false, None) => "DIFF",
+            (false, _) => "DIFF",
         };
         if r.vcd_compared && exp_ok {
             n_vcd += 1;
@@ -285,23 +292,40 @@ fn designs_match_expected_in_every_order() {
             .iter()
             .map(|x| format!("{:.2}", x.out.elapsed.as_secs_f64()))
             .collect();
+        let order_state = match (ord_ok, r.order_notes.is_empty()) {
+            (true, true) => "same",
+            (true, false) => "allowed",
+            (false, _) => "DIFFER",
+        };
         let _ = writeln!(
             table,
             "  {:<26} {:<10} orders={} vcd={} exit={:?} time[s]={}",
             r.name,
             status,
-            if ord_ok { "same" } else { "DIFFER" },
+            order_state,
             if r.vcd_compared { "yes" } else { "-" },
             r.runs[0].out.code,
             times.join("/")
         );
-        if let Some(p) = r.pending {
-            let _ = writeln!(table, "      known diff (pending {}): {}", p.id, p.reason);
-            if let Some(why) = p.order_race
-                && !ord_ok
-            {
-                let _ = writeln!(table, "      order-dependent (allowed): {why}");
-            }
+        let d = designs
+            .iter()
+            .find(|d| d.name == r.name)
+            .expect("result of a selected design");
+        if r.known_diff {
+            let _ = writeln!(
+                table,
+                "      known diff {}: {}",
+                d.meta.known_diff.join(","),
+                d.meta.known_diff_reason.as_deref().unwrap_or_default()
+            );
+        }
+        if d.meta.order_dependent {
+            let _ = writeln!(
+                table,
+                "      order-dependent (allowed; {}): {}",
+                r.order_notes.join(" "),
+                d.meta.order_dependent_reason.as_deref().unwrap_or_default()
+            );
         }
         for p in &r.expected_problems {
             let _ = writeln!(table, "      {p}");
@@ -312,20 +336,12 @@ fn designs_match_expected_in_every_order() {
         if !r.fatal.is_empty() {
             failures.push(format!("{}: {}", r.name, r.fatal.join("; ")));
         }
-        match (exp_ok, r.pending) {
-            (false, None) => {
-                failures.push(format!("{}: {}", r.name, r.expected_problems.join("; ")))
-            }
-            (true, Some(p)) => failures.push(format!(
-                "{}: now matches the expected output; remove it from PENDING_KNOWN_DIFF ({})",
-                r.name, p.id
-            )),
-            _ => {}
+        if !exp_ok {
+            failures.push(format!("{}: {}", r.name, r.expected_problems.join("; ")));
         }
-        let race_allowed = r.pending.is_some_and(|p| p.order_race.is_some());
-        if !ord_ok && !race_allowed {
+        if !ord_ok {
             failures.push(format!(
-                "{}: output depends on --sched-order (race suspected): {}",
+                "{}: output depends on --sched-order: {}",
                 r.name,
                 r.order_problems.join("; ")
             ));
@@ -351,21 +367,29 @@ fn designs_match_expected_in_every_order() {
     );
 }
 
-/// 未登録の既知の差の表が設計集の実在の設計だけを指すこと、提案 ID と理由が空でないこと。
+/// M1-T26: 既知の差 (`known_diff`) の設計が `expected.svsim.txt` を持ち (読み込み時にも検査する)、
+/// T19 で見つけた 5 本が決定どおりの ID で登録されていること。
 #[test]
-fn pending_known_diff_table_is_consistent() {
-    let names: Vec<String> = all_designs().into_iter().map(|d| d.name).collect();
-    for p in PENDING_KNOWN_DIFF {
-        assert!(
-            names.iter().any(|x| x == p.design),
-            "{} is not a design",
-            p.design
-        );
-        assert!(
-            !p.id.is_empty() && !p.reason.trim().is_empty(),
-            "{}",
-            p.design
-        );
+fn known_diff_designs_are_registered() {
+    let ds = all_designs();
+    for d in &ds {
+        if !d.meta.known_diff.is_empty() {
+            assert!(
+                matches!(d.expected(), Ok(Some(Expected::KnownDiff { .. }))),
+                "{}: expected.svsim.txt",
+                d.name
+            );
+        }
+    }
+    for (name, id) in [
+        ("b1_recursive_func", "V-57"),
+        ("b1_static_task_repeat", "PLAN:5.4"),
+        ("display_formats", "V-7"),
+        ("sformat_swrite", "V-7"),
+        ("monitor_strobe", "ICARUS:SORRY"),
+    ] {
+        let d = ds.iter().find(|d| d.name == name).expect(name);
+        assert_eq!(d.meta.known_diff, [id], "{name}");
     }
 }
 

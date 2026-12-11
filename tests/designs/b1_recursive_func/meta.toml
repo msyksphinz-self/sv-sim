@@ -3,3 +3,9 @@ top = "top"
 description = "B-1 (1): automatic recursive functions (f = n + f(n-1), f = f(n-1) + n, locals, mutual recursion)"
 covers = ["b1-recursive-function", "function-automatic", "continuous-assign"]
 b1 = 1
+# M1-T26: Icarus との既知の差 (V-57) と、設計側の時刻 0 の競合による実行順の依存。
+known_diff = ["V-57"]
+known_diff_reason = "time-0 race in the design: `assign wfact = fact(k);` with `reg [3:0] k;` (no initializer) is evaluated before the initial block sets k (plan §6.5 rule 1: continuous assignments start first), so fact(X) recurses until the call-depth limit (RT0003, exit 3) and nothing is printed. Icarus runs the initial block first. V-57: does VCS evaluate continuous assignments at time 0 before initial blocks?"
+svsim_exit_code = 3
+order_dependent = true
+order_dependent_reason = "design race at time 0 (IEEE 1800-2023 §4.7: the order of the continuous assignment and the initial block is not defined); reverse, shuffle:1 and shuffle:2 run the initial block first and match expected.icarus.txt, fifo, shuffle:3 and shuffle:0xdeadbeef match expected.svsim.txt. Fix in the design: `reg [3:0] k = 4'd0;` (needs regenerating the Icarus output)"
