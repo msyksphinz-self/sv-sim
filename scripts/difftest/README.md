@@ -135,6 +135,6 @@ gh api -X POST repos/{owner}/{repo}/actions/runs/<run_id>/cancel
 - 終了コードは比べない。
 - VCD は「信号の階層名 → (時刻、その時刻の最終値) の列」で比べる (識別子コード・ヘッダ・`$dumpvars` の書き方・
   同じ時刻のグリッチ・先頭の 0 の省略・`$timescale` の書き方は無視)。
-- `known_diff = ["V-8"]` の設計は `expected.svsim.txt` と比べる (`known_diff_reason` に理由を書く)。
+- `known_diff` のある設計は `expected.svsim.txt` と比べる (`known_diff_reason` に理由を書く)。ID の形 (`V-<番号>`、`PLAN:<節>`、`ICARUS:<種類>`) と `svsim_exit_code`・`order_dependent` は `tests/designs/README.md` を参照 (M1-T26)。
 - sv-sim を `--sched-order=fifo`、`reverse`、`shuffle:<seed>` (seed 1, 2, 3, 0xdeadbeef) で実行し、
   結果が違えば競合の疑いとして報告する (Q-11)。
