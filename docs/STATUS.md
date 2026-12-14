@@ -1,6 +1,6 @@
 # 進捗 (マネージャが更新)
 
-**M0 基盤: 完了 (2026-11-27)。** 受け入れ基準 26/26 合格、CI run #8 success。次は M1 (Verilog コア)。
+**M0 基盤: 完了 (2026-11-27)。** **M1 Verilog コア: 完了 (2026-12-15)。** 受け入れ基準 29/29 (test-report.md §6)。次は M2 (ネットと inout)。 受け入れ基準 26/26 合格、CI run #8 success。次は M1 (Verilog コア)。
 
 状態: todo / doing / review / done / blocked
 
@@ -81,7 +81,7 @@
 | M1-T30 | ivtest の分類からの修正 (preproc P-a 指令の引数、syntax S-a parameter 省略、sema M-b br961 名前の探索・M-c 属性の定数・M-d specparam を UN、corpus K-a〜K-e 一覧の扱い) | implementer | done |
 | M1-T31 | S-1 案 A: M1 部分集合の規則を構文まで見る (subset --rule m1、sv-tests-m1.txt、test-plan 付録 B) | implementer | done |
 | M1-T32 | VCS 確認用テスト集に V-42〜V-78 を追加 (plan §12 の表も) | implementer | done |
-| M1-TR | M1 の受け入れ判定 (test-runner) — 初回 基準 26/29、2026-12-14 の再判定で 28/29 (A-2 はプッシュ後の CI 待ち) | test-runner | done |
+| M1-TR | M1 の受け入れ判定 (test-runner) — 最終 基準 29/29、TC40 も合格 (2026-12-15) | test-runner | done |
 | M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
 | M1-TR | テスト実行 | test-runner | todo |
 
@@ -262,6 +262,7 @@
 | 2026-12-14 | プッシュと CI | ユーザが 771289f までプッシュ (このマシンの ssh の別名 github-msyksphinz を使用)。push の CI はすべて success: A-2 合格、icarus-golden で期待出力は不変、icarus-vcs-check の新しい失敗はすべて意図したコンパイルエラーの項目。gh の新しい版がログの ANSI を拒むので import-from-log.sh に --allow-escape-sequences を追加。残り: workflow_dispatch で icarus-designs と corpus-parse (TC40) | マネージャ |
 | 2026-12-15 | CI の corpus-parse | 定期実行 (run 49233545401) で corpus-parse が success: 変異 1 万件 panic 0、sv-tests Unexpected 0、P-2 918/924、S-1 129/137。M1 の残りは icarus-designs の手動起動 (TC40) だけ | マネージャ |
 | 2026-12-15 | 次の作業 | ユーザ承認 (推奨どおり): TC40 の CI はマネージャが gh で起動 (run 49407597728)、M1 の後は M2 (ネットと inout) の計画に着手 (planner → plan-reviewer → test-planner) | ユーザ |
+| 2026-12-15 | M1 完了 | TC40: workflow_dispatch の run 49407597728 で icarus-designs が PASS (40 設計、changed=0)、corpus-parse ほかも success。受け入れ基準 29/29、テスト項目の未実施なし。M1 を完了とする | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |

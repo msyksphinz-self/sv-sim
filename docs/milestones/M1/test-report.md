@@ -386,8 +386,8 @@ M1-TR の後に入った修正で、不合格だった 2 項目を再判定し�
 | **DT-1 / TC38 手順 5** | 不合格 (`b1_recursive_func` の時刻 0 の競合) | **合格** (Icarus の期待出力の CI での再確認は A-2 と一緒に) | マネージャが設計を `reg [3:0] k = 4'd0;` に直し (08b84aa)、`--sched-order` fifo / reverse / shuffle:3 / shuffle:0xdeadbeef の出力がすべて同じで、既存の `expected.icarus.txt` と正規化後に一致。`known_diff`・`order_dependent`・`expected.svsim.txt` を削除。差分テスト `diff_designs` は 36 一致・既知の差 4 |
 | **A-2 / TC2** | 未実施 | **合格** (2026-12-14) | ユーザがプッシュ (771289f)。push の CI run 49194087030 で fmt / clippy / test / doc / deny / corpus-fetch / icarus-golden / icarus-vcs-check がすべて success。icarus-golden の「Committed expected outputs are up to date」も通過 (b1_recursive_func の修正後も Icarus の期待出力は不変) |
 | **corpus-parse (S-5/S-6/P-2/S-1 の CI 側)** | 未実施 | **合格** (2026-12-15) | 定期実行 run 49233545401 の corpus-parse が success: 変異 1000 件・1 万件 (sv-tests を種に) panic 0・timeout 0、sv-tests 全件 Unexpected 0、P-2 918/924、S-1 129/137 = 94.2% (手元の計測と一致) |
-| **TC40** (icarus-designs の手動起動) | 未実施 | **未実施** | workflow_dispatch の実行待ち (icarus-designs は push でも定期実行でも走らない) |
+| **TC40** (icarus-designs の手動起動) | 未実施 | **合格** (2026-12-15) | マネージャが workflow_dispatch で起動 (run 49407597728、ユーザ承認)。icarus-designs: `TOTAL designs=40 errors=0 uncreated=0 changed=0 result=PASS` (b1_recursive_func の修正後も Icarus の出力は不変)。同じ run の corpus-fetch / corpus-parse / icarus-vcs-check / proptest-long も success |
 
-**受け入れ基準 29 項目中: 合格 29 (A-2 は 2026-12-14 の push の CI で合格)。テスト項目のうち TC40 (icarus-designs の手動起動) だけ未実施。**
+**受け入れ基準 29 項目中: 合格 29。テスト項目も TC40 を含めて未実施なし (2026-12-15)。M1 完了。**
 
 icarus-vcs-check (同じ run): Icarus 12 でのコンパイル失敗は、既知のもの (sv、kw*、kw37_*、fl_F、fl_env1) と、M1-T32 で足した「コンパイルエラーを期待する」項目 (ce45、ce52、ce54、ce60、ce61、ce65a、ce66、ce77a〜d) だけ。後者は provisional.txt の期待 `(compile error)` と一致し、構文の書き誤りによる失敗は無い。
