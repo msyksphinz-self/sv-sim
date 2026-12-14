@@ -90,7 +90,8 @@
 ## M2 ネットと inout
 | タスク | 内容 | 担当 | 状態 |
 |---|---|---|---|
-| M2-P | M2 詳細計画 | planner | doing |
+| M2-P | M2 詳細計画 v1 | planner | done |
+| M2-R | 計画レビュー | plan-reviewer | doing |
 
 ## 決定事項ログ
 | 日付 | 項目 | 決定 | 決定者 |
