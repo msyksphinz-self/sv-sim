@@ -19,7 +19,13 @@
 # written <hh>.  (No item uses them at present.)
 # Sources: docs/milestones/M0/plan.md 3.9, 11 (V-1..V-18),
 # docs/milestones/M0/test-plan.md appendix A, docs/milestones/M1/plan.md
-# 11, 12 (V-19..V-41).
+# 11, 12 (V-19..V-41; V-42..V-78 added by M1-T32).
+# Kind VCD (M1-T32): the header of the VCD file written by the run
+# (vcs_check_vcd.v); <svsim> lists one entry per $scope / $var / $upscope
+# ("scope <type> <name>", "var <type> <size> <name>[ <range>]",
+# "upscope"; the identifier code is dropped), separated by " / ".
+# RAW items compare the VCSRAW lines joined with " / " (a line may itself
+# contain " / ", e.g. v75a).
 #
 # ---- vcs_check_v.v (Verilog-2005; sv-sim runs it from M1b) ----
 v01a | V-1  | CHK   | v,v_sv | 80 00
@@ -94,6 +100,16 @@ v38a | V-38 | CHK   | v,v_sv | 2
 v38b | V-38 | CHK   | v,v_sv | 2.000000
 v40a | V-40 | CHK   | v,v_sv | 00 77 00 00 i=2
 v41a | V-41 | CHK   | v,v_sv | fired t=901
+# M1-T32 additions (V-11, V-20 extensions and V-42 and later):
+v11d | V-11 | CHK   | v,v_sv | ff00000000 0100000000 0100000000 ffb2d05e00 ff80000000
+v20d | V-20 | CHK   | v,v_sv | [3][2][0][-3]
+v42a | V-42 | CHK   | v,v_sv | none
+v44a | V-44 | CHK   | v,v_sv | 64 4
+v46a | V-46 | CHK   | v,v_sv | 2
+v56a | V-56 | CHK   | v,v_sv | 256 0
+v57a | V-57 | CHK   | v,v_sv | 000000x3
+v63a | V-63 | CHK   | v,v_sv | a b
+v75a | V-75 | RAW   | v,v_sv | Time scale of (vcs_check_v.u_fine) is 1ns / 1ps / Time scale of (vcs_check_v.v75a) is 1ns / 100ps
 #
 # ---- vcs_check_sv.sv (SV; sv-sim runs it from M3) ----
 s01a | V-1  | CHK   | sv | 80 00
@@ -112,6 +128,7 @@ s09b | V-9  | CHK   | sv | 00000000
 s09c | V-9  | CHK   | sv | xxxxxxxx 00
 s09d | V-9  | CHK   | sv | 1111xxxx 11110000
 s16a | V-16 | CHK   | sv | 1 x x
+s46a | V-46 | CHK   | sv | 15
 #
 # ---- vcs_check_warn.v (look at the compile log) ----
 w18a | V-18 | WARN    | warn     | no-warning
@@ -162,3 +179,74 @@ f39c | V-39 | CHK     | fl_hash | file=cwd inc=cwd
 c39c | V-39 | COMPILE | fl_hash | ok
 f39d | V-39 | CHK     | fl_env1 | file=env
 f39e | V-39 | CHK     | fl_env2 | file=env
+#
+# ---- vcs_check_ce.v (one case per run; M1-T32) ----
+e43a | V-43 | CHK     | ce43,ce43_sv | 0 1 2 3 10 11 20 21 22 23 -2 -1 0 1 2
+e43b | V-43 | CHK     | ce43r  | 9
+e45a | V-45 | CHK     | ce45   | (compile error)
+c45a | V-45 | COMPILE | ce45   | error
+e47a | V-47 | CHK     | ce47a  | (compile error)
+c47a | V-47 | COMPILE | ce47a  | error
+e47b | V-47 | CHK     | ce47b  | (compile error)
+c47b | V-47 | COMPILE | ce47b  | error
+e48a | V-48 | CHK     | ce48   | compiled
+c48a | V-48 | COMPILE | ce48   | ok (warning about the empty items)
+e50a | V-50 | CHK     | ce50   | 12 1
+e51a | V-51 | CHK     | ce51   | (compile error)
+c51a | V-51 | COMPILE | ce51   | error
+e52a | V-52 | CHK     | ce52   | (compile error)
+c52a | V-52 | COMPILE | ce52   | error
+e53a | V-53 | RAW     | ce53a  | [  7 ]
+c53a | V-53 | COMPILE | ce53a  | ok (warning about the missing argument)
+e53b | V-53 | RAW     | ce53b  | [%q]  7
+c53b | V-53 | COMPILE | ce53b  | ok (warning about %q)
+e54a | V-54 | CHK     | ce54   | (compile error)
+c54a | V-54 | COMPILE | ce54   | error
+e55a | V-55 | NOEXP   | ce55   | ?
+c55a | V-55 | COMPILE | ce55   | error
+e60a | V-60 | CHK     | ce60   | a5 5a
+c60a | V-60 | COMPILE | ce60   | ok
+e61a | V-61 | CHK     | ce61   | 010
+e62a | V-62 | CHK     | ce62   | aqb
+e64a | V-64 | CHK     | ce64   | 6
+c64a | V-64 | COMPILE | ce64   | ok
+e65a | V-65 | CHK     | ce65a  | (compile error)
+c65a | V-65 | COMPILE | ce65a  | error
+e65b | V-65 | CHK     | ce65b  | (compile error)
+c65b | V-65 | COMPILE | ce65b  | error
+e66a | V-66 | CHK     | ce66   | 1.000 1000.000
+c66a | V-66 | COMPILE | ce66   | ok
+e67a | V-67 | CHK     | ce67   | (compile error)
+c67a | V-67 | COMPILE | ce67   | error
+e68a | V-68 | CHK     | ce68   | (compile error)
+c68a | V-68 | COMPILE | ce68   | error
+e69a | V-69 | CHK     | ce69   | (compile error)
+c69a | V-69 | COMPILE | ce69   | error
+e70a | V-70 | CHK     | ce70a  | compiled
+e70b | V-70 | CHK     | ce70b  | (compile error)
+c70b | V-70 | COMPILE | ce70b  | error
+e70c | V-70 | CHK     | ce70c  | (compile error)
+c70c | V-70 | COMPILE | ce70c  | error
+e71a | V-71 | CHK     | ce71   | (compile error)
+c71a | V-71 | COMPILE | ce71   | error
+e72a | V-72 | CHK     | ce72   | (compile error)
+c72a | V-72 | COMPILE | ce72   | error
+e73a | V-73 | CHK     | ce73   | 21
+e74a | V-74 | CHK     | ce74   | 1 00000000
+e77a | V-77 | CHK     | ce77a  | 7
+e77b | V-77 | CHK     | ce77b  | 9
+e77c | V-77 | CHK     | ce77c  | 3
+e77d | V-77 | CHK     | ce77d  | 4
+e78a | V-78 | CHK     | ce78   | compiled
+c78a | V-78 | COMPILE | ce78   | ok (warning about `pragma protect)
+#
+# ---- vcs_check_vcd.v (header of the VCD file; M1-T32) ----
+d49a | V-49 | VCD | vcd    | scope module vcs_check_vcd / scope module u / var reg 1 z0 / var reg 1 z1 / var reg 1 s1 [1:1] / var reg 8 v8 [7:0] / var reg 4 r4 [0:3] / var integer 32 i [31:0] / var time 64 tm [63:0] / var real 64 rl / var wire 4 w4 [3:0] / scope begin nb / var reg 1 q / upscope / upscope / upscope
+d76a | V-76 | VCD | vcd_sv | scope module vcs_check_vcd / scope module u / var reg 1 z0 / var reg 1 z1 / var reg 1 s1 [1:1] / var reg 8 v8 [7:0] / var reg 4 r4 [0:3] / var integer 32 i [31:0] / var time 64 tm [63:0] / var real 64 rl / var wire 4 w4 [3:0] / var reg 1 uq / scope begin nb / var reg 1 q / upscope / upscope / upscope
+#
+# ---- vcs_check_lib/ (-v / -y; M1-T32) ----
+l58a | V-58 | CHK     | lib58  | undef
+l58b | V-58 | CHK     | lib58  | 1000000000.000
+c58a | V-58 | COMPILE | lib58  | ok (warning about the module without `timescale)
+l59a | V-59 | CHK     | lib59a | v
+l59b | V-59 | CHK     | lib59b | v

@@ -212,6 +212,25 @@ module vcs_check_sv;
              "1 x x");
   endtask
 
+  // ==================================================================
+  // V-46 (M1-T32) write-back order of a function output argument and
+  //      the return value that name the same variable: x = f(x, x)
+  //      13.4 / M1 5.4.  Provisional: the output arguments are written
+  //      first (in the order of the formals), then the return value, so
+  //      the return value stays (5 + 10 = 15).
+  // ==================================================================
+  function automatic int s46_f(input int i, output int o);
+    o = i + 1;
+    return i + 10;
+  endfunction
+
+  task automatic s46a();
+    int x;
+    x = 5;
+    x = s46_f(x, x);
+    vc_check("s46a", "V-46", $sformatf("%0d", x), "15");
+  endtask
+
   initial begin
     vc_total = 0;
     vc_diff = 0;
@@ -226,6 +245,7 @@ module vcs_check_sv;
     s06a(); s06b();
     s09a(); s09b(); s09c(); s09d();
     s16a();
+    s46a();
     $display("VCSCHK-END total=%0d diff=%0d noexp=%0d raw=%0d",
              vc_total, vc_diff, vc_noexp, vc_raw);
     $finish;

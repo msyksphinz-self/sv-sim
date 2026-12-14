@@ -3,10 +3,14 @@
 //! `tests/vcs-check` を一時ディレクトリに写し、`run_vcs.sh` の各実行 (Verilog の範囲のもの) を
 //! `svsim run` で同じ引数で流して、`provisional.txt` (sv-sim の暫定の結果) と照合する。
 //!
-//! - `CHK`: その実行の出力に `VCSCHK <id> ... | MATCH` がある (`k37c` の `(compile error)` は
-//!   コンパイルエラーで終わること)。
-//! - `RAW`: `VCSRAW <id>` の行が `svsim=` の ` / ` 区切りと同じ (`v28a`、`v22a`)。`t24a` は `$stop` の
+//! - `CHK`: その実行の出力に `VCSCHK <id> ... | MATCH` があり、その行の `svsim=` が provisional.txt と
+//!   同じ (M1-T32 で追加) (`k37c` の `(compile error)` はコンパイルエラーで終わること)。
+//! - `RAW`: `VCSRAW <id>` の行を ` / ` でつないだものが `svsim=` と同じ (`v28a`、`v22a`、`v75a` 等。
+//!   `v75a` は行の中にも ` / ` があるので、分けずにつないで比べる)。`t24a` は `$stop` の
 //!   表示・`after-stop` の行が無いこと・終了コード 0。
+//! - `VCD` (M1-T32): 実行が書いた VCD (`vcs_check_vcd.vcd`) のヘッダの `$scope`/`$var`/`$upscope` を
+//!   `scope <種類> <名前>`・`var <種類> <幅> <名前>[ <範囲>]`・`upscope` にして ` / ` でつないだものが
+//!   `svsim=` と同じ (識別コードは比べない。V-49、V-76)。
 //! - `WARN`: `vcs_check_warn.v` の `// W18-A` 等のタグの行に警告が出る / 出ない。
 //! - `COMPILE`: `ok` は終了コード 0 (`warning about` があれば警告も)、`error` は終了コード 1、
 //!   `diagnostic on the W10-A line` はその行に診断。
@@ -15,7 +19,11 @@
 //!
 //! 流さない実行: `sv`・`kw_sv`・`kw_sv_ext`・`kw_sv_sv`・`kw37_2` (SV のデータ型 `int`/`bit`/`logic`/
 //! `string` を使う。M3 で対応、現状は `UN0001`)、`stop_simv`・`stop_ucli` (VCS の simv の再実行で、
-//! sv-sim には相当するものが無い)。
+//! sv-sim には相当するものが無い)、`ce64` (generate 領域。M2 で対応、現状は `UN0206`)、`vcd_sv`
+//! (SV の名前の無いブロックの中の宣言。M3 で対応、現状は `UN0001`)。
+//!
+//! M1-T32 で足した実行: `ce*` (`vcs_check_ce.v` の 1 実行 1 項目。V-43〜V-78)、`vcd` (V-49)、
+//! `lib58`・`lib59a`・`lib59b` (`-v`/`-y`。V-58、V-59)。`ce74` は plusarg (`+v74=0xff`) を渡す。
 //!
 //! [`PENDING`] は暫定と違うことが分かっている項目 (マネージャに報告済み。直すのは各担当)。
 
@@ -122,6 +130,95 @@ const RUNS: &[(&str, &[&str])] = &[
             "vcs_check_filelist/list_env2.f",
         ],
     ),
+    // ---- M1-T32: vcs_check_ce.v (1 実行 1 項目) ----
+    ("ce43", &["+define+VCSCHK_CE43", "vcs_check_ce.v"]),
+    (
+        "ce43_sv",
+        &["-sverilog", "+define+VCSCHK_CE43", "vcs_check_ce.v"],
+    ),
+    (
+        "ce43r",
+        &["-sverilog", "+define+VCSCHK_CE43R", "vcs_check_ce.v"],
+    ),
+    ("ce45", &["+define+VCSCHK_CE45", "vcs_check_ce.v"]),
+    ("ce47a", &["+define+VCSCHK_CE47A", "vcs_check_ce.v"]),
+    ("ce47b", &["+define+VCSCHK_CE47B", "vcs_check_ce.v"]),
+    ("ce48", &["+define+VCSCHK_CE48", "vcs_check_ce.v"]),
+    ("ce50", &["+define+VCSCHK_CE50", "vcs_check_ce.v"]),
+    ("ce51", &["+define+VCSCHK_CE51", "vcs_check_ce.v"]),
+    ("ce52", &["+define+VCSCHK_CE52", "vcs_check_ce.v"]),
+    ("ce53a", &["+define+VCSCHK_CE53A", "vcs_check_ce.v"]),
+    ("ce53b", &["+define+VCSCHK_CE53B", "vcs_check_ce.v"]),
+    ("ce54", &["+define+VCSCHK_CE54", "vcs_check_ce.v"]),
+    ("ce55", &["+define+VCSCHK_CE55", "vcs_check_ce.v"]),
+    ("ce60", &["+define+VCSCHK_CE60", "vcs_check_ce.v"]),
+    ("ce61", &["+define+VCSCHK_CE61", "vcs_check_ce.v"]),
+    ("ce62", &["+define+VCSCHK_CE62", "vcs_check_ce.v"]),
+    (
+        "ce65a",
+        &["-sverilog", "+define+VCSCHK_CE65A", "vcs_check_ce.v"],
+    ),
+    (
+        "ce65b",
+        &["-sverilog", "+define+VCSCHK_CE65B", "vcs_check_ce.v"],
+    ),
+    ("ce66", &["+define+VCSCHK_CE66", "vcs_check_ce.v"]),
+    (
+        "ce67",
+        &["-sverilog", "+define+VCSCHK_CE67", "vcs_check_ce.v"],
+    ),
+    ("ce68", &["+define+VCSCHK_CE68", "vcs_check_ce.v"]),
+    ("ce69", &["+define+VCSCHK_CE69", "vcs_check_ce.v"]),
+    ("ce70a", &["+define+VCSCHK_CE70A", "vcs_check_ce.v"]),
+    ("ce70b", &["+define+VCSCHK_CE70B", "vcs_check_ce.v"]),
+    ("ce70c", &["+define+VCSCHK_CE70C", "vcs_check_ce.v"]),
+    ("ce71", &["+define+VCSCHK_CE71", "vcs_check_ce.v"]),
+    ("ce72", &["+define+VCSCHK_CE72", "vcs_check_ce.v"]),
+    ("ce73", &["+define+VCSCHK_CE73", "vcs_check_ce.v"]),
+    (
+        "ce74",
+        &["+define+VCSCHK_CE74", "vcs_check_ce.v", "+v74=0xff"],
+    ),
+    ("ce77a", &["+define+VCSCHK_CE77A", "vcs_check_ce.v"]),
+    ("ce77b", &["+define+VCSCHK_CE77B", "vcs_check_ce.v"]),
+    ("ce77c", &["+define+VCSCHK_CE77C", "vcs_check_ce.v"]),
+    ("ce77d", &["+define+VCSCHK_CE77D", "vcs_check_ce.v"]),
+    ("ce78", &["+define+VCSCHK_CE78", "vcs_check_ce.v"]),
+    // ---- M1-T32: VCD (V-49)。VCD は作業ディレクトリの vcs_check_vcd.vcd ----
+    ("vcd", &["vcs_check_vcd.v"]),
+    // ---- M1-T32: -v / -y (V-58, V-59) ----
+    (
+        "lib58",
+        &[
+            "+define+VCSCHK_L58",
+            "-v",
+            "vcs_check_lib/l58lib.v",
+            "vcs_check_lib/lib_top.v",
+        ],
+    ),
+    (
+        "lib59a",
+        &[
+            "-v",
+            "vcs_check_lib/l59v.v",
+            "-y",
+            "vcs_check_lib/l59y",
+            "+libext+.v",
+            "vcs_check_lib/lib_top.v",
+        ],
+    ),
+    (
+        "lib59b",
+        &[
+            "+define+VCSCHK_L59B",
+            "-y",
+            "vcs_check_lib/l59y",
+            "+libext+.v",
+            "-v",
+            "vcs_check_lib/l59v.v",
+            "vcs_check_lib/lib_top.v",
+        ],
+    ),
 ];
 
 /// 流さない実行 (理由はモジュールの doc)。
@@ -133,6 +230,8 @@ const NOT_RUN: &[&str] = &[
     "kw37_2",
     "stop_simv",
     "stop_ucli",
+    "ce64",
+    "vcd_sv",
 ];
 
 /// `vcs_check_warn.v` で `// <tag>` の付いた行の番号 (1 始まり)。
@@ -163,6 +262,36 @@ fn has_diag_at(stderr: &str, file: &str, line: usize, severity: &str) -> bool {
     })
 }
 
+/// VCD のヘッダ (`$enddefinitions` まで) の `$scope`/`$var`/`$upscope` を、識別コードを除いた
+/// 1 行ずつの形 (`scope module u`、`var reg 8 v8 [7:0]`、`upscope`) にする (§21.7.2、V-49)。
+/// それ以外の宣言 (`$date`、`$timescale` 等) は読み飛ばす。
+fn vcd_header(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut toks = text.split_whitespace();
+    while let Some(t) = toks.next() {
+        if t == "$enddefinitions" {
+            break;
+        }
+        if !t.starts_with('$') || t == "$end" {
+            continue;
+        }
+        // 宣言の中身 (`$end` の手前まで)。
+        let body: Vec<&str> = toks.by_ref().take_while(|x| *x != "$end").collect();
+        match t {
+            "$scope" => out.push(format!("scope {}", body.join(" "))),
+            "$upscope" => out.push("upscope".into()),
+            // $var <種類> <幅> <識別コード> <名前> [<範囲>]
+            "$var" if body.len() >= 4 => {
+                let mut v = vec![body[0], body[1]];
+                v.extend(&body[3..]);
+                out.push(format!("var {}", v.join(" ")));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// 1 項目の判定。`Ok(説明)` は合格、`Err(説明)` は不一致。
 fn judge(item: &Item, run: &str, o: &RunOutput, dir: &Path) -> Result<String, String> {
     let out = o.stdout_str();
@@ -178,6 +307,10 @@ fn judge(item: &Item, run: &str, o: &RunOutput, dir: &Path) -> Result<String, St
             }
             let prefix = format!("VCSCHK {} ", item.id);
             match out.lines().find(|l| l.starts_with(&prefix)) {
+                // `svsim=` の値が provisional.txt と同じであることも見る (README §6: 2 か所が同じ前提)。
+                Some(l) if !l.contains(&format!("| svsim={} |", item.svsim)) => Err(format!(
+                    "svsim= of the line differs from provisional.txt: {l}"
+                )),
                 Some(l) if l.contains("| MATCH |") => Ok("MATCH".into()),
                 Some(l) => Err(l.to_string()),
                 None => Err(format!(
@@ -209,15 +342,27 @@ fn judge(item: &Item, run: &str, o: &RunOutput, dir: &Path) -> Result<String, St
                 .lines()
                 .filter_map(|l| l.strip_prefix(&prefix))
                 .collect();
-            let want: Vec<&str> = if item.svsim.starts_with("(no VCSRAW") {
-                Vec::new()
+            let ok = if item.svsim.starts_with("(no VCSRAW") {
+                got.is_empty()
             } else {
-                item.svsim.split(" / ").collect()
+                // 行の中にも ` / ` がありうる (v75a) ので、分けずにつないで比べる。
+                !got.is_empty() && got.join(" / ") == item.svsim
             };
-            if got == want {
+            if ok {
                 Ok(format!("{} lines", got.len()))
             } else {
-                Err(format!("got {got:?}, provisional {want:?}"))
+                Err(format!("got {got:?}, provisional {:?}", item.svsim))
+            }
+        }
+        "VCD" => {
+            let path = dir.join("vcs_check_vcd.vcd");
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read {} ({e}); exit {:?}", path.display(), o.code))?;
+            let got = vcd_header(&text).join(" / ");
+            if got == item.svsim {
+                Ok("VCD header".into())
+            } else {
+                Err(format!("got `{got}`"))
             }
         }
         "WARN" => {
@@ -344,7 +489,10 @@ fn vcs_check_verilog_runs_match_provisional() {
         }
     }
     let _ = writeln!(report, "items per run (ok, not ok): {counts:?}");
-    let _ = writeln!(report, "not run (SV data types / VCS-only): {NOT_RUN:?}");
+    let _ = writeln!(
+        report,
+        "not run (SV data types / generate / VCS-only): {NOT_RUN:?}"
+    );
     println!("{report}");
     for (id, _) in PENDING {
         assert!(

@@ -9,7 +9,8 @@
 #   VCSCHK_TIMEOUT    seconds per command when "timeout" exists (default: 600)
 #   VCSCHK_NO_MDIR    set to 1 to drop -Mdir=... (per-run csrc directory)
 # Output: <output-directory>/<run>.log (VCS -l log), <run>.out (stdout and
-# stderr), <run>.exit (exit code), <run>.cmd (the command), and summary.txt
+# stderr), <run>.exit (exit code), <run>.cmd (the command), vcd.vcd and
+# vcd_sv.vcd (V-49/V-76), and summary.txt
 # (what to send back; see README.md).  Each compile writes its simv and
 # csrc into <output-directory>, not into this directory.
 # The script never reads standard input for the simulations (< /dev/null),
@@ -110,10 +111,69 @@ run fl_hash    +define+F39_MODE_HASH -f vcs_check_filelist/list_hash.f -R
 run fl_env1    +define+F39_MODE_ENV1 -f vcs_check_filelist/list_env1.f -R
 run fl_env2    +define+F39_MODE_ENV2 -f vcs_check_filelist/list_env2.f -R
 
+# ---- one case per compile (V-43 and later, M1-T32; vcs_check_ce.v) ----
+# ce <run name> <case define suffix> [extra vcs arguments...]
+ce() {
+  cname=$1
+  cdef=$2
+  shift 2
+  run "$cname" "$@" +define+VCSCHK_CE"$cdef" vcs_check_ce.v -R
+}
+ce ce43    43
+ce ce43_sv 43  -sverilog
+ce ce43r   43R -sverilog
+ce ce45    45
+ce ce47a   47A
+ce ce47b   47B
+ce ce48    48
+ce ce50    50
+ce ce51    51
+ce ce52    52
+ce ce53a   53A
+ce ce53b   53B
+ce ce54    54
+ce ce55    55
+ce ce60    60
+ce ce61    61
+ce ce62    62
+ce ce64    64
+ce ce65a   65A -sverilog
+ce ce65b   65B -sverilog
+ce ce66    66
+ce ce67    67  -sverilog
+ce ce68    68
+ce ce69    69
+ce ce70a   70A
+ce ce70b   70B
+ce ce70c   70C
+ce ce71    71
+ce ce72    72
+ce ce73    73
+ce ce77a   77A
+ce ce77b   77B
+ce ce77c   77C
+ce ce77d   77D
+ce ce78    78
+# V-74: the plusarg goes to simv (after -R)
+run ce74       +define+VCSCHK_CE74 vcs_check_ce.v -R +v74=0xff
+
+# ---- VCD $var lines (V-49, V-76); the VCD goes to the output directory ----
+run vcd        vcs_check_vcd.v -R +vcdfile="$OUT/vcd.vcd"
+run vcd_sv     -sverilog +define+VCSCHK_VCD_SV vcs_check_vcd.v -R +vcdfile="$OUT/vcd_sv.vcd"
+
+# ---- -v / -y library search (V-58, V-59) ----
+run lib58      +define+VCSCHK_L58 -v vcs_check_lib/l58lib.v vcs_check_lib/lib_top.v -R
+run lib59a     -v vcs_check_lib/l59v.v -y vcs_check_lib/l59y +libext+.v vcs_check_lib/lib_top.v -R
+run lib59b     +define+VCSCHK_L59B -y vcs_check_lib/l59y +libext+.v -v vcs_check_lib/l59v.v vcs_check_lib/lib_top.v -R
+
 # ---- summary ----
 RUNS="v v_sv sv warn warn_w10 stop_null stop_simv stop_dbg stop_ucli
 nots_alone nots_mix kw_v kw_v_sv kw_sv kw_sv_ext kw_sv_sv kw37_1 kw37_2 kw37_3
-inc fl_f fl_F fl_hash fl_env1 fl_env2"
+inc fl_f fl_F fl_hash fl_env1 fl_env2
+ce43 ce43_sv ce43r ce45 ce47a ce47b ce48 ce50 ce51 ce52 ce53a ce53b ce54 ce55
+ce60 ce61 ce62 ce64 ce65a ce65b ce66 ce67 ce68 ce69 ce70a ce70b ce70c ce71
+ce72 ce73 ce74 ce77a ce77b ce77c ce77d ce78
+vcd vcd_sv lib58 lib59a lib59b"
 
 {
   echo "VCSCHK-SUMMARY version=1"
@@ -139,9 +199,16 @@ inc fl_f fl_F fl_hash fl_env1 fl_env2"
     echo "# diagnostics from $(basename "$dsrc") (Error/Warning/Lint, 4 lines of context):"
     grep -E -A4 '(Error|Warning|Lint)-\[' "$dsrc" 2>/dev/null | head -n 150
     case $name in
-      stop_*|nots_*|kw*|fl_*|inc)
+      stop_*|nots_*|kw*|fl_*|inc|ce*|lib*|vcd*)
         echo "# last 15 lines of $(basename "$src"):"
         tail -n 15 "$src" 2>/dev/null
+        ;;
+    esac
+    case $name in
+      vcd*)
+        # V-49/V-76: the VCD header up to $enddefinitions (at most 60 lines)
+        echo "# VCD header of $name.vcd:"
+        sed -n '1,/\$enddefinitions/p' "$OUT/$name.vcd" 2>/dev/null | head -n 60
         ;;
     esac
   done

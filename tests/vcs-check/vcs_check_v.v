@@ -14,7 +14,8 @@
 // Timed items run in separate 100 ns slots (M1 plan 11.1):
 //   0: untimed items   100: V-27b, V-12a   200: V-12b   300: V-20
 //   400: V-28   500: V-31   600: V-32   700: V-38b   800: V-40   900: V-41
-//   1000: V-30, V-33   1100: V-22 (ends with $finish)
+//   1000: V-30, V-33   1100: V-42, V-56, V-57   1200: V-20 (v20d)
+//   1300: V-22 (ends with $finish)
 // The file uses only Verilog-2005 constructs and no SV keyword as an
 // identifier, so it must compile both with and without -sverilog.
 // The file reads vcs_check_data/*.hex (V-35): run it from tests/vcs-check.
@@ -1131,6 +1132,198 @@ module vcs_check_v;
   endtask
 
   // ==================================================================
+  // ---- M1-T32 additions (V-42 and later; M1 plan 12) ----
+  // ==================================================================
+
+  // ==================================================================
+  // V-11 (M1-T25) width of unsized signed literals wider than 32 bits,
+  //      seen through sign extension into 40 bits  5.7.1
+  //      Provisional: 'sh/'so/'sb take exactly the bits of the value
+  //      (here 33, MSB set -> negative); a decimal number (or 'sd) wider
+  //      than 32 bits gets one more bit for the sign (2^32 -> 34 bits,
+  //      positive); 2^31..2^32-1 stays a negative 32-bit number.
+  // ==================================================================
+  reg [39:0] v11_d1, v11_d2, v11_d3, v11_d4, v11_d5;
+
+  task v11d;
+    begin
+      v11_d1 = 'sh1_0000_0000;
+      v11_d2 = 4294967296;
+      v11_d3 = 'sd4294967296;
+      v11_d4 = 3000000000;
+      v11_d5 = 'sh8000_0000;
+      $sformat(got, "%h %h %h %h %h", v11_d1, v11_d2, v11_d3, v11_d4, v11_d5);
+      vc_check("v11d", "V-11", got,
+               "ff00000000 0100000000 0100000000 ffb2d05e00 ff80000000");
+    end
+  endtask
+
+  // ==================================================================
+  // V-20 (M1, %t rounding) %t rounds half away from zero, for integer
+  //      and real arguments  21.2.1.3, 20.4.2.  Units 10 ns, 0 digits:
+  //      25 ns -> 2.5 -> 3, 15 ns -> 2, 2.5 ns -> 0, -25.0 ns -> -3.
+  //      $timeformat changes %t for the rest of the run, so this item
+  //      runs after every other %t item (slot 1200).
+  // ==================================================================
+  task v20d;                            // slot 1200
+    begin
+      $timeformat(-8, 0, "", 0);
+      $sformat(got, "[%t][%t][%t][%t]", 25, 15, 2.5, -25.0);
+      vc_check("v20d", "V-20", got, "[3][2][0][-3]");
+    end
+  endtask
+
+  // ==================================================================
+  // V-42 @(expression) whose value changes and returns within one time
+  //      step (a + b: 1 -> 0 -> 1)  9.4.2 / M1-TP Q-10.
+  //      Provisional (known difference, fixed in M3): the event control
+  //      does not fire ("none").
+  // ==================================================================
+  reg v42_a, v42_b, v42_arm, v42_hit;
+  always @(v42_a + v42_b)
+    if (v42_arm === 1'b1)
+      v42_hit = 1'b1;
+
+  task v42a;                            // slot 1100
+    begin
+      v42_arm = 1'b0;
+      v42_hit = 1'b0;
+      v42_a = 1'b1;
+      v42_b = 1'b0;
+      #1;
+      v42_arm = 1'b1;
+      v42_a = 1'b0;                     // a + b: 1 -> 0
+      v42_b = 1'b1;                     // a + b: 0 -> 1 (same time step)
+      #1;
+      v42_arm = 1'b0;
+      if (v42_hit === 1'b1)
+        got = "fired";
+      else
+        got = "none";
+      vc_check("v42a", "V-42", got, "none");
+    end
+  endtask
+
+  // ==================================================================
+  // V-44 associativity of ** and unary minus against **  11.3.2
+  //      (Table 11-2) / M1-T5.  Provisional: ** is left associative
+  //      (2**3**2 = (2**3)**2 = 64) and a unary operator binds tighter
+  //      (-2**2 = (-2)**2 = 4).
+  // ==================================================================
+  integer v44_a, v44_b;
+
+  task v44a;
+    begin
+      v44_a = 2 ** 3 ** 2;
+      v44_b = -2 ** 2;
+      $sformat(got, "%0d %0d", v44_a, v44_b);
+      vc_check("v44a", "V-44", got, "64 4");
+    end
+  endtask
+
+  // ==================================================================
+  // V-46 write-back order of output arguments that name the same
+  //      variable: t(x, x)  13.3 / M1 5.4.  Provisional: written in the
+  //      order of the formal arguments, so the last one stays (2).
+  //      (x = f(x) with a function output argument is SV: s46a.)
+  // ==================================================================
+  reg [7:0] v46_x;
+
+  task v46_t;
+    output [7:0] o1;
+    output [7:0] o2;
+    begin
+      o1 = 8'd1;
+      o2 = 8'd2;
+    end
+  endtask
+
+  task v46a;
+    begin
+      v46_x = 8'd0;
+      v46_t(v46_x, v46_x);
+      $sformat(got, "%0d", v46_x);
+      vc_check("v46a", "V-46", got, "2");
+    end
+  endtask
+
+  // ==================================================================
+  // V-56 width of a parameter override expression  6.20.2, 10.8 /
+  //      M1-T12.  #(.P(8'hFF + 8'h01)): P has a range [8:0], so the
+  //      expression is evaluated as an assignment to 9 bits (256); Q has
+  //      no type, so the expression is self-determined (8 bits, 0).
+  // ==================================================================
+  wire [15:0] v56_p, v56_q;
+  vcs_check_v_p56 #(.P(8'hFF + 8'h01), .Q(8'hFF + 8'h01)) u56 (v56_p, v56_q);
+
+  task v56a;                            // slot 1100 (ports settled)
+    begin
+      $sformat(got, "%0d %0d", v56_p, v56_q);
+      vc_check("v56a", "V-56", got, "256 0");
+    end
+  endtask
+
+  // ==================================================================
+  // V-57 is a continuous assignment evaluated at time 0, and before or
+  //      after an initial block that sets its operand?  10.3, 4.? /
+  //      M1-T14c (b1_recursive_func).  The function records every
+  //      argument it is called with (4 bits each, oldest first).
+  //      This is a race at time 0 by design.  Provisional = sv-sim with
+  //      the default order (fifo): the assignment runs first with X,
+  //      then again with 3 ("000000x3").
+  // ==================================================================
+  reg [31:0] v57_log = 32'h0;
+  reg [3:0] v57_k;
+
+  function [3:0] v57_f;
+    input [3:0] a;
+    begin
+      v57_log = {v57_log[27:0], a};
+      v57_f = a;
+    end
+  endfunction
+
+  wire [3:0] v57_y = v57_f(v57_k);
+  initial v57_k = 4'd3;
+
+  task v57a;                            // slot 1100
+    begin
+      $sformat(got, "%h", v57_log);
+      vc_check("v57a", "V-57", got, "000000x3");
+    end
+  endtask
+
+  // ==================================================================
+  // V-63 an empty argument prints one space  21.2.1.1 / M1-T14a
+  // ==================================================================
+  task v63a;
+    begin
+      $swrite(got, "a", , "b");
+      vc_check("v63a", "V-63", got, "a b");
+    end
+  endtask
+
+  // ==================================================================
+  // V-75 the name printed by $printtimescale (with a module instance
+  //      argument and without one)  20.4.1 / M1-T24.  Raw output: the
+  //      VCSRAW prefix is written first with $write, so the message of
+  //      $printtimescale ends the line.  Provisional: the hierarchical
+  //      name of the instance; without an argument, the same name as %m
+  //      (the scope of the call, here the task v75a) with the time unit
+  //      of its module.
+  // ==================================================================
+  task v75a;
+    begin
+      vc_raw_chk("v75a", "V-75",
+                 "Time scale of (vcs_check_v.u_fine) is 1ns / 1ps / Time scale of (vcs_check_v.v75a) is 1ns / 100ps");
+      $write("VCSRAW v75a ");
+      $printtimescale(u_fine);
+      $write("VCSRAW v75a ");
+      $printtimescale;
+    end
+  endtask
+
+  // ==================================================================
   // Main sequence
   // ==================================================================
   initial begin
@@ -1159,6 +1352,11 @@ module vcs_check_v;
     v34a; v34b; v34c; v34d; v34e; v34f;
     v35a; v35b; v35c; v35d; v35e;
     v38a;
+    v11d;                               // M1-T32 additions (time 0)
+    v44a;
+    v46a;
+    v63a;
+    v75a;
     // ---- timed items ----
     vc_goto(100);  v27b; v12a;
     vc_goto(200);  v12b;
@@ -1170,7 +1368,9 @@ module vcs_check_v;
     vc_goto(800);  v40a;
     vc_goto(900);  v41a;
     vc_goto(1000); v30a; v33a;
-    vc_goto(1100); v22a;                // prints VCSCHK-END, then $finish
+    vc_goto(1100); v42a; v56a; v57a;
+    vc_goto(1200); v20d;                // changes $timeformat: after all %t items
+    vc_goto(1300); v22a;                // prints VCSCHK-END, then $finish
   end
 endmodule
 
@@ -1231,4 +1431,16 @@ module vcs_check_v_fine;
     #300;
     $sformat(got20, "[%t]", $time);
   end
+endmodule
+
+// ----------------------------------------------------------------------
+// V-56 parameter override (instance u56): P has a range, Q has no type.
+// ----------------------------------------------------------------------
+`timescale 1ns/100ps
+module vcs_check_v_p56 (po, qo);
+  parameter [8:0] P = 0;
+  parameter Q = 0;
+  output [15:0] po, qo;
+  assign po = P;
+  assign qo = Q;
 endmodule
