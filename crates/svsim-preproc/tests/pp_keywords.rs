@@ -97,3 +97,21 @@ fn pasted_tokens_use_usage_table_q1() {
     let r = pp("`define C(a,b) a``b\n`begin_keywords \"1364-2005\"\n`C(lo,gic)\n`end_keywords\n");
     assert_eq!(r.kinds(0)[0], TokenKind::Ident);
 }
+
+/// §22.14 (M1-T30 P-a): `` `begin_keywords`` の版の文字列は、改行とコメントを越えて読む。
+#[test]
+fn begin_keywords_arg_across_lines_22_14() {
+    let r = pp(
+        "`begin_keywords // c\n/* c */ \"1364-2005\"\nlogic\n`end_keywords\n\
+                `begin_keywords/*\n c */\"1364-2005\"/*\n c */\nlogic\n`end_keywords\n",
+    );
+    assert!(r.codes().is_empty(), "{}", r.rendered());
+    assert!(
+        r.kinds(0)
+            .iter()
+            .all(|k| *k == TokenKind::Ident || *k == TokenKind::Eof),
+        "{:?}",
+        r.kinds(0)
+    );
+    r.assert_lossless();
+}

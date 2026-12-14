@@ -48,6 +48,12 @@ fn build() -> (tempfile::TempDir, String) {
     std::fs::create_dir_all(&work).unwrap();
     git(&work, &["init", "-q"]);
     write(&work, "ivtest/regress-vlg.list", LIST);
+    // regress-fsv.list (M1-T30 K-b): 先に読み、同名の vlg の定義より優先。fsv だけの名前はケースにしない
+    write(
+        &work,
+        "ivtest/regress-fsv.list",
+        "# synthetic regress-fsv.list\nce CE ivltests gold=ce-fsv.gold\nfsvonly normal ivltests\n",
+    );
     write(&work, "README", "outside the sparse checkout\n");
     let m = "module m; initial $display(\"PASSED\"); endmodule\n";
     for f in ["ok", "co", "re", "sv", "lib", "ni"] {
@@ -122,7 +128,10 @@ fn ivtest_discover_and_run() {
     assert_eq!(ok["expect"]["should_fail"], false);
     assert_eq!(case("iv/ce")["expect"]["target"], "Elaborate");
     assert_eq!(case("iv/ce")["expect"]["should_fail"], true);
-    assert_eq!(case("iv/ce")["meta"]["gold"], "gold/ce.gold");
+    assert_eq!(case("iv/ce")["meta"]["gold"], "gold/ce-fsv.gold");
+    assert_eq!(case("iv/ce")["meta"]["list"], "regress-fsv.list");
+    assert_eq!(case("iv/ce")["meta"]["vlg_type"], "CE");
+    assert!(cases.iter().all(|c| c["id"] != "iv/fsvonly"));
     assert_eq!(case("iv/co")["expect"]["target"], "Elaborate");
     assert_eq!(case("iv/co")["expect"]["should_fail"], false);
     assert_eq!(case("iv/re")["expect"]["target"], "Simulate");

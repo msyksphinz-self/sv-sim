@@ -89,7 +89,7 @@ pub struct Discover {
 pub enum DiscoverKind {
     /// CHIPS Alliance sv-tests のメタデータ (`:name:` 等) を解釈する。
     SvTests,
-    /// Icarus Verilog の ivtest の一覧 (`regress-vlg.list`) を解釈する ([`crate::ivtest`]。M1 plan.md §8.5)。
+    /// Icarus Verilog の ivtest の一覧 (`regress-vlg.list`、`regress-fsv.list`) を解釈する ([`crate::ivtest`]。M1 plan.md §8.5)。
     Ivtest,
 }
 

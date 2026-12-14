@@ -6,7 +6,7 @@
 //! - [`cache`] — キャッシュの配置と排他ロック (§7.2、M0-T12)
 //! - [`fetch`] — 外部コマンドの `git` による取得と検証 (§7.2、M0-T12)
 //! - [`discover`] — テストケースの列挙 (sv-tests アダプタ。§7.3、M0-T13)
-//! - [`ivtest`] — ivtest アダプタ (`regress-vlg.list` の解釈。M1 plan.md §8.5、M1-T20)
+//! - [`ivtest`] — ivtest アダプタ (`regress-vlg.list` と `regress-fsv.list` の解釈。M1 plan.md §8.5、M1-T20、M1-T30)
 //! - [`stage`] — 段階評価の枠組み (§7.4、M0-T13)
 //! - [`report`] — 結果の出力 (`results.jsonl`、`summary.json`。§7.4、M0-T13)
 //! - [`paths`] — 取得したリポジトリの中のパスの検査 (OS に依らない字句の検査とシンボリックリンクの検査。

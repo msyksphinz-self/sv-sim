@@ -367,6 +367,7 @@ fn param_decl(p: &mut Parser<'_>, body: bool) {
 /// 子: `'#' '(' [ParamDecl {',' ParamDecl}] ')'`。`parameter` を省いた続きの項目
 /// (`#(parameter A = 1, B = 2)` の `B = 2`) は `Declarator` として直前の `ParamDecl` に入れる。
 /// 先頭の項目のキーワードの省略 (`#(W = 8)`) と空の並び `#()` は 1800-2023 A.1.3 に従って受ける。
+/// キーワードを省いた項目に暗黙の型 (`#([7:0] W = 8)`、`#(signed W = 8)`) を書くのは誤り (`SY0001`。A.1.3)。
 pub fn param_port_list(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     if !p.at_punct(Punct::Hash) {
         return None;
@@ -399,6 +400,20 @@ pub fn param_port_list(p: &mut Parser<'_>) -> Option<CompletedMarker> {
                 )
                 || k == TokenKind::Punct(Punct::LBracket)
             {
+                if matches!(
+                    k,
+                    TokenKind::Kw(Keyword::Signed | Keyword::Unsigned)
+                        | TokenKind::Punct(Punct::LBracket)
+                ) {
+                    // A.1.3: `parameter`/`localparam` を省いた要素は `data_type list_of_param_assignments`
+                    // (または先頭の `list_of_param_assignments`) で、暗黙の型 (`implicit_data_type`:
+                    // 符号と範囲だけ) は書けない (`parameter` の後の `data_type_or_implicit` だけが許す)。
+                    // 誤りを出し、回復のため同じ形で読む。
+                    p.error(format!(
+                        "a parameter port declaration without `parameter` or `localparam` needs an explicit data type; found {} (implicit type; IEEE 1800-2023 A.1.3, §6.20.1)",
+                        super::describe_kind(k)
+                    ));
+                }
                 let d = p.start();
                 param_decl(p, false);
                 d.complete(p, SyntaxKind::ParamDecl);

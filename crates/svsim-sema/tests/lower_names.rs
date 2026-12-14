@@ -624,3 +624,61 @@ fn instance_index_alignment() {
         .unwrap();
     assert_eq!(m.instances[k as usize].name.map(|s| l.name(s)), Some("u2"));
 }
+
+/// §23.9 (M1-T30 M-b): 内側のスコープで参照より後に宣言される同名の名前は、その位置ではまだ無いもの
+/// として外側を探す。外側にも参照より前の宣言が無いときだけ R-5 の SM0002。
+#[test]
+fn later_inner_decl_falls_back_to_outer_23_9() {
+    // 関数の戻り値・引数の範囲の `w` はモジュールの localparam (後の `input w` ではない)。
+    let l = lower(
+        "module m; localparam w = 8;\n\
+         function [w-1:0] f; input [w-1:0] w; begin f = w; end endfunction\n\
+         endmodule\n",
+    );
+    l.assert_clean();
+    let m = l.module("m");
+    let (lp, d) = l.decl(m, "w");
+    assert!(matches!(d.kind, DeclKind::Param { .. }), "{:?}", d.kind);
+    let refs = m
+        .exprs
+        .iter()
+        .filter(|e| matches!(e.kind, ExprKind::Name(x) if x == lp))
+        .count();
+    assert_eq!(refs, 2, "the two ranges refer to the localparam");
+    // 名前付きブロックの中の初期値: 後の同名の宣言ではなくモジュールの変数。
+    let l =
+        lower("module m; integer x; initial begin : b integer y = x; integer x; end endmodule\n");
+    l.assert_clean();
+    // 外側に無ければ従来どおり SM0002。
+    let l = lower("module m; initial begin : b integer y = x; integer x; end endmodule\n");
+    assert_eq!(l.errors(), vec!["SM0002"]);
+    // 外側の宣言も参照より後なら SM0002 (R-5)。
+    let l = lower(
+        "module m; function [w-1:0] f; input [w-1:0] w; f = w; endfunction localparam w = 8; endmodule\n",
+    );
+    assert_eq!(l.errors(), vec!["SM0002", "SM0002"]);
+}
+
+/// §5.12 (M1-T30 M-c): 属性の値は定数式 (`attr_spec ::= attr_name [= constant_expression]`)。
+/// パラメータ・リテラル・定数の演算は可。変数・ネットの参照は SM0107、未宣言の名前は SM0001。
+#[test]
+fn attribute_value_must_be_constant_5_12() {
+    for src in [
+        "module m; parameter P = 2; (* a = P + 1, b, c = \"s\" *) reg r; endmodule\n",
+        "module m; localparam P = 2; initial begin (* full_case = P *) case (1) default: ; endcase end endmodule\n",
+        "module m; reg [3:0] r; initial r = r + (* mode = 1 *) 1; endmodule\n",
+        "module m; function f; input [1:0] i; parameter Q = 1; (* a = Q *) f = i; endfunction endmodule\n",
+    ] {
+        let l = lower(src);
+        assert!(l.errors().is_empty(), "{src}: {:?}", l.errors());
+    }
+    let l = lower("module m; integer N; (* attr = N *) initial $display(N); endmodule\n");
+    assert_eq!(l.errors(), vec!["SM0107"]);
+    let l = lower("module m; wire w; (* attr = w + 1 *) reg r; endmodule\n");
+    assert_eq!(l.errors(), vec!["SM0107"]);
+    let l = lower("module m; (* attr = nosuch *) reg r; endmodule\n");
+    assert_eq!(l.errors(), vec!["SM0001"]);
+    // 関数の中の属性は関数のスコープで探す (引数は定数でない)。
+    let l = lower("module m; function f; input i; (* a = i *) f = i; endfunction endmodule\n");
+    assert_eq!(l.errors(), vec!["SM0107"]);
+}

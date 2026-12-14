@@ -187,3 +187,49 @@ STATUS の T27 の「17 件」(SM0003 の全部) のうち 4 件 (br_gh788, pr18
 | elab | 0 | 2 (E-a) | — |
 | runtime | 0 (T28 で 8 件の打ち切りを確認) | — | B 11 件 |
 | corpus | — | — | K-a〜K-e (B-ver 11、B 11 + undef、範囲オプション 4、specify 1、-g1995 系 2) |
+
+## 5. M1-T30 の結果 (§4 のうち P-a、S-a、M-b、M-c、M-d、K-a〜K-e)
+
+計測: release ビルドで `svsim-corpus run ivtest` (前 = HEAD e72b292 を `/tmp/iv-t30-base`、後 = `/tmp/iv-t30`) と
+`run sv-tests` (キャッシュ `/tmp/w7t7-cache`、前 `/tmp/sv-t30-base`、後 `/tmp/sv-t30`)。
+
+### 5.1 修正
+
+| 案 | 内容 | 条 | 結果 |
+|---|---|---|---|
+| P-a | 行の制約の無い指令 (`` `undef``、`` `ifdef``/`` `ifndef``/`` `elsif``、`` `timescale``、`` `default_nettype``、`` `unconnected_drive``、`` `begin_keywords``) の引数を、改行・(複数行の) コメントを越えて読む。`` `define`` (行末で終わる)、`` `include`` (同じ行には空白とコメントだけ)、`` `line``、`` `pragma``、Annex E の指令は従来どおり同じ行。引数が誤っているときは同じ行の残りだけを読み飛ばす | §22.4、§22.5.1、§22.6〜§22.9、§22.12、§22.14、§5.3、§5.4 | br_gh782e/f は AsExpected。br_gh782c は Preprocess を通り、Elaborate で `UN0301` (上向きの階層名 `top.pass`。M2) の Undetermined |
+| S-a | パラメータのポートの並びで `parameter`/`localparam` を省いた要素に暗黙の型 (範囲だけ、`signed`/`unsigned` だけ) を書いたら `SY0001` | A.1.3 `parameter_port_declaration`、§6.20.1 | parameter_omit_invalid1/2/3 は AsExpected (Parse で失敗) |
+| M-b | 単純名の探索で、内側のスコープの「参照より後の宣言」は無いものとして外側を探す。外側にも参照より前の宣言が無いときだけ R-5 の `SM0002` | §23.9 | br961 は AsExpected (Simulate まで通る) |
+| M-c | 属性の値の式の単純名を、属性を囲む最も内側のスコープから解決し、パラメータ・genvar 以外 (変数・ネット・イベント) なら `SM0107`、未宣言なら `SM0001`。階層名と関数の名前は見ない | §5.12 (A.9.1 `attr_spec`) | check_constant_4 は AsExpected |
+| M-d | `specparam` (モジュール項目と specify の中) の名前を読み飛ばしたトークンから集め、参照されたら `SM0001` ではなく `UN0220` (未対応。PLAN §0)。ただしパラメータの宣言の中での参照は `SM0024` (§6.20.5 の表: パラメータに specparam を代入できない) | §6.20.5、§30 | pr3309391 は Undetermined (`UN0220`)。sv-tests の 6.20.5--specparam_inv は AsExpected のまま (`SM0024`) |
+| K-a | `-g1995`/`-g1` のケースは Skipped (`Verilog-1995 test (-g1995): sv-sim has no IEEE 1364-1995 rules`)。`-g2001`/`-g2001-noconfig`/`-g2`/`-g2005` は受け付ける | — | 該当の 2 件 (check_constant_3、scope2b) は K-b で fsv の定義 (normal) になるので Skipped にはならない |
+| K-b | `regress-fsv.list` を先に読み、同名の `regress-vlg.list` の定義を使わない (ドライバと同じ「先に読んだ定義が勝つ」)。fsv だけにある名前はケースにしない (ケースの集合は vlg の 1769 件のまま)。fsv の行を使ったケースは `meta.list = regress-fsv.list`、元の vlg の 2 欄目を `meta.vlg_type` に残す | — | B-ver の 11 件はすべて AsExpected (Simulate まで通る)。ほかに fsv で normal になったケース (br_gh1182、br_gh25a/b 等) は `UN` で Undetermined のまま。fsv で `NI` のもの (br605a/b、br971、br1015a) は種類の Skipped |
+| K-c | 名前の表 (`KNOWN_DIFF_CASES`) で既知の差の ID を `meta.known_diff` に付ける。`ICARUS:INFLOOP` (always 無遅延の CE 11 件) は Skipped (理由に ID と §9.2.2.1)、`ICARUS:LENIENT` (undef) は期待はエラー | §9.2.2.1、§22.5.1、§22.5.2 | INFLOOP の 11 件は Undetermined (Skipped)。undef は AsExpected |
+| K-d | `-gno-io-range-error` の `normal`/`CO` は期待はエラー (`should_fail`、`target = Elaborate`、`ICARUS:NO_IO_RANGE_ERROR`) | §23.2.2.1 | br_gh788、pr1841300、pr1960619 は **Unexpected** (sv-sim は V-60 の暫定で範囲の食い違いを受理している)。pr1723367、pr2001162 は Elaborate の `UN` で Undetermined |
+| K-e | `-gspecify` の `CE` は Skipped (`PLAN:0`)。`normal`/`CO` は specify を無視したまま測る。`-Winfloop` は警告の切り替えなので受け付ける (その CE は K-c の表)。`-Ttyp` は既定 (typ) と同じなので受け付ける。`-Tmin`/`-Tmax` も受け付ける (M1 は出力を照合しない。Compare (M2) で選択の仕組みが要る) | §30 (PLAN §0) | par_mismatch は Undetermined (Skipped) |
+
+### 5.2 前後の比較
+
+ivtest (1769 件):
+
+| | 前 (e72b292) | 後 |
+|---|---|---|
+| should_fail | 228 | 213 |
+| 最終判定 | AsExpected 1153 / Unexpected 50 / Undetermined 566 | AsExpected 1169 / Unexpected 20 / Undetermined 580 |
+| 段階判定 Preprocess | 1754/1769、Unexpected 6、EarlyFail 3、Undetermined 6 | 1741/1769、Unexpected 2、EarlyFail 4、Undetermined 22 |
+| 段階判定 Parse | 1671/1769、Unexpected 1、EarlyFail 7、Undetermined 90 | 1656/1765、Unexpected 1、EarlyFail 10、Undetermined 98 |
+| 段階判定 Elaborate | 1144/1769、Unexpected 42、Undetermined 583 | 1156/1765、Unexpected 16、Undetermined 593 |
+| 段階判定 Simulate | 1023/1518、Unexpected 1、Undetermined 494 | 1034/1529、Unexpected 1、Undetermined 494 |
+
+Preprocess の AsExpected が減ったのは Skipped (6 → 22: INFLOOP 11、PLAN:0 1、fsv の NI 4) が増えたため。
+
+sv-tests (1028 件): 最終判定 AsExpected 206 / Unexpected 0 / Undetermined 822、段階判定 Preprocess 918/924、Parse 130/834、
+Elaborate 91/820、Simulate 25/307 (いずれも Unexpected 0)、m1 部分集合 Elaborate 90/142・Simulate 25/58 で、**前後で全ケースの結果が同じ**。
+
+### 5.3 残りの Unexpected (20 件)
+
+- 今回やらない (VCS 確認・ユーザ判断待ち): br_gh435 (P-b)、pr2794144 (S-b)、itor_rtoi (M-e)、pr1705027 (M-f)、module_output_port_var2 (M-g)、
+  z1/z2 (E-a)、br_gh156、no_timescale_in_module (P-d)、pr1467825/pr478 (P-c)。
+- V-60 (非 ANSI のポートの範囲の食い違いを暫定で受理): module_nonansi_vec_fail2/3、task_nonansi_vec_fail2/3、pr1704013、
+  および K-d で期待をエラーにした br_gh788、pr1841300、pr1960619。V-60 を「エラー」に決めれば 8 件とも解消する見込み。
+- br1000: T28 の RT0002 (`--max-delta` の上限による実行時エラー) で Simulate が Fail (T28 からの既知。今回の変更とは無関係)。

@@ -214,3 +214,24 @@ fn default_nettype_un_once_per_module() {
     let n = l.codes().iter().filter(|c| **c == "UN0201").count();
     assert_eq!(n, 2, "{}", l.dump_diags());
 }
+
+/// §6.20.5、§30 (M1-T30 M-d): 読み飛ばした `specparam` (モジュール項目・specify の中) の名前を
+/// 参照したら、未宣言 (SM0001) ではなく未対応 (UN0220)。
+#[test]
+fn specparam_reference_is_unsupported() {
+    let l = lower(
+        "module m; specify specparam Tdelay = 5, Tw = 2; endspecify\n\
+         initial #(Tdelay) $display(Tw); endmodule\n",
+    );
+    assert_eq!(l.errors(), vec!["UN0220", "UN0220"]);
+    let l = lower("module m; specparam [3:0] d = 1; initial $display(d); endmodule\n");
+    assert_eq!(l.errors(), vec!["UN0220"]);
+    // §6.20.5 (表 6-11): パラメータには specparam を代入できない → SM0024 (未対応ではなく誤り)
+    let l = lower("module m; specparam d = 50; parameter p = d + 2; endmodule\n");
+    assert_eq!(l.errors(), vec!["SM0024"]);
+    let l = lower("module m #(parameter p = d); specparam d = 1; endmodule\n");
+    assert_eq!(l.errors(), vec!["SM0024"]);
+    // specparam でない未宣言の名前は従来どおり SM0001
+    let l = lower("module m; specify specparam T = 1; endspecify initial $display(x); endmodule\n");
+    assert_eq!(l.errors(), vec!["SM0001"]);
+}

@@ -1,6 +1,16 @@
 //! コンパイラ指令の処理 (IEEE 1800-2023 §22.3〜§22.14)。
 //!
-//! 指令の引数は同じ行から読む。マクロ展開の中に現れた指令は、展開の結果の続きから読む
+//! 指令の引数の読み方:
+//! - 規格が行の制約を書いている指令は同じ行から読む: `` `define`` の本体 (§22.5.1。行末で終わる)、
+//!   `` `include`` (§22.4。同じ行には空白とコメントだけ)、`` `line`` (§22.12)、`` `pragma`` (§22.11)。
+//!   Annex E の任意の指令 (`` `default_decay_time`` 等) も、引数を検査せず読み捨てるので同じ行に限る。
+//! - それ以外の引数を取る指令 (`` `undef``、`` `ifdef``/`` `ifndef``/`` `elsif``、`` `timescale``、
+//!   `` `default_nettype``、`` `unconnected_drive``、`` `begin_keywords``) は、規格に行の制約が無く、
+//!   指令名と引数の間は空白 (改行を含む。§5.3) とコメント (§5.4) で区切られるだけなので、
+//!   改行と複数行のコメントを越えて次のトークンを読む ([`ARG`])。
+//!   引数が誤っているときは、同じ行の残りだけを読み飛ばす。
+//!
+//! マクロ展開の中に現れた指令は、展開の結果の続きから読む
 //! (`` `define`` の本体はその展開の残り全部。plan.md §3.2 R-15)。
 
 use std::path::{Path, PathBuf};
@@ -31,6 +41,9 @@ enum CondArg {
     Expr,
     Missing,
 }
+
+/// 行の制約の無い指令の引数を探す範囲 (改行・コメントを越える。§5.3、§5.4、§22)。
+const ARG: PeekMode = PeekMode::Any;
 
 fn is_name(kind: TokenKind) -> bool {
     matches!(
@@ -75,9 +88,9 @@ impl Preprocessor<'_> {
         let line = PeekMode::SameLine;
         match kind {
             D::Define => self.define(p, if in_expn { PeekMode::Frame } else { line }),
-            D::Undef => match self.peek(line) {
+            D::Undef => match self.peek(ARG) {
                 Some((t, _)) if is_name(t.kind) => {
-                    let n = self.take(line, TriviaKind::Directive).expect("peeked");
+                    let n = self.take(ARG, TriviaKind::Directive).expect("peeked");
                     let name = self.spelling(n.tok.span).to_vec();
                     self.macros.remove(&name);
                 }
@@ -105,7 +118,7 @@ impl Preprocessor<'_> {
             }
             D::Timescale => self.timescale(p),
             D::DefaultNettype => {
-                let v = match self.peek(line) {
+                let v = match self.peek(ARG) {
                     Some((t, _)) if is_name(t.kind) => {
                         DefaultNettype::from_bytes(self.spelling(t.span))
                     }
@@ -113,12 +126,12 @@ impl Preprocessor<'_> {
                 };
                 match v {
                     Some(v) => {
-                        self.take(line, TriviaKind::Directive);
+                        self.take(ARG, TriviaKind::Directive);
                         self.state.default_nettype = v;
                         self.record_state();
                     }
                     None => {
-                        let at = self.peek(line).map_or(p.tok.span, |(t, _)| t.span);
+                        let at = self.peek(ARG).map_or(p.tok.span, |(t, _)| t.span);
                         self.error(
                             codes::PP0019,
                             at,
@@ -130,7 +143,7 @@ impl Preprocessor<'_> {
                 }
             }
             D::UnconnectedDrive => {
-                let v = match self.peek(line) {
+                let v = match self.peek(ARG) {
                     Some((t, _)) => match self.spelling(t.span) {
                         b"pull0" => Some(UnconnectedDrive::Pull0),
                         b"pull1" => Some(UnconnectedDrive::Pull1),
@@ -140,12 +153,12 @@ impl Preprocessor<'_> {
                 };
                 match v {
                     Some(v) => {
-                        self.take(line, TriviaKind::Directive);
+                        self.take(ARG, TriviaKind::Directive);
                         self.state.unconnected_drive = Some(v);
                         self.record_state();
                     }
                     None => {
-                        let at = self.peek(line).map_or(p.tok.span, |(t, _)| t.span);
+                        let at = self.peek(ARG).map_or(p.tok.span, |(t, _)| t.span);
                         self.error(
                             codes::PP0020,
                             at,
@@ -182,7 +195,7 @@ impl Preprocessor<'_> {
             D::Pragma => self.pragma(p, if in_expn { PeekMode::Frame } else { line }),
             D::Line => self.line(p),
             D::BeginKeywords => {
-                let ver = match self.peek(line) {
+                let ver = match self.peek(ARG) {
                     Some((t, _)) if t.kind == TokenKind::StringLit => {
                         KeywordVersion::from_specifier(unquote(self.spelling(t.span)))
                     }
@@ -190,11 +203,11 @@ impl Preprocessor<'_> {
                 };
                 match ver {
                     Some(v) => {
-                        self.take(line, TriviaKind::Directive);
+                        self.take(ARG, TriviaKind::Directive);
                         self.kw_stack.push((v, p.tok.span));
                     }
                     None => {
-                        let at = self.peek(line).map_or(p.tok.span, |(t, _)| t.span);
+                        let at = self.peek(ARG).map_or(p.tok.span, |(t, _)| t.span);
                         self.error(
                             codes::PP0024,
                             at,
@@ -563,7 +576,7 @@ impl Preprocessor<'_> {
 
     /// `` `ifdef`` 等の引数: マクロ名、または 1800-2023 の括弧付きの式 (構文だけ読んで `UN`、偽)。
     fn cond_arg(&mut self, p: &Pulled, report: bool) -> CondArg {
-        let line = PeekMode::SameLine;
+        let line = ARG;
         match self.peek(line) {
             Some((t, _)) if is_name(t.kind) => {
                 let n = self.take(line, TriviaKind::Directive).expect("peeked");
@@ -607,7 +620,7 @@ impl Preprocessor<'_> {
     /// 括弧付きの式を読む (識別子、`!`、`&&`、`||`、`->`、`<->`、括弧。§22.6)。形が正しければ `true`。
     /// 再帰を使わず、状態と括弧の深さだけで検査する。
     fn cond_expr(&mut self) -> bool {
-        let line = PeekMode::SameLine;
+        let line = ARG;
         let mut depth = 0u32;
         // true: 被演算子を待っている。
         let mut want_operand = true;
@@ -638,7 +651,7 @@ impl Preprocessor<'_> {
                 _ => false,
             };
             if !ok {
-                // 誤り: 括弧が閉じるまで (同じ行の範囲で) 読み飛ばす。
+                // 誤り: 括弧が閉じるまで読み飛ばす。
                 while depth > 0 {
                     match self.take(line, TriviaKind::Directive) {
                         Some(x) if x.tok.kind == TokenKind::Punct(Punct::RParen) => depth -= 1,
@@ -824,9 +837,9 @@ impl Preprocessor<'_> {
     fn timescale(&mut self, p: Pulled) {
         let expn = p.expn();
         let unit = self.time_value();
-        let slash = match self.peek(PeekMode::SameLine) {
+        let slash = match self.peek(ARG) {
             Some((t, _)) if t.kind == TokenKind::Punct(Punct::Slash) => {
-                self.take(PeekMode::SameLine, TriviaKind::Directive);
+                self.take(ARG, TriviaKind::Directive);
                 true
             }
             _ => false,
@@ -859,7 +872,7 @@ impl Preprocessor<'_> {
 
     /// `10 ns` または `10ns` を読む。
     fn time_value(&mut self) -> Result<TimeValue, ()> {
-        let line = PeekMode::SameLine;
+        let line = ARG;
         let Some((t, _)) = self.peek(line) else {
             return Err(());
         };

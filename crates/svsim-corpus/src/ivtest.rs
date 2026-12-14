@@ -1,9 +1,22 @@
 //! ivtest (Icarus Verilog の回帰テスト) のアダプタ (M1 plan.md §8.5、M1-T20。Q-4: M1 は取得と計測のみ)。
 //!
-//! ivtest のテストの一覧 [`IVTEST_LISTS`] (`<root>/regress-vlg.list`。1364-2005 のテスト) を読み、
+//! ivtest のテストの一覧 [`IVTEST_LISTS`] (`<root>/regress-fsv.list` と `<root>/regress-vlg.list`) を読み、
 //! 1 行を 1 ケースにする。ivtest のスクリプトは GPL なのでコードは写していない。固定コミット
 //! (v13_0、`dfeee909`) の `vvp_reg.pl` と `perl-lib/RegressionList.pm` の**挙動**を読んで、
 //! 次の規則にした。
+//!
+//! # 一覧の組み合わせ (M1-T30 K-b)
+//!
+//! - ケースの集合は `regress-vlg.list` (1364-2005 のテスト) の名前。
+//! - ivtest のドライバは SystemVerilog を強制する設定 (`--force-sv`) のとき `regress-fsv.list` を最初に読み、
+//!   同じ名前は**先に読んだ定義が勝つ** (後の一覧の同名の行は読み飛ばす)。`regress-fsv.list` は「1800 に
+//!   対応したシミュレータなら通るべきテスト」の定義 (1364 では誤りだが 1800 では合法、等) で、sv-sim は
+//!   `.v` も構文・意味を 1800-2023 で解釈する (版ごとの検査は未定。ivtest-triage.md §4 の Q-1) ので、
+//!   こちらに合わせる: `regress-vlg.list` の名前が `regress-fsv.list` にもあれば、fsv の行を使う
+//!   (`list` は `regress-fsv.list`、元の vlg の 2 欄目は `meta` の `vlg_type` に残す)。
+//! - `regress-fsv.list` にだけある名前 (`regress-synth.list` 等、M1 で読まない一覧のテスト) はケースにしない
+//!   (ケースの集合を `regress-vlg.list` のまま保つ)。
+//! - どちらの一覧も、無ければエラー ([`Discovery::errors`])。
 //!
 //! # 一覧の行
 //!
@@ -64,6 +77,9 @@
 //!
 //! - SystemVerilog の世代の指定 [`SV_GENERATIONS`] (`-g2005-sv`、`-g2009`、`-g2012`、`-g2017`、`-g2023`):
 //!   SV のテストなので M1 では評価しない (M1 plan.md §8.5)。
+//! - 1364-1995 の世代の指定 [`V1995_GENERATIONS`] (`-g1995`、`-g1`): sv-sim は 1364-1995 の規則
+//!   (宣言の初期値が無い、左辺の暗黙のネットが無い 等) を持たないので評価しない ([`skip_reason_v1995`]。
+//!   M1-T30 K-a)。`-g2001`/`-g2001-noconfig`/`-g2`/`-g2005` は 1364-2005 と同じ扱いで受け付ける。
 //! - ケースの入力を変える引数で、[`TestCase`] で表せないもの (`-f<コマンドファイル>`、`-y<ライブラリ>` 等。
 //!   下の「受け付ける引数」以外のすべて)。
 //!
@@ -77,10 +93,35 @@
 //!
 //! `+` で始まる実行時の引数は `meta` の `plusargs` に残す (Simulate の runner が使う。M1-T18)。
 //!
+//! 受け付ける Icarus の引数のうち、期待に関わるものの扱い (M1-T30 K-c〜K-e):
+//!
+//! - `-gno-io-range-error` (非 ANSI のポートの範囲の食い違いをエラーから警告に下げる Icarus 独自の切り替え):
+//!   IEEE 1800-2023 §23.2.2.1 (1364-2005 §12.3.3) では誤りなので、`normal`/`CO` のケースでも
+//!   **期待はエラー** (`should_fail`、`target = Elaborate`) にする。既知の差 [`KNOWN_DIFF_NO_IO_RANGE_ERROR`]。
+//! - `-gspecify` (specify を解釈する): `CE` のケースは specify の中の誤りを期待しているが、sv-sim は specify を
+//!   読み飛ばして無視する (PLAN §0 の非目標、M1 plan.md §1.3) ので評価しない (`Skipped`、既知の差
+//!   [`KNOWN_DIFF_PLAN0`])。`normal`/`CO` は specify を無視したまま測る (遅延の値の照合は Compare = M2)。
+//! - `-Winfloop` (Icarus の「タイミング制御の無い always」の静的な検査の警告の切り替え): 警告だけなので
+//!   受け付ける。その検査による `CE` は下の名前の表 (`ICARUS:INFLOOP`) で扱う。
+//! - `-Ttyp`/`-Tmin`/`-Tmax` (min:typ:max の選択): 受け付ける。`-Ttyp` は Icarus と sv-sim の既定 (typ) と
+//!   同じ。`-Tmin`/`-Tmax` は値が変わるが、M1 は出力を照合しないので影響しない (Compare = M2 で選択の
+//!   仕組みが要る)。
+//!
+//! # 名前で決める既知の差 ([`KNOWN_DIFF_CASES`]。M1-T30 K-c、ivtest-triage.md)
+//!
+//! 一覧の期待が Icarus 独自の挙動に依るケースは、名前の表で既知の差の ID (`ICARUS:<種類>`) を
+//! `meta` の `known_diff` に付け、期待を規格に合わせる:
+//!
+//! - `ICARUS:INFLOOP` (`CE`): タイミング制御の無い always を Icarus は誤りにするが、1800-2023 §9.2.2.1 は
+//!   誤りにしない (実行が進まないだけ)。`Skipped` (理由に ID を書く)。
+//! - `ICARUS:LENIENT` (`normal`): Icarus は警告で済ませるが、規格では誤り (例: `` `undef`` した後の
+//!   マクロの使用。§22.5.1、§22.5.2)。期待はエラー。
+//!
 //! # meta
 //!
 //! `type` (種類)、`list` (一覧のファイル名)、`line` (行番号)、`dir`、`ivl_args`、`plusargs`、`gold`、
-//! `unordered` (`1`)、`diff` (`<a>:<b>[:<n>]`)、`skip` (印の理由)。空のものは入れない。
+//! `unordered` (`1`)、`diff` (`<a>:<b>[:<n>]`)、`skip` (印の理由)、`vlg_type` (fsv の行を使ったときの
+//! vlg の 2 欄目)、`known_diff` (既知の差の ID)。空のものは入れない。
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -93,8 +134,45 @@ use crate::discover::{
 use crate::paths::{check_rel_path, join_normalized};
 use crate::stage::Stage;
 
-/// 読む一覧 (`<root>` からの相対)。M1 plan.md §8.5 は 1364-2005 のテストの `regress-vlg.list` だけ。
-pub const IVTEST_LISTS: [&str; 1] = ["regress-vlg.list"];
+/// SystemVerilog を強制する設定でドライバが最初に読む一覧 (モジュールの doc の「一覧の組み合わせ」)。
+pub const FSV_LIST: &str = "regress-fsv.list";
+
+/// ケースの集合を決める一覧 (1364-2005 のテスト。M1 plan.md §8.5)。
+pub const VLG_LIST: &str = "regress-vlg.list";
+
+/// 読む一覧 (`<root>` からの相対)。読む順 (先の定義が勝つ)。
+pub const IVTEST_LISTS: [&str; 2] = [FSV_LIST, VLG_LIST];
+
+/// 1364-1995 の世代を選ぶ iverilog の引数。これを持つケースは `Skipped` (M1-T30 K-a)。
+pub const V1995_GENERATIONS: [&str; 2] = ["-g1995", "-g1"];
+
+/// 既知の差: タイミング制御の無い always を Icarus が誤りにする (1800-2023 §9.2.2.1 は誤りにしない)。
+pub const KNOWN_DIFF_INFLOOP: &str = "ICARUS:INFLOOP";
+
+/// 既知の差: Icarus が警告で済ませるが規格では誤り。
+pub const KNOWN_DIFF_LENIENT: &str = "ICARUS:LENIENT";
+
+/// 既知の差: `-gno-io-range-error` で Icarus が非 ANSI のポートの範囲の食い違いを許す (§23.2.2.1 では誤り)。
+pub const KNOWN_DIFF_NO_IO_RANGE_ERROR: &str = "ICARUS:NO_IO_RANGE_ERROR";
+
+/// 既知の差: specify を解釈する前提のケース (`-gspecify` の `CE`)。specify は PLAN §0 の非目標。
+pub const KNOWN_DIFF_PLAN0: &str = "PLAN:0";
+
+/// 名前で決める既知の差 (ivtest-triage.md §2・§3 の分類 B と OK)。`(名前, ID)`。
+pub const KNOWN_DIFF_CASES: &[(&str, &str)] = &[
+    ("always3.1.10A", KNOWN_DIFF_INFLOOP),
+    ("always3.1.1A", KNOWN_DIFF_INFLOOP),
+    ("always3.1.1B", KNOWN_DIFF_INFLOOP),
+    ("always3.1.2A", KNOWN_DIFF_INFLOOP),
+    ("always3.1.2B", KNOWN_DIFF_INFLOOP),
+    ("always3.1.2C", KNOWN_DIFF_INFLOOP),
+    ("always3.1.2D", KNOWN_DIFF_INFLOOP),
+    ("always3.1.2E", KNOWN_DIFF_INFLOOP),
+    ("always3.1.2F", KNOWN_DIFF_INFLOOP),
+    ("no_if_statement", KNOWN_DIFF_INFLOOP),
+    ("pr1862744b", KNOWN_DIFF_INFLOOP),
+    ("undef", KNOWN_DIFF_LENIENT),
+];
 
 /// 版ごとの差し替えの行 (`<接頭辞>:<名前>`) のうち使う接頭辞 (固定コミット v13_0 の版)。
 pub const ICARUS_VERSION_PREFIX: &str = "v13";
@@ -278,6 +356,25 @@ pub fn skip_reason_sv(arg: &str) -> String {
     format!("SystemVerilog test ({arg})")
 }
 
+/// 1364-1995 の世代の引数を持つケースの `Skipped` の理由。
+pub fn skip_reason_v1995(arg: &str) -> String {
+    format!("Verilog-1995 test ({arg}): sv-sim has no IEEE 1364-1995 rules")
+}
+
+/// 既知の差で評価しないケースの `Skipped` の理由。
+pub fn skip_reason_known_diff(id: &str) -> String {
+    let why = match id {
+        KNOWN_DIFF_INFLOOP => {
+            "Icarus rejects an always construct without timing control; IEEE 1800-2023 §9.2.2.1 does not make it an error"
+        }
+        KNOWN_DIFF_PLAN0 => {
+            "the expected error is in a specify block (-gspecify); specify is read and ignored (PLAN §0 non-goal)"
+        }
+        _ => "Icarus-specific expectation",
+    };
+    format!("known difference {id}: {why}")
+}
+
 /// 受け付けない iverilog の引数を持つケースの `Skipped` の理由。
 pub fn skip_reason_option(arg: &str) -> String {
     format!("unsupported iverilog option `{arg}`")
@@ -288,8 +385,13 @@ pub fn skip_reason_option(arg: &str) -> String {
 pub struct ArgClass {
     /// `-D` のマクロ (`NAME` か `NAME=VALUE`)。
     pub defines: Vec<String>,
-    /// `Skipped` にする理由 (SystemVerilog の世代が先、次に受け付けない引数の最初のもの)。
+    /// `Skipped` にする理由 (SystemVerilog の世代が先、次に 1364-1995 の世代、次に受け付けない引数の
+    /// 最初のもの)。
     pub skip: Option<String>,
+    /// `-gno-io-range-error` がある (期待はエラー。モジュールの doc)。
+    pub no_io_range_error: bool,
+    /// `-gspecify` がある。
+    pub specify: bool,
 }
 
 /// iverilog の追加引数を分類する (モジュールの doc の「追加引数 → `Skipped` の印」)。
@@ -297,9 +399,12 @@ pub fn classify_args(args: &[String]) -> ArgClass {
     let mut c = ArgClass::default();
     let mut unsupported = None;
     let mut sv = None;
+    let mut v1995 = None;
     for a in args {
         if SV_GENERATIONS.contains(&a.as_str()) {
             sv.get_or_insert_with(|| skip_reason_sv(a));
+        } else if V1995_GENERATIONS.contains(&a.as_str()) {
+            v1995.get_or_insert_with(|| skip_reason_v1995(a));
         } else if let Some(d) = a.strip_prefix("-D") {
             if d.is_empty() || d.starts_with('=') {
                 unsupported.get_or_insert_with(|| skip_reason_option(a));
@@ -309,9 +414,22 @@ pub fn classify_args(args: &[String]) -> ArgClass {
         } else if !is_accepted_arg(a) {
             unsupported.get_or_insert_with(|| skip_reason_option(a));
         }
+        match a.as_str() {
+            "-gno-io-range-error" => c.no_io_range_error = true,
+            "-gspecify" => c.specify = true,
+            _ => {}
+        }
     }
-    c.skip = sv.or(unsupported);
+    c.skip = sv.or(v1995).or(unsupported);
     c
+}
+
+/// 名前で決める既知の差 ([`KNOWN_DIFF_CASES`]) の ID。
+pub fn known_diff_of(name: &str) -> Option<&'static str> {
+    KNOWN_DIFF_CASES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, id)| *id)
 }
 
 /// ケースの入力を変えない (または M1 の計測に影響しない) ので受け付ける iverilog の引数か。
@@ -360,18 +478,48 @@ pub fn ivtest_case(
     }
 
     let args = classify_args(&l.ivl_args);
-    let (target, should_fail, skip) = match type_expectation(&l.ty) {
+    let (mut target, mut should_fail, mut skip) = match type_expectation(&l.ty) {
         Some((t, sf)) => (t, sf, args.skip),
         None => (Stage::Preprocess, false, Some(skip_reason_type(&l.ty))),
     };
-    if let Some(r) = skip {
-        meta.insert(SKIP_META_KEY.to_string(), r);
-    }
-    let reason = match l.ty.as_str() {
+    let mut reason = match l.ty.as_str() {
         "CE" => Some("ivtest CE: compilation errors are expected".to_string()),
         "RE" => Some("ivtest RE: runtime errors are expected".to_string()),
         _ => None,
     };
+    // 既知の差 (モジュールの doc)。種類が評価の対象のときだけ。
+    let measured = type_expectation(&l.ty).is_some();
+    let known = if !measured {
+        None
+    } else if let Some(id) = known_diff_of(&l.name) {
+        Some(id)
+    } else if args.no_io_range_error && !should_fail {
+        Some(KNOWN_DIFF_NO_IO_RANGE_ERROR)
+    } else if args.specify && l.ty == "CE" {
+        Some(KNOWN_DIFF_PLAN0)
+    } else {
+        None
+    };
+    if let Some(id) = known {
+        meta.insert("known_diff".to_string(), id.to_string());
+        match id {
+            KNOWN_DIFF_INFLOOP | KNOWN_DIFF_PLAN0 => {
+                skip.get_or_insert_with(|| skip_reason_known_diff(id));
+            }
+            _ if !should_fail => {
+                // 規格では誤り: 期待はエラー (CE と同じく Elaborate までに失敗すれば期待どおり)。
+                target = Stage::Elaborate;
+                should_fail = true;
+                reason = Some(format!(
+                    "known difference {id}: an error is expected by IEEE 1800-2023 (Icarus accepts it)"
+                ));
+            }
+            _ => {}
+        }
+    }
+    if let Some(r) = skip {
+        meta.insert(SKIP_META_KEY.to_string(), r);
+    }
     Ok(TestCase {
         id: format!("{entry_name}/{}", l.name),
         files: vec![file],
@@ -389,7 +537,8 @@ pub fn ivtest_case(
 
 /// ivtest アダプタ。`root` はチェックアウトからの相対パス (マニフェストの `discover.root`)。
 ///
-/// [`IVTEST_LISTS`] を読んでケースを作る。ケースは `id` のバイト順に並べる (決定性のため)。
+/// [`IVTEST_LISTS`] を読んでケースを作る (モジュールの doc の「一覧の組み合わせ」)。ケースは `id` の
+/// バイト順に並べる (決定性のため)。
 pub fn discover_ivtest(
     entry_name: &str,
     checkout_dir: &Path,
@@ -397,7 +546,7 @@ pub fn discover_ivtest(
 ) -> Result<Discovery, Error> {
     let root_abs = checked_root(checkout_dir, root)?;
     let mut d = Discovery::default();
-    for list in IVTEST_LISTS {
+    let read = |list: &str, d: &mut Discovery| -> Option<ParsedList> {
         let list_rel = join_normalized(root, Path::new(list));
         let list_abs = root_abs.join(list);
         let is_file = fs::symlink_metadata(&list_abs).is_ok_and(|m| m.file_type().is_file());
@@ -406,7 +555,7 @@ pub fn discover_ivtest(
                 path: list_rel,
                 message: "test list is missing or not a regular file".into(),
             });
-            continue;
+            return None;
         }
         let text = match read_text(&list_abs) {
             Ok(t) => t,
@@ -415,7 +564,7 @@ pub fn discover_ivtest(
                     path: list_rel,
                     message,
                 });
-                continue;
+                return None;
             }
         };
         let parsed = parse_list(&text);
@@ -423,32 +572,54 @@ pub fn discover_ivtest(
             path: list_rel.clone(),
             message: format!("line {line}: {msg}"),
         };
-        d.warnings.extend(parsed.warnings.into_iter().map(diag));
-        d.errors.extend(parsed.errors.into_iter().map(diag));
-        for l in &parsed.lines {
-            let case = match ivtest_case(entry_name, root, list, l) {
-                Ok(c) => c,
-                Err(msg) => {
-                    d.warnings.push(diag((l.line, msg)));
-                    continue;
-                }
-            };
-            // 入力ファイルが通常のファイルとしてあること (シンボリックリンクはたどらない)
-            let src = &case.files[0];
-            let exists =
-                fs::symlink_metadata(checkout_dir.join(src)).is_ok_and(|m| m.file_type().is_file());
-            if !exists {
-                d.errors.push(Diagnostic {
-                    path: src.clone(),
-                    message: format!(
-                        "line {}: source file of test `{}` is missing or not a regular file",
-                        l.line, l.name
-                    ),
+        d.warnings.extend(parsed.warnings.iter().cloned().map(diag));
+        d.errors.extend(parsed.errors.iter().cloned().map(diag));
+        Some(parsed)
+    };
+    let fsv = read(FSV_LIST, &mut d).unwrap_or_default();
+    let Some(vlg) = read(VLG_LIST, &mut d) else {
+        return Ok(d);
+    };
+    for vl in &vlg.lines {
+        // 先に読んだ fsv の定義が勝つ
+        let (list, l) = match fsv.lines.iter().find(|f| f.name == vl.name) {
+            Some(f) => (FSV_LIST, f),
+            None => (VLG_LIST, vl),
+        };
+        let list_rel = join_normalized(root, Path::new(list));
+        let mut case = match ivtest_case(entry_name, root, list, l) {
+            Ok(c) => c,
+            Err(msg) => {
+                d.warnings.push(Diagnostic {
+                    path: list_rel,
+                    message: format!("line {}: {msg}", l.line),
                 });
                 continue;
             }
-            d.cases.push(case);
+        };
+        if list == FSV_LIST {
+            let mut ty = vl.ty.clone();
+            for a in vl.ivl_args.iter().chain(&vl.plusargs) {
+                ty.push(',');
+                ty.push_str(a);
+            }
+            case.meta.insert("vlg_type".to_string(), ty);
         }
+        // 入力ファイルが通常のファイルとしてあること (シンボリックリンクはたどらない)
+        let src = &case.files[0];
+        let exists =
+            fs::symlink_metadata(checkout_dir.join(src)).is_ok_and(|m| m.file_type().is_file());
+        if !exists {
+            d.errors.push(Diagnostic {
+                path: src.clone(),
+                message: format!(
+                    "line {}: source file of test `{}` is missing or not a regular file",
+                    l.line, l.name
+                ),
+            });
+            continue;
+        }
+        d.cases.push(case);
     }
     d.cases.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
     Ok(d)
@@ -522,18 +693,98 @@ mod tests {
         // SV の理由は、ほかの受け付けない引数より優先する
         let c = case("t1 normal,-yx,-gspecify,-g2005-sv ivltests\n");
         assert_eq!(skip_reason(&c), Some("SystemVerilog test (-g2005-sv)"));
-        // SV でない世代は受け付ける
-        for a in [
-            "-g2001",
-            "-g2001-noconfig",
-            "-g1995",
-            "-g2005",
-            "-g2",
-            "-g1",
-        ] {
+        // SV でない 1364-2001/2005 の世代は受け付ける
+        for a in ["-g2001", "-g2001-noconfig", "-g2005", "-g2"] {
             let c = case(&format!("t1 normal,{a} ivltests\n"));
             assert!(skip_reason(&c).is_none(), "{a}");
         }
+    }
+
+    // M1-T30 K-a: 1364-1995 の世代 (-g1995、-g1) は Skipped (理由付き)。SV の世代が優先
+    #[test]
+    fn v1995_generations_are_skipped() {
+        for a in V1995_GENERATIONS {
+            let c = case(&format!("t1 CE,{a} ivltests\n"));
+            assert_eq!(skip_reason(&c), Some(skip_reason_v1995(a).as_str()), "{a}");
+            assert!(c.expect.should_fail);
+        }
+        let c = case("t1 CE,-g1995,-g2009 ivltests\n");
+        assert_eq!(skip_reason(&c), Some("SystemVerilog test (-g2009)"));
+        // 受け付けない引数より優先
+        let c = case("t1 CE,-yx,-g1 ivltests\n");
+        assert_eq!(skip_reason(&c), Some(skip_reason_v1995("-g1").as_str()));
+    }
+
+    // M1-T30 K-d: -gno-io-range-error の normal/CO は「期待はエラー」(§23.2.2.1)
+    #[test]
+    fn no_io_range_error_expects_error() {
+        for ty in ["normal", "CO"] {
+            let c = case(&format!(
+                "t1 {ty},-gno-io-range-error,-Wno-anachronisms ivltests\n"
+            ));
+            assert!(c.expect.should_fail, "{ty}");
+            assert_eq!(c.expect.target, Stage::Elaborate);
+            assert!(skip_reason(&c).is_none());
+            assert_eq!(c.meta["known_diff"], KNOWN_DIFF_NO_IO_RANGE_ERROR);
+            assert!(
+                c.expect
+                    .reason
+                    .as_deref()
+                    .unwrap()
+                    .contains(KNOWN_DIFF_NO_IO_RANGE_ERROR)
+            );
+        }
+        // CE はもともと期待はエラー
+        let c = case("t1 CE,-gno-io-range-error ivltests\n");
+        assert!(c.expect.should_fail);
+        assert!(!c.meta.contains_key("known_diff"));
+    }
+
+    // M1-T30 K-e: -gspecify の CE は PLAN:0 で Skipped。normal/CO はそのまま測る
+    #[test]
+    fn specify_ce_is_skipped() {
+        let c = case("par_x CE,-gspecify ivltests\n");
+        assert_eq!(
+            skip_reason(&c),
+            Some(skip_reason_known_diff(KNOWN_DIFF_PLAN0).as_str())
+        );
+        assert_eq!(c.meta["known_diff"], KNOWN_DIFF_PLAN0);
+        for ty in ["normal", "CO"] {
+            let c = case(&format!("t1 {ty},-gspecify,-Ttyp ivltests\n"));
+            assert!(skip_reason(&c).is_none(), "{ty}");
+            assert!(!c.meta.contains_key("known_diff"));
+        }
+    }
+
+    // M1-T30 K-c: 名前で決める既知の差
+    #[test]
+    fn known_diff_cases_by_name() {
+        // ICARUS:INFLOOP の CE は Skipped
+        let c = case("always3.1.1A CE ivltests\n");
+        assert_eq!(
+            skip_reason(&c),
+            Some(skip_reason_known_diff(KNOWN_DIFF_INFLOOP).as_str())
+        );
+        assert_eq!(c.meta["known_diff"], KNOWN_DIFF_INFLOOP);
+        let c = case("pr1862744b CE,-Winfloop ivltests\n");
+        assert_eq!(c.meta["known_diff"], KNOWN_DIFF_INFLOOP);
+        assert!(skip_reason(&c).is_some());
+        // ICARUS:LENIENT の normal は期待はエラー
+        let c = case("undef normal ivltests gold=undef.gold\n");
+        assert!(c.expect.should_fail);
+        assert_eq!(c.expect.target, Stage::Elaborate);
+        assert!(skip_reason(&c).is_none());
+        assert_eq!(c.meta["known_diff"], KNOWN_DIFF_LENIENT);
+        // plan に無い種類なら既知の差は付けない (種類の Skipped のまま)
+        let c = case("undef NI ivltests\n");
+        assert!(!c.meta.contains_key("known_diff"));
+        assert_eq!(skip_reason(&c), Some(skip_reason_type("NI").as_str()));
+        // 表の名前は一意
+        let mut names: Vec<&str> = KNOWN_DIFF_CASES.iter().map(|(n, _)| *n).collect();
+        let n = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), n);
     }
 
     #[test]
@@ -727,6 +978,7 @@ mod tests {
             "ivtest/regress-vlg.list",
             "# list\nzz normal ivltests\naa CE ivltests\nmissing normal ivltests\nsv CE,-g2005-sv ivltests\nbad normal ../x\n",
         );
+        write(co, "ivtest/regress-fsv.list", "# fsv\n");
         for f in ["zz", "aa", "sv"] {
             write(
                 co,
@@ -755,14 +1007,70 @@ mod tests {
         assert_eq!(s.should_fail, 2);
     }
 
+    // M1-T30 K-b: regress-fsv.list を先に読み、vlg の同名の定義を使わない。fsv だけの名前はケースにしない
+    #[test]
+    fn fsv_definitions_win() {
+        let d = tempfile::tempdir().unwrap();
+        let co = d.path();
+        write(
+            co,
+            "ivtest/regress-vlg.list",
+            "a CE ivltests\nb CE,-g1995 ivltests\nc normal ivltests\n",
+        );
+        write(
+            co,
+            "ivtest/regress-fsv.list",
+            "# fsv\na normal ivltests gold=a-fsv.gold\nb normal ivltests\nonly_fsv normal ivltests\n",
+        );
+        for f in ["a", "b", "c", "only_fsv"] {
+            write(
+                co,
+                &format!("ivtest/ivltests/{f}.v"),
+                "module m; endmodule\n",
+            );
+        }
+        let disc = discover_ivtest("ivtest", co, Path::new("ivtest")).unwrap();
+        assert!(
+            disc.errors.is_empty() && disc.warnings.is_empty(),
+            "{disc:?}"
+        );
+        let ids: Vec<&str> = disc.cases.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["ivtest/a", "ivtest/b", "ivtest/c"]);
+        let a = &disc.cases[0];
+        assert!(!a.expect.should_fail);
+        assert_eq!(a.expect.target, Stage::Simulate);
+        assert_eq!(a.meta["list"], FSV_LIST);
+        assert_eq!(a.meta["line"], "2");
+        assert_eq!(a.meta["gold"], "gold/a-fsv.gold");
+        assert_eq!(a.meta["vlg_type"], "CE");
+        // vlg の -g1995 は fsv の定義に置き換わるので Skipped にならない
+        let b = &disc.cases[1];
+        assert!(skip_reason(b).is_none());
+        assert_eq!(b.meta["vlg_type"], "CE,-g1995");
+        let c = &disc.cases[2];
+        assert_eq!(c.meta["list"], VLG_LIST);
+        assert!(!c.meta.contains_key("vlg_type"));
+    }
+
     #[test]
     fn missing_list_is_an_error() {
         let d = tempfile::tempdir().unwrap();
         fs::create_dir_all(d.path().join("ivtest")).unwrap();
         let disc = discover_ivtest("ivtest", d.path(), Path::new("ivtest")).unwrap();
         assert!(disc.cases.is_empty());
-        assert_eq!(disc.errors.len(), 1);
+        // 2 つの一覧のどちらも無い
+        assert_eq!(disc.errors.len(), 2, "{:?}", disc.errors);
         assert!(discover_ivtest("ivtest", d.path(), Path::new("nope")).is_err());
+        // fsv だけ無いのもエラー (vlg のケースは作る)
+        write(d.path(), "ivtest/regress-vlg.list", "a normal ivltests\n");
+        write(d.path(), "ivtest/ivltests/a.v", "module a; endmodule\n");
+        let disc = discover_ivtest("ivtest", d.path(), Path::new("ivtest")).unwrap();
+        assert_eq!(disc.cases.len(), 1);
+        assert_eq!(disc.errors.len(), 1);
+        assert_eq!(
+            disc.errors[0].path,
+            PathBuf::from("ivtest/regress-fsv.list")
+        );
     }
 
     #[cfg(unix)]
@@ -772,6 +1080,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         write(outside.path(), "x.v", "module x; endmodule\n");
         write(d.path(), "ivtest/regress-vlg.list", "x normal ivltests\n");
+        write(d.path(), "ivtest/regress-fsv.list", "");
         fs::create_dir_all(d.path().join("ivtest/ivltests")).unwrap();
         std::os::unix::fs::symlink(
             outside.path().join("x.v"),

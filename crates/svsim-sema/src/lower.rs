@@ -237,9 +237,11 @@ pub(crate) struct Cx<'a> {
     /// 宣言子 (`wire [7:0] a, b;`、ANSI のポート・引数の型の引き継ぎ) で範囲の式を 1 回だけ下ろし、
     /// 同じ `HirRange` (同じ `ExprId`) を共有するため。
     pub dt_cache: HashMap<NodeId, HirType>,
-    /// 値の文脈で解決できなかった単純名 (スコープ、名前、位置、トークンの位置)。モジュールの終わりに、
+    /// 値の文脈で解決できなかった単純名 (スコープ、名前、位置、パラメータの宣言の中か)。モジュールの終わりに、
     /// 後で暗黙のネットになったものは `SM0002`、それ以外は `SM0001` にする ([要VCS確認 V-47])。
-    pub undeclared: Vec<(ScopeId, Symbol, Span)>,
+    pub undeclared: Vec<(ScopeId, Symbol, Span, bool)>,
+    /// パラメータの宣言 (`parameter`/`localparam`) を下ろしている間 `true` (§6.20.5 の specparam の検査)。
+    pub in_param_decl: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -292,6 +294,7 @@ fn lower_module(
         nettype_un_done: false,
         dt_cache: HashMap::new(),
         undeclared: Vec::new(),
+        in_param_decl: false,
     };
     cx.m.scopes.push(Scope::new(
         ScopeKind::Module,
@@ -425,7 +428,122 @@ impl Cx<'_> {
         // 非 ANSI のポートの並び
         self.scope = MODULE_SCOPE;
         self.lower_nonansi_ports(md);
-        self.report_undeclared();
+        self.check_attributes(md);
+        let specparams = self.specparam_names(md);
+        self.report_undeclared(&specparams);
+    }
+
+    /// モジュールの `specparam` (モジュール項目のものと `specify` の中のもの) の名前 (§6.20.5、§30)。
+    /// `specparam` は読み飛ばして無視する (plan.md §1.3) ので宣言はしないが、参照されたときに
+    /// 「未宣言」ではなく「未対応」と言うために名前だけ集める (M1-T30 M-d)。読み飛ばしたトークンを
+    /// `specparam` から `;` まで見て、`=` の直前の識別子を名前とする。
+    fn specparam_names(&mut self, md: ModuleDecl<'_>) -> Vec<Symbol> {
+        let mut out = Vec::new();
+        let nodes: Vec<NodeRef<'_>> = md
+            .syntax()
+            .descendants()
+            .filter(|n| matches!(n.kind(), SyntaxKind::Specparam | SyntaxKind::SpecifyBlock))
+            .collect();
+        for n in nodes {
+            let toks: Vec<TokenRef<'_>> = n.tokens().collect();
+            let mut in_decl = false;
+            for (i, t) in toks.iter().enumerate() {
+                match t.kind() {
+                    TokenKind::Kw(Keyword::Specparam) => in_decl = true,
+                    TokenKind::Punct(Punct::Semi) => in_decl = false,
+                    TokenKind::Ident | TokenKind::EscapedIdent
+                        if in_decl
+                            && toks
+                                .get(i + 1)
+                                .is_some_and(|x| x.kind() == TokenKind::Punct(Punct::Eq)) =>
+                    {
+                        let sym = self.tok_sym(*t);
+                        out.push(sym);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// 属性の値の検査 (§5.12、A.9.1 `attr_spec ::= attr_name [= constant_expression]`。M1-T30 M-c)。
+    /// 属性の意味は無視する (plan.md §1.3) が、値の式の単純名は解決し、パラメータ (と genvar) 以外の
+    /// 宣言 (変数・ネット・イベント) を参照していたら定数式でないので `SM0107`、どこにも宣言が無ければ
+    /// `SM0001`。名前は属性を囲む最も内側のスコープ (位置で求める) から外側へ探す (§23.9)。
+    /// 階層名と関数呼び出しの名前は検査しない (関数の引数の式は検査する)。
+    fn check_attributes(&mut self, md: ModuleDecl<'_>) {
+        let attrs: Vec<NodeRef<'_>> = md
+            .syntax()
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::AttrSpec)
+            .collect();
+        for spec in attrs {
+            for e in spec.child_nodes() {
+                let scope = self.scope_at(self.span_of(e));
+                self.check_attr_expr(e, scope);
+            }
+        }
+    }
+
+    /// 位置 `at` を含む最も内側のスコープ。
+    fn scope_at(&self, at: Span) -> ScopeId {
+        let mut best = MODULE_SCOPE;
+        let mut best_len = u32::MAX;
+        for (id, s) in self.m.scopes.iter_enumerated() {
+            if s.span.file == at.file && s.span.lo <= at.lo && at.hi <= s.span.hi {
+                let len = s.span.hi - s.span.lo;
+                if len < best_len {
+                    best = id;
+                    best_len = len;
+                }
+            }
+        }
+        best
+    }
+
+    /// 属性の値の式 `e` の単純名を検査する ([`Self::check_attributes`])。
+    fn check_attr_expr(&mut self, e: NodeRef<'_>, scope: ScopeId) {
+        match e.kind() {
+            SyntaxKind::NameExpr => {
+                let Some(t) = e.first_token() else {
+                    return;
+                };
+                let sym = self.tok_sym(t);
+                let span = t.span();
+                let n = self.name_str(sym);
+                match self.lookup_at(scope, sym, Self::tok_pos(t)) {
+                    Some(ScopeItem::Decl(d)) => {
+                        if !matches!(
+                            self.m.decls[d].kind,
+                            DeclKind::Param { .. } | DeclKind::Genvar
+                        ) {
+                            self.error(
+                                codes::SM0107,
+                                span,
+                                format!(
+                                    "an attribute value must be a constant expression, but `{n}` is not a parameter (§5.12)"
+                                ),
+                            );
+                        }
+                    }
+                    Some(_) => {}
+                    None => self.error(codes::SM0001, span, format!("`{n}` is not declared")),
+                }
+            }
+            SyntaxKind::HierNameExpr | SyntaxKind::Attribute => {}
+            SyntaxKind::CallExpr => {
+                // 呼び出す関数の名前 (先頭の子) は飛ばし、引数を見る。
+                for c in e.child_nodes().skip(1) {
+                    self.check_attr_expr(c, scope);
+                }
+            }
+            _ => {
+                for c in e.child_nodes() {
+                    self.check_attr_expr(c, scope);
+                }
+            }
+        }
     }
 
     fn lower_item(&mut self, item: ModuleItem<'_>) {
@@ -578,9 +696,11 @@ impl Cx<'_> {
     }
 
     fn lower_param_decl(&mut self, pd: ParamDecl<'_>) {
+        let saved = std::mem::replace(&mut self.in_param_decl, true);
         for decl in pd.declarators() {
             self.fill_declarator(decl, pd.data_type());
         }
+        self.in_param_decl = saved;
     }
 
     fn lower_net_decl(&mut self, nd: NetDecl<'_>) {
@@ -1836,7 +1956,12 @@ impl Cx<'_> {
         let sym = self.tok_sym(t);
         let pos = Self::tok_pos(t);
         let span = t.span();
-        match self.m.lookup(self.scope, sym) {
+        let found = if ctx == NameCtx::PortList {
+            self.m.lookup(self.scope, sym)
+        } else {
+            self.lookup_at(self.scope, sym, pos)
+        };
+        match found {
             Some(ScopeItem::Decl(d)) => {
                 if self.aux[d].pos > pos && ctx != NameCtx::PortList {
                     let n = self.name_str(sym);
@@ -1900,19 +2025,59 @@ impl Cx<'_> {
                 NameCtx::Value => {
                     // 診断はモジュールの終わり (`report_undeclared`) で出す: 後で暗黙のネットになる
                     // 名前なら「宣言前の使用」にする。
-                    self.undeclared.push((self.scope, sym, span));
+                    self.undeclared
+                        .push((self.scope, sym, span, self.in_param_decl));
                     ExprKind::Error
                 }
             },
         }
     }
 
+    /// 位置 `pos` の単純名の探索 (§23.9)。内側のスコープから外側へ探し、そのスコープで `pos` より
+    /// 後に宣言される変数・ネット・パラメータ・イベントは「その位置ではまだ宣言されていない」ものとして
+    /// 飛ばし、外側を探し続ける (M1-T30 M-b。ivtest br961: 関数の戻り値の範囲の `w` は、後で宣言される
+    /// 同名の引数ではなくモジュールの `localparam w`)。どの外側にも無ければ、最初に見つけた後の宣言を
+    /// 返す (呼び出し側が R-5 の `SM0002` にする)。関数・タスク・ブロック・インスタンスの名前は位置に
+    /// よらない (前方参照してよい) ので、見つけた時点で返す。
+    fn lookup_at(&self, mut scope: ScopeId, sym: Symbol, pos: u32) -> Option<ScopeItem> {
+        let mut later = None;
+        loop {
+            let s = &self.m.scopes[scope];
+            match s.get(sym) {
+                Some(ScopeItem::Decl(d)) if self.aux[d].pos > pos => {
+                    later.get_or_insert(ScopeItem::Decl(d));
+                }
+                Some(it) => return Some(it),
+                None => {}
+            }
+            match s.parent {
+                Some(p) => scope = p,
+                None => return later,
+            }
+        }
+    }
+
     /// 値の文脈で解決できなかった単純名の診断 (モジュールの終わりに呼ぶ)。後で暗黙のネットとして
     /// 宣言された名前なら `SM0002` (暗黙の宣言より前の使用。[要VCS確認 V-47])、それ以外は `SM0001`。
-    fn report_undeclared(&mut self) {
-        for (scope, sym, span) in std::mem::take(&mut self.undeclared) {
+    /// `specparams` の名前 ([`Self::specparam_names`]) は `SM0001` ではなく、パラメータの宣言の中なら
+    /// `SM0024` (§6.20.5: パラメータに specparam を代入してはならない)、それ以外は `UN0220`。
+    fn report_undeclared(&mut self, specparams: &[Symbol]) {
+        for (scope, sym, span, in_param) in std::mem::take(&mut self.undeclared) {
             let n = self.name_str(sym);
             match self.m.lookup(scope, sym) {
+                None if in_param && specparams.contains(&sym) => self.error(
+                    codes::SM0024,
+                    span,
+                    format!("the specparam `{n}` cannot be used in a parameter declaration (§6.20.5)"),
+                ),
+                None if specparams.contains(&sym) => self.error(
+                    codes::UN0220,
+                    span,
+                    format!(
+                        "a reference to the specparam `{n}` is not supported: `specify` blocks and \
+                         `specparam` declarations are read and ignored (§6.20.5, §30; PLAN §0 non-goal)"
+                    ),
+                ),
                 Some(ScopeItem::Decl(d)) if self.m.decls[d].implicit => {
                     let dspan = self.m.decls[d].span;
                     self.diags.emit(

@@ -298,3 +298,52 @@ fn macro_only_tokens_outside_macro() {
     assert_eq!(r.out(), "a b c");
     r.assert_lossless();
 }
+
+/// §22 (M1-T30 P-a): 行の制約の無い指令の引数は、改行と (複数行の) コメントを越えて読む
+/// (指令名と引数の間は空白 (改行を含む。§5.3) とコメント (§5.4) で区切られるだけ)。
+#[test]
+fn directive_args_across_lines_22() {
+    // §22.8 `default_nettype
+    let r = pp(
+        "/* c */ `default_nettype /* c */ // c\n/* c */ tri0 /* c */ // c\na\n\
+                `default_nettype/*\n c */\n/* c */none/*\n c */\nb\n",
+    );
+    assert!(r.codes().is_empty(), "{}", r.rendered());
+    assert_eq!(state_at(&r, "a").default_nettype, DefaultNettype::Tri0);
+    assert_eq!(state_at(&r, "b").default_nettype, DefaultNettype::None);
+    r.assert_lossless();
+    // §22.9 `unconnected_drive
+    let r = pp("`unconnected_drive/*\n c */\npull1/*\n c */\na\n`nounconnected_drive\nb\n");
+    assert!(r.codes().is_empty(), "{}", r.rendered());
+    assert_eq!(
+        state_at(&r, "a").unconnected_drive,
+        Some(UnconnectedDrive::Pull1)
+    );
+    assert_eq!(state_at(&r, "b").unconnected_drive, None);
+    r.assert_lossless();
+    // §22.7 `timescale
+    let r = pp("`timescale 1ns // c\n/ /* c */\n1ps\na\n");
+    assert!(r.codes().is_empty(), "{}", r.rendered());
+    assert_eq!(state_at(&r, "a").timescale.unwrap().to_string(), "1ns/1ps");
+    r.assert_lossless();
+    // §22.5.2 `undef、§22.6 `ifdef
+    let r = pp("`define M 1\n`undef // c\nM\n`ifdef /* c */\nM\nyes\n`else\nno\n`endif\n");
+    assert!(r.codes().is_empty(), "{}", r.rendered());
+    assert_eq!(r.out().split_whitespace().collect::<Vec<_>>(), ["no"]);
+    r.assert_lossless();
+    // 引数の無い指令の誤りは今までどおり (次の行の語が引数として正しくなければ読まない)。
+    let r = pp("`default_nettype\nmodule m; endmodule\n");
+    assert_eq!(r.errors(), ["PP0019"]);
+    assert!(r.out().contains("module m"), "{}", r.out());
+}
+
+/// §22.4、§22.5.1: `` `include`` と `` `define`` は従来どおり行で区切る (引数は次の行に渡らない)。
+#[test]
+fn line_bound_directives_stay_on_line_22() {
+    // `define の本体は行末で終わる (次の行は本体ではない)
+    let r = pp("`define E\nx\n`E y\n");
+    assert!(r.codes().is_empty(), "{}", r.rendered());
+    assert_eq!(r.out().split_whitespace().collect::<Vec<_>>(), ["x", "y"]);
+    // `include の名前が次の行にあるのは誤り
+    assert!(!pp("`include\n\"a.vh\"\n").errors().is_empty());
+}

@@ -56,6 +56,9 @@ pub const SM0021: DiagCode = DiagCode("SM0021");
 pub const SM0022: DiagCode = DiagCode("SM0022");
 /// ネットの宣言に変数の型 (`real`、`integer`、`time`、`reg` 等) を書いた (§6.7、1364-2005 A.2.1.3)。
 pub const SM0023: DiagCode = DiagCode("SM0023");
+/// パラメータの宣言 (値・範囲) で `specparam` を参照した (§6.20.5 の表: パラメータには specparam を
+/// 代入できない)。`specparam` 自体は読み飛ばすので、名前だけで判定する (M1-T30 M-d)。
+pub const SM0024: DiagCode = DiagCode("SM0024");
 
 // ---- 型検査・定数評価 (M1-T11、plan.md §4.2〜§4.4) ----
 
@@ -157,16 +160,20 @@ pub const UN0218: DiagCode = DiagCode("UN0218");
 /// 定数関数の局所の unpacked 配列 (§13.4.3。M3)。
 pub const UN0219: DiagCode = DiagCode("UN0219");
 
+/// `specparam` の名前の参照 (§6.20.5、§30)。`specify` と `specparam` は読み飛ばして無視する
+/// (PLAN §0 の非目標、plan.md §1.3) ので値を持たない。未宣言 (`SM0001`) ではなく未対応とする (M1-T30 M-d)。
+pub const UN0220: DiagCode = DiagCode("UN0220");
+
 /// この crate の全診断コード。一意性は svsim-driver の単体テストで全 crate の表を集めて検査する (plan.md §2.7)。
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
     SM0001, SM0002, SM0003, SM0004, SM0005, SM0006, SM0007, SM0008, SM0009, SM0010, SM0011, SM0012,
-    SM0013, SM0014, SM0015, SM0016, SM0017, SM0018, SM0019, SM0020, SM0021, SM0022, SM0023, UN0201,
-    UN0202, UN0203, UN0204, UN0205, UN0206, UN0207, UN0208, UN0209, UN0210, UN0211, UN0212, UN0213,
-    UN0214, UN0215, UN0216, UN0217, UN0218, SM0101, SM0102, SM0103, SM0104, SM0105, SM0106, SM0107,
-    SM0108, SM0109, SM0110, SM0111, SM0112, SM0113, SM0114, SM0115, SM0120, SM0121, SM0122, SM0123,
-    SM0116, SM0117, UN0219, SM0124,
+    SM0013, SM0014, SM0015, SM0016, SM0017, SM0018, SM0019, SM0020, SM0021, SM0022, SM0023, SM0024,
+    UN0201, UN0202, UN0203, UN0204, UN0205, UN0206, UN0207, UN0208, UN0209, UN0210, UN0211, UN0212,
+    UN0213, UN0214, UN0215, UN0216, UN0217, UN0218, SM0101, SM0102, SM0103, SM0104, SM0105, SM0106,
+    SM0107, SM0108, SM0109, SM0110, SM0111, SM0112, SM0113, SM0114, SM0115, SM0120, SM0121, SM0122,
+    SM0123, SM0116, SM0117, UN0219, SM0124, UN0220,
 ];
 
 #[cfg(test)]

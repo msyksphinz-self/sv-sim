@@ -210,6 +210,40 @@ fn header_parameters_gold() {
     );
 }
 
+/// A.1.3 parameter_port_declaration (M1-T30 S-a): `parameter`/`localparam` を省いた要素は
+/// `data_type list_of_param_assignments` で、暗黙の型 (符号・範囲だけ) は誤り。
+#[test]
+fn param_port_omitted_keyword_a_1_3() {
+    // 合法: 先頭の型なし、明示した型、`parameter` の後の暗黙の型と続きの名前、型を変える要素
+    for src in [
+        "module m #(A = 1, B = 2); endmodule",
+        "module m #(integer A = 1); endmodule",
+        "module m #(parameter real A = 1.0, integer B = 2); endmodule",
+        "module m #(parameter [7:0] A = 1, B = 2); endmodule",
+        "module m #(parameter signed A = 1, localparam signed [3:0] B = 2); endmodule",
+        "module m #(A = 1, reg [7:0] B = 2); endmodule",
+    ] {
+        assert_clean(&parse_v(src), src);
+    }
+    // 不正: キーワードを省いて暗黙の型
+    for src in [
+        "module m #([7:0] A = 1); endmodule",
+        "module m #(signed A = 1); endmodule",
+        "module m #(unsigned [3:0] A = 1); endmodule",
+        "module m #(parameter real A = 1.0, signed B = 2); endmodule",
+        "module m #(A = 1, [3:0] B = 2); endmodule",
+    ] {
+        let out = parse_v(src);
+        let codes: Vec<_> = out
+            .diags
+            .iter()
+            .filter_map(|d| d.code)
+            .map(|c| c.0)
+            .collect();
+        assert_eq!(codes, ["SY0001"], "{src}: {:?}", out.diags);
+    }
+}
+
 #[test]
 fn module_views() {
     // ast/module.rs のビュー
