@@ -92,7 +92,8 @@
 |---|---|---|---|
 | M2-P | M2 詳細計画 v1 | planner | done |
 | M2-R | 計画レビュー (条件付き承認: major 9、minor 23、質問 3) | plan-reviewer | done |
-| M2-P2 | 計画 v1.1 (レビュー反映) | planner | doing |
+| M2-P2 | 計画 v1.1 (レビュー反映) | planner | done |
+| M2-TP | テスト計画 | test-planner | doing |
 
 ## 決定事項ログ
 | 日付 | 項目 | 決定 | 決定者 |
