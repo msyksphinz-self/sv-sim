@@ -37,7 +37,7 @@
 | A-4 | 診断コードが一意、doc あり | **合格** | TC4 |
 | P-1 | プリプロセッサの単体テスト | **合格** | TC5〜TC16 |
 | P-2 | sv-tests の Preprocess: panic 0、Timeout 0、UVM 104 Skipped、897 件以上、chapter-22 の非 AsExpected 3 件以下 (6 件を除く) | **合格** (918/924、chapter-22 は 6 件を除いて 0 件) | TC17〜TC20 |
-| **S-1** | sv-tests の Parse: panic 0、Timeout 0、M1 部分集合の 90% 以上 | **不合格 (ユーザ判断待ち)**: 129/154 = 83.8% (目標 139)。参考: 案 B の数え方で 129/148 = 87.2% (目標 134) | TC17〜TC19, TC21, TC22 |
+| **S-1** | sv-tests の Parse: panic 0、Timeout 0、M1 部分集合の 90% 以上 | **合格 (2026-12-14 再判定、§6)**: ユーザ決定の案 A (M1-T31) で 129/137 = 94.2% (目標 124)。初回は 129/154 = 83.8% で不合格 (ユーザ判断待ち) だった | TC17〜TC19, TC21, TC22 |
 | S-2 | 全構文のパースと CST のゴールド、`@(*)` と属性 | **合格** | TC23〜TC26 |
 | S-3 | ロスレス (sv-tests の全ファイル + include、CST) | **合格** (注 1) | TC6, TC27 |
 | S-4 | エラー回復のゴールド 20 件以上 | **合格** (58 ケース) | TC28, TC29 |
@@ -61,7 +61,7 @@
 | B-12 | 再帰の深さ・フレーム上限・巨大配列・4 GiB | **合格** | TC67 (+ TC75) |
 | B-13 | MIR の検証器が全 MIR でエラー 0 | **合格** | TC68 |
 
-**29 項目中: 合格 26、不合格 2 (S-1 はユーザ判断待ち、DT-1)、未実施 1 (A-2)。**
+**29 項目中: 合格 26、不合格 2 (S-1 はユーザ判断待ち、DT-1)、未実施 1 (A-2)。** → **2026-12-14 の再判定 (§6) で 合格 28、未実施 1 (A-2: プッシュ後の CI 待ち)。**
 
 - 注 1 (S-3): リポジトリのテストは合成入力 (TC6、各パーサのテスト、`pp_lossless.rs`、`cst_roundtrip.rs`) だけで、**実際の sv-tests 全ファイルのロスレスを確かめるテストはリポジトリに無い** (test-plan TC27 は「コーパスのテストモード (T7) または driver の結合テスト」)。本エージェントが `s3check` で全 1028 件 (include されたファイル 9 個を含む 1037 ファイル) を確かめ、前処理の再構成・CST の `text_of` とも不一致 0。
 - 注 2 (S-6): plan は「CI の ubuntu-latest で計測」。CI が走っていないので手元の値。手元の値は上限の 1/10 程度で余裕がある。
@@ -374,3 +374,16 @@ ivtest: 1769 cases (228 should_fail)
 - CI のログ: `ci-golden.log`、`ci-vcscheck.log`
 - 独立検算: `scripts/` (`svt_count.py`、`svt_all.py`、`an.py`)、`s3check/` (`s3.log`)、`e2e/`、`un/`、`cli/`、`b1r_rev.txt`、`b1r_fifo.txt`
 - リポジトリの中で作られたもの: worktree の `target/` (ビルド、テスト、`target/doc`)。`.gitignore` の対象で、`git status --short` は空のまま
+
+
+## 6. 再判定 (2026-12-14、マネージャ)
+
+M1-TR の後に入った修正で、不合格だった 2 項目を再判定した。
+
+| 項目 | 初回 | 再判定 | 根拠 |
+|---|---|---|---|
+| **S-1 / TC21 / TC22** | 不合格 (129/154 = 83.8%、ユーザ判断待ち) | **合格**: 129/137 = 94.2% (目標 ceil(0.9 × 137) = 124) | ユーザ決定「S-1 案 A」(STATUS 2026-12-14)。M1-T31 で部分集合の規則に (d) 「最初のエラーが SystemVerilog の構文の `UN0001`」を追加し、部分集合は 239 → 222 件、S-1 の分母は 154 → 137 件。外れた 17 件は初回の Undetermined 17 件と一致し、すべて 1364-2005 の範囲外 (plan §8.3 の表)。字句の規則の独立スクリプト (付録 B.1) の結果から `syntax:` の 17 件を除いた一覧は `subset` の出力と一致。P-2 (918/924) とほかの段階判定は不変。release の `svsim-corpus run sv-tests` で確認 (`/tmp/sv-t31/run`) |
+| **DT-1 / TC38 手順 5** | 不合格 (`b1_recursive_func` の時刻 0 の競合) | **合格** (Icarus の期待出力の CI での再確認は A-2 と一緒に) | マネージャが設計を `reg [3:0] k = 4'd0;` に直し (08b84aa)、`--sched-order` fifo / reverse / shuffle:3 / shuffle:0xdeadbeef の出力がすべて同じで、既存の `expected.icarus.txt` と正規化後に一致。`known_diff`・`order_dependent`・`expected.svsim.txt` を削除。差分テスト `diff_designs` は 36 一致・既知の差 4 |
+| **A-2 / TC2 / TC40** | 未実施 | **未実施のまま** | ユーザが手元でプッシュする (ユーザ決定 2026-12-14)。プッシュ後に CI (ci / icarus-golden / icarus-designs / icarus-vcs-check / corpus-parse) の結果をログから取り込んで判定する |
+
+**受け入れ基準 29 項目中: 合格 28、未実施 1 (A-2)。**
