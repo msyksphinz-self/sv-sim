@@ -385,7 +385,8 @@ M1-TR の後に入った修正で、不合格だった 2 項目を再判定し�
 | **S-1 / TC21 / TC22** | 不合格 (129/154 = 83.8%、ユーザ判断待ち) | **合格**: 129/137 = 94.2% (目標 ceil(0.9 × 137) = 124) | ユーザ決定「S-1 案 A」(STATUS 2026-12-14)。M1-T31 で部分集合の規則に (d) 「最初のエラーが SystemVerilog の構文の `UN0001`」を追加し、部分集合は 239 → 222 件、S-1 の分母は 154 → 137 件。外れた 17 件は初回の Undetermined 17 件と一致し、すべて 1364-2005 の範囲外 (plan §8.3 の表)。字句の規則の独立スクリプト (付録 B.1) の結果から `syntax:` の 17 件を除いた一覧は `subset` の出力と一致。P-2 (918/924) とほかの段階判定は不変。release の `svsim-corpus run sv-tests` で確認 (`/tmp/sv-t31/run`) |
 | **DT-1 / TC38 手順 5** | 不合格 (`b1_recursive_func` の時刻 0 の競合) | **合格** (Icarus の期待出力の CI での再確認は A-2 と一緒に) | マネージャが設計を `reg [3:0] k = 4'd0;` に直し (08b84aa)、`--sched-order` fifo / reverse / shuffle:3 / shuffle:0xdeadbeef の出力がすべて同じで、既存の `expected.icarus.txt` と正規化後に一致。`known_diff`・`order_dependent`・`expected.svsim.txt` を削除。差分テスト `diff_designs` は 36 一致・既知の差 4 |
 | **A-2 / TC2** | 未実施 | **合格** (2026-12-14) | ユーザがプッシュ (771289f)。push の CI run 49194087030 で fmt / clippy / test / doc / deny / corpus-fetch / icarus-golden / icarus-vcs-check がすべて success。icarus-golden の「Committed expected outputs are up to date」も通過 (b1_recursive_func の修正後も Icarus の期待出力は不変) |
-| **TC40** (icarus-designs の手動起動) | 未実施 | **未実施** | workflow_dispatch の実行待ち (icarus-designs と corpus-parse は push では走らない) |
+| **corpus-parse (S-5/S-6/P-2/S-1 の CI 側)** | 未実施 | **合格** (2026-12-15) | 定期実行 run 49233545401 の corpus-parse が success: 変異 1000 件・1 万件 (sv-tests を種に) panic 0・timeout 0、sv-tests 全件 Unexpected 0、P-2 918/924、S-1 129/137 = 94.2% (手元の計測と一致) |
+| **TC40** (icarus-designs の手動起動) | 未実施 | **未実施** | workflow_dispatch の実行待ち (icarus-designs は push でも定期実行でも走らない) |
 
 **受け入れ基準 29 項目中: 合格 29 (A-2 は 2026-12-14 の push の CI で合格)。テスト項目のうち TC40 (icarus-designs の手動起動) だけ未実施。**
 

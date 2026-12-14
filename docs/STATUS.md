@@ -255,6 +255,7 @@
 | 2026-12-14 | S-1 合格 | M1-T31 (案 A) で部分集合 239 → 222 件、S-1 分母 154 → 137、**129/137 = 94.2% で合格**。外れた 17 件は 1364-2005 の範囲外 (plan §8.3 の表)。test-report §6 に再判定 (S-1 合格、DT-1 合格、A-2 未実施)。**M1 の残り: プッシュして CI (A-2) を確認するだけ** (VCS 確認用テスト集の追加 M1-T32 は並行) | マネージャ |
 | 2026-12-14 | T32 | 取り込み済み。VCS 確認用テスト集に 75 項目 (V-42〜V-60 と、番号の無かった候補に V-61〜V-78 を採番)。VCS の実行は 23 → 64 コンパイル。sv-sim の暫定との食い違い 0。CI の icarus-vcs-check に新しい 41 実行 (ce*/vcd*/lib*) をマネージャが追加 (Icarus の -l/-y/-Y で -v/-y/+libext+ を代用)。プッシュの準備完了 | マネージャ |
 | 2026-12-14 | プッシュと CI | ユーザが 771289f までプッシュ (このマシンの ssh の別名 github-msyksphinz を使用)。push の CI はすべて success: A-2 合格、icarus-golden で期待出力は不変、icarus-vcs-check の新しい失敗はすべて意図したコンパイルエラーの項目。gh の新しい版がログの ANSI を拒むので import-from-log.sh に --allow-escape-sequences を追加。残り: workflow_dispatch で icarus-designs と corpus-parse (TC40) | マネージャ |
+| 2026-12-15 | CI の corpus-parse | 定期実行 (run 49233545401) で corpus-parse が success: 変異 1 万件 panic 0、sv-tests Unexpected 0、P-2 918/924、S-1 129/137。M1 の残りは icarus-designs の手動起動 (TC40) だけ | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
