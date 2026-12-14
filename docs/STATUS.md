@@ -1,6 +1,8 @@
 # 進捗 (マネージャが更新)
 
-**M0 基盤: 完了 (2026-11-27)。** **M1 Verilog コア: 完了 (2026-12-15)。** 受け入れ基準 29/29 (test-report.md §6)。次は M2 (ネットと inout)。 受け入れ基準 26/26 合格、CI run #8 success。次は M1 (Verilog コア)。
+**M0 基盤: 完了 (2026-11-27)。** 受け入れ基準 26/26 合格、CI run #8 success。
+
+**M1 Verilog コア: 完了 (2026-12-15)。** 受け入れ基準 29/29 (M1/test-report.md §6)、CI run 49407597728 success。次は M2 (ネットと inout)。
 
 状態: todo / doing / review / done / blocked
 
