@@ -70,7 +70,14 @@ if [ -z "$LOG" ]; then
   [ -n "$JOBID" ] || die "job $JOB not found in run $RUN"
   echo "[import-from-log] run $RUN job $JOB id $JOBID" >&2
   LOG=$WORK/job.log
-  gh api "repos/{owner}/{repo}/actions/jobs/$JOBID/logs" > "$LOG" || die "gh api (logs) failed"
+  # Newer gh refuses output with terminal escape sequences unless asked (the job
+  # log contains ANSI colours); older gh has no such flag.
+  ESC_FLAG=""
+  if gh api --help 2>/dev/null | grep -q -- '--allow-escape-sequences'; then
+    ESC_FLAG="--allow-escape-sequences"
+  fi
+  # shellcheck disable=SC2086
+  gh api $ESC_FLAG "repos/{owner}/{repo}/actions/jobs/$JOBID/logs" > "$LOG" || die "gh api (logs) failed"
 fi
 [ -f "$LOG" ] || die "no log file: $LOG"
 
