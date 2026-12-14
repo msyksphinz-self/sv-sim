@@ -85,6 +85,11 @@
 | M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
 | M1-TR | テスト実行 | test-runner | todo |
 
+## M2 ネットと inout
+| タスク | 内容 | 担当 | 状態 |
+|---|---|---|---|
+| M2-P | M2 詳細計画 | planner | doing |
+
 ## 決定事項ログ
 | 日付 | 項目 | 決定 | 決定者 |
 |---|---|---|---|
@@ -256,6 +261,7 @@
 | 2026-12-14 | T32 | 取り込み済み。VCS 確認用テスト集に 75 項目 (V-42〜V-60 と、番号の無かった候補に V-61〜V-78 を採番)。VCS の実行は 23 → 64 コンパイル。sv-sim の暫定との食い違い 0。CI の icarus-vcs-check に新しい 41 実行 (ce*/vcd*/lib*) をマネージャが追加 (Icarus の -l/-y/-Y で -v/-y/+libext+ を代用)。プッシュの準備完了 | マネージャ |
 | 2026-12-14 | プッシュと CI | ユーザが 771289f までプッシュ (このマシンの ssh の別名 github-msyksphinz を使用)。push の CI はすべて success: A-2 合格、icarus-golden で期待出力は不変、icarus-vcs-check の新しい失敗はすべて意図したコンパイルエラーの項目。gh の新しい版がログの ANSI を拒むので import-from-log.sh に --allow-escape-sequences を追加。残り: workflow_dispatch で icarus-designs と corpus-parse (TC40) | マネージャ |
 | 2026-12-15 | CI の corpus-parse | 定期実行 (run 49233545401) で corpus-parse が success: 変異 1 万件 panic 0、sv-tests Unexpected 0、P-2 918/924、S-1 129/137。M1 の残りは icarus-designs の手動起動 (TC40) だけ | マネージャ |
+| 2026-12-15 | 次の作業 | ユーザ承認 (推奨どおり): TC40 の CI はマネージャが gh で起動 (run 49407597728)、M1 の後は M2 (ネットと inout) の計画に着手 (planner → plan-reviewer → test-planner) | ユーザ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
