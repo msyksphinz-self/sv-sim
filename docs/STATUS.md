@@ -80,7 +80,7 @@
 | M1-T29 | ivtest の Unexpected 64 件の調査と分類 (docs/milestones/M1/ivtest-triage.md) | implementer | done |
 | M1-T30 | ivtest の分類からの修正 (preproc P-a 指令の引数、syntax S-a parameter 省略、sema M-b br961 名前の探索・M-c 属性の定数・M-d specparam を UN、corpus K-a〜K-e 一覧の扱い) | implementer | done |
 | M1-T31 | S-1 案 A: M1 部分集合の規則を構文まで見る (subset --rule m1、sv-tests-m1.txt、test-plan 付録 B) | implementer | done |
-| M1-T32 | VCS 確認用テスト集に V-42〜V-60 を追加 (plan §12 の表も) | implementer | doing |
+| M1-T32 | VCS 確認用テスト集に V-42〜V-78 を追加 (plan §12 の表も) | implementer | done |
 | M1-TR | M1 の受け入れ判定 (test-runner) — 初回 基準 26/29、2026-12-14 の再判定で 28/29 (A-2 はプッシュ後の CI 待ち) | test-runner | done |
 | M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
 | M1-TR | テスト実行 | test-runner | todo |
@@ -253,6 +253,7 @@
 | 2026-12-14 | ユーザ判断 (4 件) | (1) S-1 は案 A: M1 部分集合の規則を構文まで見るよう変え、SV 構文を含むファイルを分母から外す。(2) プッシュはユーザが手元で行う (この環境の鍵は書き込み不可)。(3) `.v` を 1364 の規則で厳しく検査するかは、M1 では今のまま (SV の規則) とし、VCS 確認後に決める。(4) VCS 確認用テスト集に V-42〜V-60 を足してから渡す | ユーザ |
 | 2026-12-14 | T30 / DT-1 | T30 取り込み (ivtest Unexpected 50 → 20、sv-tests 不変)。設計集 b1_recursive_func の時刻 0 の競合を `reg [3:0] k = 4'd0;` で解消し (マネージャ)、6 順序すべてで既存の Icarus 期待出力と一致 → known_diff/order_dependent/expected.svsim.txt を削除。Icarus の期待出力はプッシュ後の CI (icarus-golden) で再確認する | マネージャ |
 | 2026-12-14 | S-1 合格 | M1-T31 (案 A) で部分集合 239 → 222 件、S-1 分母 154 → 137、**129/137 = 94.2% で合格**。外れた 17 件は 1364-2005 の範囲外 (plan §8.3 の表)。test-report §6 に再判定 (S-1 合格、DT-1 合格、A-2 未実施)。**M1 の残り: プッシュして CI (A-2) を確認するだけ** (VCS 確認用テスト集の追加 M1-T32 は並行) | マネージャ |
+| 2026-12-14 | T32 | 取り込み済み。VCS 確認用テスト集に 75 項目 (V-42〜V-60 と、番号の無かった候補に V-61〜V-78 を採番)。VCS の実行は 23 → 64 コンパイル。sv-sim の暫定との食い違い 0。CI の icarus-vcs-check に新しい 41 実行 (ce*/vcd*/lib*) をマネージャが追加 (Icarus の -l/-y/-Y で -v/-y/+libext+ を代用)。プッシュの準備完了 | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |

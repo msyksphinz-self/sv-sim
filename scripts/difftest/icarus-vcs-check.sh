@@ -126,6 +126,66 @@ both fl_hash    -g2005 -DF39_MODE_HASH -c vcs_check_filelist/list_hash.f
 both fl_env1    -g2005 -DF39_MODE_ENV1 -c vcs_check_filelist/list_env1.f
 both fl_env2    -g2005 -DF39_MODE_ENV2 -c vcs_check_filelist/list_env2.f
 
+# M1-T32: one compile per case of vcs_check_ce.v (V-42..V-78; same runs as run_vcs.sh)
+both ce43       -g2005 -DVCSCHK_CE43 vcs_check_ce.v
+both ce43_sv    -g2012 -DVCSCHK_CE43 vcs_check_ce.v
+both ce43r      -g2012 -DVCSCHK_CE43R vcs_check_ce.v
+both ce45       -g2005 -DVCSCHK_CE45 vcs_check_ce.v
+both ce47a      -g2005 -DVCSCHK_CE47A vcs_check_ce.v
+both ce47b      -g2005 -DVCSCHK_CE47B vcs_check_ce.v
+both ce48       -g2005 -DVCSCHK_CE48 vcs_check_ce.v
+both ce50       -g2005 -DVCSCHK_CE50 vcs_check_ce.v
+both ce51       -g2005 -DVCSCHK_CE51 vcs_check_ce.v
+both ce52       -g2005 -DVCSCHK_CE52 vcs_check_ce.v
+both ce53a      -g2005 -DVCSCHK_CE53A vcs_check_ce.v
+both ce53b      -g2005 -DVCSCHK_CE53B vcs_check_ce.v
+both ce54       -g2005 -DVCSCHK_CE54 vcs_check_ce.v
+both ce55       -g2005 -DVCSCHK_CE55 vcs_check_ce.v
+both ce60       -g2005 -DVCSCHK_CE60 vcs_check_ce.v
+both ce61       -g2005 -DVCSCHK_CE61 vcs_check_ce.v
+both ce62       -g2005 -DVCSCHK_CE62 vcs_check_ce.v
+both ce64       -g2005 -DVCSCHK_CE64 vcs_check_ce.v
+both ce65a      -g2012 -DVCSCHK_CE65A vcs_check_ce.v
+both ce65b      -g2012 -DVCSCHK_CE65B vcs_check_ce.v
+both ce66       -g2005 -DVCSCHK_CE66 vcs_check_ce.v
+both ce67       -g2012 -DVCSCHK_CE67 vcs_check_ce.v
+both ce68       -g2005 -DVCSCHK_CE68 vcs_check_ce.v
+both ce69       -g2005 -DVCSCHK_CE69 vcs_check_ce.v
+both ce70a      -g2005 -DVCSCHK_CE70A vcs_check_ce.v
+both ce70b      -g2005 -DVCSCHK_CE70B vcs_check_ce.v
+both ce70c      -g2005 -DVCSCHK_CE70C vcs_check_ce.v
+both ce71       -g2005 -DVCSCHK_CE71 vcs_check_ce.v
+both ce72       -g2005 -DVCSCHK_CE72 vcs_check_ce.v
+both ce73       -g2005 -DVCSCHK_CE73 vcs_check_ce.v
+both ce77a      -g2005 -DVCSCHK_CE77A vcs_check_ce.v
+both ce77b      -g2005 -DVCSCHK_CE77B vcs_check_ce.v
+both ce77c      -g2005 -DVCSCHK_CE77C vcs_check_ce.v
+both ce77d      -g2005 -DVCSCHK_CE77D vcs_check_ce.v
+both ce78       -g2005 -DVCSCHK_CE78 vcs_check_ce.v
+# plusargs go after the .vvp file, so these call vvp directly
+run_plus() {
+  n=$1
+  plus=$2
+  shift 2
+  compile "$n" "$@"
+  if [ "$(cat "$OUT/$n.compile.exit")" != 0 ]; then
+    echo "not run: $n did not compile" > "$OUT/$n.out"
+    echo "-" > "$OUT/$n.exit"
+    return
+  fi
+  echo "$VVP -n $OUT/$n.vvp $plus" >> "$OUT/$n.cmd"
+  # shellcheck disable=SC2086
+  $TMO "$VVP" -n "$OUT/$n.vvp" $plus > "$OUT/$n.out" 2>&1 < /dev/null
+  echo $? > "$OUT/$n.exit"
+}
+run_plus ce74   "+v74=0xff" -g2005 -DVCSCHK_CE74 vcs_check_ce.v
+run_plus vcd    "+vcdfile=$OUT/vcd.vcd" -g2005 vcs_check_vcd.v
+run_plus vcd_sv "+vcdfile=$OUT/vcd_sv.vcd" -g2012 -DVCSCHK_VCD_SV vcs_check_vcd.v
+# V-58/V-59: library files (-v is -l, -y is -y, +libext+.v is -Y .v in iverilog)
+both lib58  -g2005 -DVCSCHK_L58 -l vcs_check_lib/l58lib.v vcs_check_lib/lib_top.v
+both lib59a -g2005 -l vcs_check_lib/l59v.v -y vcs_check_lib/l59y -Y .v vcs_check_lib/lib_top.v
+both lib59b -g2005 -DVCSCHK_L59B -y vcs_check_lib/l59y -Y .v -l vcs_check_lib/l59v.v vcs_check_lib/lib_top.v
+
 # ---- summary ----
 {
   echo "VCSCHK-SUMMARY version=1 tool=icarus"
