@@ -1146,12 +1146,28 @@ M0 の `judge` は `target` までの全段階で 1 つの判定を出すので�
 
 ### 8.3 M1 部分集合 (Parse の合格率の分母)
 sv-tests は大半が SV の機能のテストで、M1 のパーサの範囲 (Verilog-2005) では読めない。合格率の目標は次の規則で決める部分集合に対して置く。
-- **規則**: ファイルを 1800-2023 のキーワード表で字句解析し、(a) 1364-2005 に無いキーワード、(b) SV にしか無い演算子・区切り (`++ -- += -= *= /= %= &= |= ^= <<= >>= <<<= >>>= :: '{ ' ( (キャスト) ->> ==? !=? ##` 等)、(c) `'0 '1 'x 'z` のどれも含まないケース。`uvm` タグのケースは除く。
-- svsim-corpus に `svsim-corpus subset sv-tests --rule m1 > corpus/subsets/sv-tests-m1.txt` を足し、結果 (ケース ID の一覧。ソースの内容は含まない) をコミットする。
-- 見積もり: 計画時の簡易な方法で約 235 件、M1-R のレビュアの独立スクリプトで **239 件** (chapter-22: 72、chapter-20: 35、generic: 27、chapter-9: 26、chapter-5: 24、chapter-6: 20 …)。うち 26 件が `should_fail` で、10 件は `:type: simulation elaboration` (エラボで落ちるのが正しい。Parse の段階判定では Parse が `Pass` なら `AsExpected`)。T7 の実装の結果と大きく (±10% 以上) 違えば、マネージャに報告する。
-- 再レビュー (M1-R2) のレビュアの再集計 (実ファイル、簡易スクリプト) では部分集合は **244 件**で、うち `:type: preprocessing` だけのもの (`target` = Preprocess) が 86 件。
-- S-1 の分母は、この部分集合のうち `target ≥ Parse` のケース (§8.2 の「対象」)。**見込みは約 158 件 (うち `should_fail` 14 件)、90% は 143 件**。chapter-22 の大半は `target` が Preprocess なので S-1 の分母から外れ、P-2 で測られる。正式な件数は T7 の `subset` の結果で決め、見込みと ±10% 以上違えばマネージャに報告する。
-- テスト計画エージェントは、この一覧を独立のスクリプトで検算する。
+- **規則** (M1-T31 で (d) を追加。ユーザ決定「S-1 案 A」、2026-12-14): 次の (a)〜(d) のどれにも当たらず、`uvm` タグでないケース。
+  - **字句の規則** (a)〜(c): ファイルを 1800-2023 のキーワード表で字句解析し、(a) 1364-2005 に無いキーワード、(b) SV にしか無い演算子・区切り (`++ -- += -= *= /= %= &= |= ^= <<= >>= <<<= >>>= :: '{ ' ( (キャスト) ->> ==? !=? ##` 等)、(c) `'0 '1 'x 'z` のどれかを含む。
+  - **構文の規則** (d): (a)〜(c) に当たらないケースを、Parse の runner と同じ設定 (ファイル・incdir・define、§8.1) でプリプロセス + パースし、**最初のエラー (発行順) が SV の構文の `UN0001`** である。「SV の構文の `UN0001`」は、パーサが `SystemVerilog <構文> is not supported yet (...)` の形で出すもの (svsim-syntax の `unsupported_diag(p, "SystemVerilog ...")` 等の呼び出し)。字句だけでは見分けられない 1800 の構文 (名前の無いブロックの中の宣言、終わりのラベル、文のラベル、`@(edge x)`、ストリーミング連結、コンパイル単位の宣言 等) を外すため。
+  - (d) で**外さない**もの: 最初のエラーが `PP`/`SY` 等 (Q-1 の chapter-22 の 6 件、Q-2 の 2 件を含む)、`Timeout`、`UN0001` 以外の `UN` (M2 以降の意味の未対応等)、**1364-2005 にある構文の `UN0001`** (UDP、`config`、ライブラリの対応表、選択の付いた階層名。メッセージが `SystemVerilog` で始まらない)。最初のエラーが 1364 の構文の `UN0001` で、後ろに SV の構文があるケースも外さない (発行順で最初のものだけを見る)。
+  - (d) は sv-sim 自身のパーサの判定を使う (規則が sv-sim の未対応の範囲と自動で一致する)。循環にならないよう、外したケースは必ず一覧にして、それぞれが 1364-2005 の文法に無い構文であることを下の表で示す。表に無い種類の構文で外れるケースが増えたら (パーサの変更等)、表に行を足し、1364-2005 に無いことを確かめてから一覧をコミットする。
+- svsim-corpus に `svsim-corpus subset sv-tests --rule m1 > corpus/subsets/sv-tests-m1.txt` を足し、結果 (ケース ID の一覧。ソースの内容は含まない) をコミットする。`--explain` を付けると、外したケースを `<ID>\t<理由>` の形で出す (理由は `uvm`、`kw:<キーワード>`、`op:<演算子>`、`unbased`、`syntax:<構文>`。M1-T31)。
+- **件数** (固定コミット `7274242b…`、M1-T31): 字句の規則だけなら **239 件** (S-1 の分母 154)。構文の規則 (d) で **17 件**を外して **222 件** (`target` の内訳: Preprocess 85、Parse 12、Elaborate 78、Simulate 47)。**S-1 の分母は 137 件 (うち `should_fail` 14 件)、90% は 124 件**。外れた 17 件はすべて `target ≥ Parse` (Elaborate 6、Simulate 11) で、M1-TR で S-1 の分母の中の `Undetermined` (パーサの `UN0001`) だったものと一致する。
+- **構文の規則で外れたケースと、1364-2005 に無いことの根拠** (`subset --explain` の `syntax:` の行。1364-2005 の文法は Annex A):
+
+  | 理由 (`syntax:` の後ろ) | 件数 | ケース | 構文 (1800-2023) | 1364-2005 に無い根拠 |
+  |---|---|---|---|---|
+  | `SystemVerilog declaration in an unnamed block` | 8 | `chapter-20/20.15--dist_{chi_square,erlang,exponential,normal,poisson,t,uniform}`、`chapter-20/20.9--isunknown` | 名前の無い `begin ... end` の中の宣言 (`integer seed = 1234;`、`parameter ...`)。§9.3.1、A.6.3 `seq_block ::= begin [ : block_identifier ] { block_item_declaration } { statement_or_null } end` | A.6.3 `seq_block ::= begin [ : block_identifier { block_item_declaration } ] { statement } end`: 宣言は名前付きのブロックの中だけ |
+  | `` SystemVerilog end label `: name` `` | 2 | `chapter-13/13.3--task-label` (`endtask : mytask`)、`chapter-23/23.2--module-label` (`endmodule : top`) | 終わりのラベル。§13.3 (A.2.7 `endtask [ : task_identifier ]`)、§23.2.1 (A.1.2 `endmodule [ : module_identifier ]`) | A.2.7 `task_declaration` は `endtask` で終わる、A.1.2 `module_declaration` は `endmodule` で終わる (ラベルなし) |
+  | `SystemVerilog block end label` | 2 | `chapter-9/9.3.4--block_names_par` (`fork: name ... join: name`)、`9.3.4--block_names_seq` (`begin: name ... end: name`) | ブロックの終わりのラベル。§9.3.4、A.6.3 `end [ : block_identifier ]`、`join_keyword [ : block_identifier ]` | A.6.3 `seq_block`/`par_block` は `end`/`join` で終わる (ラベルなし) |
+  | `SystemVerilog statement label` | 2 | `chapter-9/9.3.5--statement_labels_par` (`name: fork`)、`9.3.5--statement_labels_seq` (`name: begin`) | 文のラベル。§9.3.5、A.6.4 `statement ::= [ block_identifier : ] { attribute_instance } statement_item` | A.6.4 `statement ::= { attribute_instance } ...` (ラベルなし) |
+  | `` SystemVerilog `edge` event `` | 1 | `chapter-9/9.4.2--event_control_edge` (`@(edge clk)`) | 事象の式の `edge`。§9.4.2、A.7.4 `edge_identifier ::= posedge \| negedge \| edge`、A.6.5 `event_expression ::= [ edge_identifier ] expression [ iff expression ] ...` | A.6.5 `event_expression ::= expression \| posedge expression \| negedge expression \| ...`。`edge` は specify のタイミング検査 (A.7.5.3 `edge_control_specifier`) だけ |
+  | `SystemVerilog streaming concatenation` | 1 | `chapter-11/simple/11.4.14.3--simple_unpack_stream-sim` (`{<<2 {a, b, c}}`) | ストリーミング連結。§11.4.14、A.8.1 `streaming_concatenation` | A.8.1 `concatenation ::= { expression { , expression } }`、`multiple_concatenation ::= { constant_expression concatenation }`。`{` の直後に `<<` は書けない |
+  | `SystemVerilog compilation-unit declaration` | 1 | `generic/number/number_test_0` (モジュールの外の `parameter foo = 0;`) | コンパイル単位の宣言。§3.12.1、A.1.2 `description ::= ... \| package_item` | A.1.2 `description ::= module_declaration \| udp_declaration \| config_declaration` (モジュールの外に宣言は書けない) |
+
+- 履歴: 計画時の簡易な方法で約 235 件、M1-R のレビュアの独立スクリプトで 239 件、再レビュー (M1-R2) の簡易スクリプトで 244 件 (うち `target` = Preprocess 86 件)、S-1 の分母の見込み約 158 件 (90% は 143 件) だった。M1-T7 の `subset` (字句の規則) は 239 件・分母 154 件で、M1-TR で S-1 が 129/154 = 83.8% (分母の中に (d) の 17 件が `Undetermined` で残っていた) になったため、M1-T31 で (d) を足した。
+- S-1 の分母は、この部分集合のうち `target ≥ Parse` のケース (§8.2 の「対象」)。chapter-22 の大半は `target` が Preprocess なので S-1 の分母から外れ、P-2 で測られる。
+- テスト計画エージェントは、この一覧を独立に検算する: 字句の規則は独立のスクリプトで、構文の規則は `subset --explain` の `syntax:` の行と上の表 (パーサの SV の構文の `UN0001` の一覧、外れたファイルの構文の目視) で (test-plan.md 付録 B)。
 
 ### 8.4 sv-tests の `:assert:` 規約
 sv-tests の Simulate の判定は、出力の行の `:assert: (<式>)` を Python の `eval` で評価する (sv-tests の `tools/logparser.py`)。sv-sim は **`eval` を使わず**、小さな評価器で次だけを受け付ける (意味は Python と同じ。M1-T18-fix M-1 で実数と文字列を追加):

@@ -398,11 +398,11 @@
 - 実行: 自動 (CI `corpus-parse`) + test-report に記録 (C)。
 
 #### M1-TC21 M1 部分集合の検算 (S-1、§8.3)
-- 手順: `svsim-corpus subset sv-tests --rule m1 > /tmp/sub.txt` と、付録 B のスクリプトの部分集合 (`/tmp/sub_indep.tsv`) を比べる (`comm -3`)。コミット済みの `corpus/subsets/sv-tests-m1.txt` と `/tmp/sub.txt` が同じことも確かめる。
+- 手順: `svsim-corpus subset sv-tests --rule m1 > /tmp/sub.txt` と `svsim-corpus subset sv-tests --rule m1 --explain > /tmp/sub_explain.tsv` を実行し、付録 B の手順で検算する。字句の規則 (plan §8.3 (a)〜(c)) は付録 B のスクリプトの部分集合 (`/tmp/sub_indep.tsv`) と比べ、構文の規則 ((d)、M1-T31) は `--explain` の `syntax:` の行を付録 B.2 の方法で確かめる。コミット済みの `corpus/subsets/sv-tests-m1.txt` と `/tmp/sub.txt` が同じことも確かめる。
 - 期待結果:
   - コミット済みの一覧と `subset` の出力が一致 (決定的)。一覧にソースの内容が無い (ケース ID だけ)。
-  - 件数が、計画の見込み (部分集合 244 件、分母 158 件) および本計画の独立な検算 (部分集合 **239** 件、分母 **154** 件、§6.3) と ±10% 以内。外れたら T7 がマネージャに報告済みであること。
-  - 独立なスクリプトとの差分の各ケースについて、どちらの規則の解釈が違うかを test-report に書く (差分があること自体は不合格にしない。規則 (a)〜(c) の簡易さの違いが出るため)。
+  - **字句の規則**: 独立なスクリプトの部分集合 (2026-12-04 の値で **239** 件、分母 **154** 件、§6.3) から `--explain` の `syntax:` のケースを除いたものが、`/tmp/sub.txt` と一致する。一致しないケースは、どちらの規則の解釈が違うかを test-report に書く (差分があること自体は不合格にしない。規則 (a)〜(c) の簡易さの違いが出るため)。
+  - **構文の規則**: `syntax:` の行が付録 B.2 の条件 (理由がパーサの SV の構文の `UN0001` の一覧にある、理由が plan §8.3 の表にある、ファイルに表の構文が実際にある) をすべて満たす。固定コミット `7274242b…` では **17** 件 (plan §8.3 の表。2026-12-14、M1-T31)、部分集合は **222** 件、S-1 の分母は **137** 件。
   - 部分集合に UVM のケースが無い。
 - 根拠: plan §8.3。
 - 実行: 半自動。
@@ -411,7 +411,7 @@
 - 手順: TC20 と同じ実行の `summary.json` から、部分集合のケースの Parse の段階判定を数える (`jq` で `corpus/subsets/sv-tests-m1.txt` の ID に絞る。T7 が部分集合の集計を `summary.json` に出すならそれを使う)。
 - 期待結果:
   1. 全 1028 件で Parse の panic 0、`Timeout` 0。
-  2. 分母 N = 部分集合のうち `target ≥ Parse` の件数 (T7 の `subset` の結果)。`AsExpected ≥ ceil(0.9 × N)` (N = 158 なら 143、N = 154 なら 139)。
+  2. 分母 N = 部分集合のうち `target ≥ Parse` の件数 (`subset` の結果。M1-T31 の規則で **N = 137**、`should_fail` 14 件)。`AsExpected ≥ ceil(0.9 × N)` (**N = 137 なら 124**。参考: 字句の規則だけの N = 154 なら 139、計画の見込み N = 158 なら 143)。分母の中で `AsExpected` にならないことが分かっているのは、Q-1 の chapter-22 の 6 件 (Preprocess の `PP` エラーで Parse を実行しない `Undetermined`。§6.3) と下の 3. の 2 件。
   3. `EarlyFail` の一覧。**次の 2 件は正しい振る舞いでも `EarlyFail` になる** (§6.3): `sanity.sv` (構文エラー、`target = Elaborate`)、`chapter-5/5.6--wrong-identifiers.sv` (識別子の先頭が数字・`$`、`target = Elaborate`)。この 2 件は `EarlyFail` が期待どおり (Parse で落ちるのが正しい) と test-report に書く (Q-2 決定: 記録だけ)。
   4. test-report に: 分母、`AsExpected`/`Unexpected`/`EarlyFail`/`Undetermined` の件数、全体 (924 件) の Parse の段階判定の合格率 (目標なし)、`Unsupported` の機能別の件数。
 - 根拠: plan §10.2 S-1、§8.3。
@@ -1268,7 +1268,7 @@ M1a の時点 (Elaborate/Simulate の runner は `NotImplemented`) を想定し�
    git sparse-checkout set tests && git checkout -q FETCH_HEAD
    ```
 2. 付録 B のスクリプトを `python3 -I svt_count.py $W/svt $W/subset_indep.tsv` で実行する。メタデータの解釈は sv-tests の runner と同じ (`^:([a-zA-Z_-]+):\s*(.+)`、`should_fail` は `should_fail_because` の有無、`:type:` の既定は `parsing elaboration`、`target` は語のうち最も後の段階、UVM は `:tags:` に `uvm`)。
-3. 部分集合の規則 (plan §8.3): 注釈と文字列を除いたテキストに、(a) 1364-2005 に無い 1800 のキーワード、(b) SV の演算子 (`++ -- += -= *= /= %= &= |= ^= <<= >>= <<<= >>>= :: '{ '( ->> ==? !=? ##`)、(c) `'0 '1 'x 'z`、のどれも無く、UVM でないもの。
+3. 部分集合の字句の規則 (plan §8.3 (a)〜(c)): 注釈と文字列を除いたテキストに、(a) 1364-2005 に無い 1800 のキーワード、(b) SV の演算子 (`++ -- += -= *= /= %= &= |= ^= <<= >>= <<<= >>>= :: '{ '( ->> ==? !=? ##`)、(c) `'0 '1 'x 'z`、のどれも無く、UVM でないもの。構文の規則 (d) (M1-T31) はスクリプトでは判定せず、付録 B.2 の方法で `subset --explain` の `syntax:` の行を検算する。
 4. `svsim-corpus discover sv-tests --json` の集計と、`svsim-corpus subset sv-tests --rule m1` の出力と比べる (TC19、TC21)。
 
 **結果** (2026-12-04、テスト計画エージェントが実行):
@@ -1283,10 +1283,13 @@ M1a の時点 (Elaborate/Simulate の runner は `NotImplemented`) を想定し�
 | chapter-22 | 75 件、UVM 0、`should_fail` 19 (target 別: P 13、Pa 1、S 5) | 75 件、should_fail 19 |
 | M1 部分集合 (付録 B の簡易規則) | **239** (chapter-22: 72、chapter-20: 35、generic: 27、chapter-9: 26、chapter-5: 24、chapter-6: 20、chapter-11: 12、chapter-12: 8 …) | 244 (M1-R2)、239 (M1-R) |
 | 部分集合の `target` の内訳 | P 85、Pa 12、E 84、S 58 | P 86 (M1-R2) |
-| **S-1 の分母** (部分集合で `target ≥ Parse`) | **154** (`should_fail` 14: Pa 1、E 2、S 11) | 158 (`should_fail` 14) |
-| S-1 の目標 `ceil(0.9 × N)` | N = 154 なら **139**、N = 158 なら 143 | 143 |
+| 字句の規則だけの S-1 の分母 (部分集合で `target ≥ Parse`) | 154 (`should_fail` 14: Pa 1、E 2、S 11) | 158 (`should_fail` 14) |
+| 構文の規則 (d) で外れるケース (M1-T31、`subset --explain` の `syntax:`。付録 B.2) | **17** (すべて `target ≥ Parse`: E 6、S 11。`should_fail` 0) | — |
+| **M1 部分集合 (M1-T31 の規則)** | **222** (`target`: P 85、Pa 12、E 78、S 47) | — |
+| **S-1 の分母** (M1-T31 の規則) | **137** (`should_fail` 14) | — |
+| S-1 の目標 `ceil(0.9 × N)` | **N = 137 なら 124** (参考: N = 154 なら 139、N = 158 なら 143) | 143 |
 
-- 計画の見込み (158) との差は −2.5% で、±10% の範囲。正式な分母は T7 の `subset` の結果 (TC21)。
+- 字句の規則だけの分母 (154) と計画の見込み (158) との差は −2.5% で、±10% の範囲だった。M1-TR で S-1 が 129/154 = 83.8% になり、分母の中に字句では拾えない SV の構文の 17 件 (パーサは正しく `UN0001`) が残っていたため、ユーザ決定 (S-1 案 A、2026-12-14) で plan §8.3 に構文の規則 (d) を足した (M1-T31)。17 件・222 件・137 件は、固定コミット `7274242b…` で M1-T31 の実装エージェントが `subset` と `subset --explain` で計算した値 (2026-12-14。テスト計画エージェントの独立な検算ではない。字句の部分は上の 239 件と一致することを付録 B.2 の手順 3 で確かめる)。正式な分母は `subset` の結果 (TC21)。
 - **chapter-22 の `should_fail` で `target > Preprocess` の 6 件** (Q-1 決定: プリプロセッサで検出してよく、P-2 の chapter-22 の「3 件以下」から除外して数える):
   | ケース | target | 期待する誤り | プリプロセッサで検出できるか |
   |---|---|---|---|
@@ -1463,7 +1466,13 @@ v1 で挙げた計画の小さな食い違いは解消した: plan v2.2 §6.6 �
 
 ---
 
-## 付録 B. sv-tests の件数の独立な検算スクリプト (TC19, TC21)
+## 付録 B. sv-tests の件数の独立な検算 (TC19, TC21)
+
+部分集合の規則 (plan §8.3) は、字句の規則 (a)〜(c) と構文の規則 (d) (M1-T31) からなる。字句の規則と件数は B.1 の独立なスクリプトで検算する。構文の規則は sv-sim 自身のパーサの判定 (SV の構文の `UN0001`) を使うので、スクリプトでは判定せず、B.2 の方法 (sv-sim の SV の構文の `UN0001` の一覧と、外れたファイルの構文の種類の表) で検算する。
+
+### B.1 字句の規則と件数の独立な検算スクリプト
+
+スクリプトの `subset` と `S-1 denominator` は**字句の規則だけ**の値 (構文の規則 (d) を適用する前。B.2 の手順 3 で使う)。
 
 標準ライブラリだけを使う。取得した sv-tests は信頼しない入力なので、スクリプトは取得物とは別のディレクトリに置き、`python3 -I` で実行する。キーワード表は 1364-2005 と 1800-2017 (= 1800-2023) の Annex B (記憶) から書いた。T2 の表とは独立。
 
@@ -1557,3 +1566,31 @@ subset 239 [('chapter-22', 72), ('chapter-20', 35), ('generic', 27), ('chapter-9
 subset by target Counter({'Preprocess': 85, 'Elaborate': 84, 'Simulate': 58, 'Parse': 12})
 S-1 denominator 154 sf 14 90% ceil = 139
 ```
+
+### B.2 構文の規則 (d) の検算 (M1-T31)
+
+`svsim-corpus subset sv-tests --rule m1 --explain` は外したケースを `<ID>\t<理由>` の形で出す。構文の規則で外れたケースは理由が `syntax:<構文>` の行。次をすべて確かめる (作業ディレクトリはリポジトリ、`LC_ALL=C`)。
+
+1. 外れたケースの一覧を作る。
+   ```
+   svsim-corpus subset sv-tests --rule m1 > /tmp/sub.txt
+   svsim-corpus subset sv-tests --rule m1 --explain > /tmp/sub_explain.tsv
+   grep -P '\tsyntax:' /tmp/sub_explain.tsv > /tmp/sub_syntax.tsv
+   ```
+2. **理由が sv-sim の SV の構文の `UN0001` であること**: パーサが SV の構文として出す `UN0001` の一覧 (メッセージが `SystemVerilog ` で始まるもの) を作り、各理由が一覧にあることを確かめる。
+   ```
+   grep -rhoE '"SystemVerilog [^"]*"' crates/svsim-syntax/src/parser | sort -u > /tmp/un_sv.txt
+   cut -f2 /tmp/sub_syntax.tsv | sed 's/^syntax://' | sort -u | while read -r r; do grep -qxF "\"$r\"" /tmp/un_sv.txt || echo "NOT IN LIST: $r"; done
+   ```
+   (`` format!("SystemVerilog `{kw}`") `` のようにキーワードを埋め込むものは grep の一覧に完全な形では出ないので、`NOT IN LIST` が出たら呼び出し元を目視する。) 1364-2005 にある構文の `UN0001` (`user-defined primitive (UDP)`、`` configuration (`config`) ``、`library map declaration`、`hierarchical name with a select or member access`) が理由に**無い**ことも確かめる (これらは `SystemVerilog` で始まらないので、規則 (d) では外れない。`runners.rs` の `m1_rule_syntax` の単体テストが UDP で確かめている)。
+3. **字句の規則と合わせて一覧が閉じること**: B.1 のスクリプトの部分集合 (`/tmp/sub_indep.tsv`) から `syntax:` のケースを除いたものが `/tmp/sub.txt` と一致し、`syntax:` のケースはすべて `/tmp/sub_indep.tsv` にある (字句の規則を通ったケースだけが構文の規則で外れる)。
+   ```
+   cut -f1 /tmp/sub_indep.tsv | sed 's|^|sv-tests/|' | sort > /tmp/indep_ids.txt
+   cut -f1 /tmp/sub_syntax.tsv | sort > /tmp/syntax_ids.txt
+   comm -13 /tmp/indep_ids.txt /tmp/syntax_ids.txt          # 空であること
+   comm -23 /tmp/indep_ids.txt /tmp/syntax_ids.txt | diff - /tmp/sub.txt   # 差分は TC21 の「字句の規則」の差分として扱う
+   ```
+4. **外れた構文が 1364-2005 の範囲外であること**: 各 `syntax:` の理由が plan §8.3 の「構文の規則で外れたケース」の表にあり、理由ごとの件数とケースが表と一致することを確かめる。表の各行には、1800-2023 の条番号と、1364-2005 の Annex A の生成規則にその構文が無い根拠が書いてある。さらに各ファイルを開いて、表の「ケース」の列に書いた構文 (`endtask : mytask`、`@(edge clk)` 等) が本当にあり、それがパーサの最初のエラーの位置であることを目視する (`svsim-corpus run sv-tests --filter <ID>` の `results.jsonl` の Parse の `Unsupported` の機能名が `UN0001: <理由>` であること)。表に無い理由が出たら、不合格ではなく「表の追加が必要」として test-report に書き、マネージャに報告する。
+5. 件数: 外れたケースの数、部分集合の件数、S-1 の分母 (部分集合のうち `target ≥ Parse`) を記録する。
+
+2026-12-14 の結果 (固定コミット `7274242b…`、M1-T31 の実装エージェントが実行): `syntax:` は **17 件** (`declaration in an unnamed block` 8、`` end label `: name` `` 2、`block end label` 2、`statement label` 2、`` `edge` event `` 1、`streaming concatenation` 1、`compilation-unit declaration` 1。理由はすべて手順 2 の一覧にある)。字句の規則だけの 239 件から 17 件を除いた **222 件**が `subset` の出力と一致し、17 件はすべて字句の規則の部分集合にある。S-1 の分母は **137 件** (`should_fail` 14)、目標 `ceil(0.9 × 137) = 124`。

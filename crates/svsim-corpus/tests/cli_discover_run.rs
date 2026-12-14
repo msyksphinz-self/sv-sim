@@ -440,6 +440,10 @@ fn subset_frame() {
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     // B.sv と bad.SV は (注釈の外の) メタデータ `:type:` の `type` が SV のキーワードなので除かれる
     assert_eq!(stdout(&o), "demo/a.sv\n");
+    // --explain は外したケースと理由 (M1-T31)
+    let o = r.run(&["subset", "demo", "--rule", "m1", "--explain"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "demo/B.sv\tkw:type\ndemo/sub/bad.SV\tkw:type\n");
     for args in [
         vec!["subset", "demo"],
         vec!["subset", "demo", "--rule", "bogus"],

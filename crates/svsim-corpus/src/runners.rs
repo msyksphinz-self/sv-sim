@@ -58,6 +58,9 @@
 //! (b) SystemVerilog にしか無い演算子・区切り ([`SV_ONLY_PUNCTS`] と、キャスト `'(` 等の単独の `'`)、
 //! (c) `'0 '1 'x 'z` のどれも含まないケース。UVM のケースは除く。注釈・文字列の中は字句解析で除かれる。
 //! マクロの本体は字句として読む (指令の処理はしない)。
+//! さらに (d) (M1-T31) Parse の runner と同じ設定でプリプロセス + パースして、最初のエラー (発行順) が
+//! SystemVerilog の構文の `UN0001` (メッセージが `SystemVerilog ` で始まる) のケースも外す
+//! ([`sv_syntax_reason`])。外した理由は `svsim-corpus subset NAME --rule m1 --explain` で出す。
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -890,7 +893,45 @@ pub fn sv_only_reason(text: &[u8]) -> Option<String> {
     None
 }
 
+/// パーサの `UN0001` のうち、SystemVerilog の構文を表すもののメッセージの接頭辞。
+///
+/// パーサは SystemVerilog の構文の `UN0001` を「`SystemVerilog <構文> is not supported yet (...)`」の形で
+/// 出す。同じ `UN0001` でも 1364-2005 にある構文 (UDP、`config`、ライブラリの対応表、選択の付いた
+/// 階層名) のメッセージはこの接頭辞で始まらないので、部分集合から外さない (M1 plan.md §8.3 (d))。
+pub const SV_SYNTAX_FEATURE_PREFIX: &str = "UN0001: SystemVerilog ";
+
+/// ケースを Parse の runner と同じ設定 ([`config_for`]) でプリプロセス + パースし、結果が
+/// SystemVerilog の構文の `Unsupported` (最初のエラー (発行順) が `UN0001` で、メッセージが
+/// `SystemVerilog ` で始まる) なら、その構文の説明 (`syntax:SystemVerilog block end label` 等)。
+///
+/// 結果が `Pass`、`Fail` (`PP`/`SY` 等)、`Timeout`、1364-2005 の構文の `UN0001`、`UN0001` 以外の `UN`
+/// なら `None` (外さない)。フロントエンドの panic とチェックアウトの誤りはエラー (選択全体を中止する)。
+pub fn sv_syntax_reason(case: &TestCase, env: &RunEnv) -> Result<Option<String>, Error> {
+    let cfg = config_for(case, env)?;
+    let out =
+        catch_unwind(AssertUnwindSafe(|| run_frontend(&cfg, FrontStage::Parse))).map_err(|p| {
+            Error::Other(format!(
+                "{}: frontend panicked while selecting the subset: {}",
+                case.id,
+                panic_message(&*p)
+            ))
+        })?;
+    Ok(match outcome_of(&out, env) {
+        StageOutcome::Unsupported { feature } if feature.starts_with(SV_SYNTAX_FEATURE_PREFIX) => {
+            Some(format!("syntax:{}", &feature["UN0001: ".len()..]))
+        }
+        _ => None,
+    })
+}
+
 /// 部分集合の規則 `m1` (M1 plan.md §8.3)。
+///
+/// 次のどれかに当たるケースを外す (理由は [`SubsetRule::exclusion_reason`] の値。上から順に判定):
+/// 1. `uvm` タグ (`uvm`)。
+/// 2. どれかのファイルに SystemVerilog にしか無い字句がある ([`sv_only_reason`]。`kw:logic` 等)。
+/// 3. sv-sim のパーサが SystemVerilog の構文として `UN0001` を出す ([`sv_syntax_reason`]。
+///    `syntax:...`。M1-T31)。名前の無いブロックの中の宣言、終わりのラベル、文のラベル、`edge`、
+///    ストリーミング連結、コンパイル単位の宣言のように、字句だけでは分からない 1800 の構文。
 pub struct M1Rule;
 
 impl SubsetRule for M1Rule {
@@ -899,17 +940,21 @@ impl SubsetRule for M1Rule {
     }
 
     fn includes(&self, case: &TestCase, env: &RunEnv) -> Result<bool, Error> {
+        Ok(self.exclusion_reason(case, env)?.is_none())
+    }
+
+    fn exclusion_reason(&self, case: &TestCase, env: &RunEnv) -> Result<Option<String>, Error> {
         if is_uvm(case) {
-            return Ok(false);
+            return Ok(Some("uvm".into()));
         }
         let guard = CheckoutGuard::new(&env.checkout_dir)?;
         for f in &case.files {
             let text = guard.read(f)?;
-            if sv_only_reason(&text).is_some() {
-                return Ok(false);
+            if let Some(r) = sv_only_reason(&text) {
+                return Ok(Some(r));
             }
         }
-        Ok(true)
+        sv_syntax_reason(case, env)
     }
 }
 
@@ -1190,6 +1235,107 @@ mod tests {
         );
         assert!(M1Rule.includes(&case(&["nope.sv"], None), &env).is_err());
         assert_eq!(M1Rule.name(), "m1");
+    }
+
+    // M1 plan.md §8.3 (d) (M1-T31): パーサが SystemVerilog の構文として UN0001 を出すケースを外す。
+    // 1364-2005 の構文の UN0001 (UDP §29 等)、UN0001 より前のエラー (PP・SY) のケースは外さない
+    #[test]
+    fn m1_rule_syntax() {
+        let (_d, env) = setup(&[
+            (
+                "ok.v",
+                "module m; reg r; initial begin : b reg q; end endmodule\n",
+            ),
+            // 1800-2023 §9.3.4 ブロックの終わりのラベル (1364-2005 A.6.3 の seq_block に無い)
+            (
+                "endlab.v",
+                "module m; initial begin : b end : b endmodule\n",
+            ),
+            // 1800-2023 §9.3.1 名前の無いブロックの中の宣言 (1364-2005 A.6.3 は名前付きだけ)
+            (
+                "unnamed.v",
+                "module m; initial begin reg r; end endmodule\n",
+            ),
+            // 1800-2023 §9.4.2 `edge` イベント (1364-2005 A.6.5 event_expression に無い)
+            (
+                "edge.v",
+                "module m; reg c; always @(edge c) c = 0; endmodule\n",
+            ),
+            // 1800-2023 §23.2 モジュールの終わりのラベル
+            ("modlab.v", "module m; endmodule : m\n"),
+            // 1364-2005 §8 UDP は 1364 の構文なので、UN0001 でも外さない
+            (
+                "udp.v",
+                "primitive p(o, a); output o; input a;\ntable 0 : 1; 1 : 0; endtable\nendprimitive\n",
+            ),
+            // UDP の UN0001 が先 (発行順) なら、後ろの SV の構文があっても外さない
+            (
+                "udp_then_sv.v",
+                "primitive p(o, a); output o; input a;\ntable 0 : 1; endtable\nendprimitive\n\
+                 module m; initial begin reg r; end endmodule\n",
+            ),
+            // 構文エラー (SY0002) が先
+            (
+                "sy.v",
+                "module m; wire a endmodule\nmodule n; initial begin reg r; end endmodule\n",
+            ),
+            // プリプロセスのエラー (PP0001) が先
+            (
+                "pp.v",
+                "`undefined_macro\nmodule m; initial begin reg r; end endmodule\n",
+            ),
+            ("bit.v", "module m; bit a; endmodule\n"),
+            // include したファイルの中の SV の構文も、Parse の runner と同じく見る
+            ("inc.v", "`include \"h.vh\"\nmodule m; endmodule\n"),
+            ("h.vh", "module h; initial begin reg r; end endmodule\n"),
+        ]);
+        let reason =
+            |f: &str, tags: Option<&str>| M1Rule.exclusion_reason(&case(&[f], tags), &env).unwrap();
+        assert_eq!(reason("ok.v", None), None);
+        assert_eq!(
+            reason("endlab.v", None).as_deref(),
+            Some("syntax:SystemVerilog block end label")
+        );
+        assert_eq!(
+            reason("unnamed.v", None).as_deref(),
+            Some("syntax:SystemVerilog declaration in an unnamed block")
+        );
+        assert_eq!(
+            reason("edge.v", None).as_deref(),
+            Some("syntax:SystemVerilog `edge` event")
+        );
+        assert_eq!(
+            reason("modlab.v", None).as_deref(),
+            Some("syntax:SystemVerilog end label `: name`")
+        );
+        assert_eq!(
+            reason("inc.v", None).as_deref(),
+            Some("syntax:SystemVerilog declaration in an unnamed block")
+        );
+        for f in ["udp.v", "udp_then_sv.v", "sy.v", "pp.v"] {
+            assert_eq!(reason(f, None), None, "{f}");
+            assert!(M1Rule.includes(&case(&[f], None), &env).unwrap(), "{f}");
+        }
+        // UDP は Parse の runner では Unsupported (UN0001) だが、SV の構文ではない
+        let pa = FrontendRunner {
+            stage: Stage::Parse,
+        };
+        match pa.run(&case(&["udp.v"], None), &env) {
+            StageOutcome::Unsupported { feature } => {
+                assert!(feature.starts_with("UN0001: "), "{feature}");
+                assert!(!feature.starts_with(SV_SYNTAX_FEATURE_PREFIX), "{feature}");
+            }
+            o => panic!("{o:?}"),
+        }
+        // 判定の順序: UVM、字句、構文
+        assert_eq!(reason("endlab.v", Some("uvm")).as_deref(), Some("uvm"));
+        assert_eq!(reason("bit.v", None).as_deref(), Some("kw:bit"));
+        assert!(!M1Rule.includes(&case(&["endlab.v"], None), &env).unwrap());
+        // 構文の判定でもチェックアウトの誤りは選択全体の中止
+        let missing = RunEnv {
+            checkout_dir: PathBuf::from("/nonexistent/checkout/dir"),
+        };
+        assert!(sv_syntax_reason(&case(&["ok.v"], None), &missing).is_err());
     }
 
     #[test]

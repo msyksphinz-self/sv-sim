@@ -10,7 +10,6 @@ sv-tests/chapter-11/11.4.5--equality-op.sv
 sv-tests/chapter-11/simple/11.4.11--simple_cond_op-sim.sv
 sv-tests/chapter-11/simple/11.4.12--simple_concat_op-sim.sv
 sv-tests/chapter-11/simple/11.4.12.1--simple_repl_op-sim.sv
-sv-tests/chapter-11/simple/11.4.14.3--simple_unpack_stream-sim.sv
 sv-tests/chapter-11/simple/11.5.1--simple_idx_neg_part_select-sim.sv
 sv-tests/chapter-11/simple/11.5.1--simple_idx_pos_part_select-sim.sv
 sv-tests/chapter-11/simple/11.5.1--simple_idx_select-sim.sv
@@ -24,19 +23,11 @@ sv-tests/chapter-12/12.5.1--casex.sv
 sv-tests/chapter-12/12.5.1--casez.sv
 sv-tests/chapter-12/12.5.2--case_const.sv
 sv-tests/chapter-12/12.7.6--forever.sv
-sv-tests/chapter-13/13.3--task-label.sv
 sv-tests/chapter-13/13.3--task.sv
 sv-tests/chapter-20/20.10--error.sv
 sv-tests/chapter-20/20.10--fatal.sv
 sv-tests/chapter-20/20.10--info.sv
 sv-tests/chapter-20/20.10--warning.sv
-sv-tests/chapter-20/20.15--dist_chi_square.sv
-sv-tests/chapter-20/20.15--dist_erlang.sv
-sv-tests/chapter-20/20.15--dist_exponential.sv
-sv-tests/chapter-20/20.15--dist_normal.sv
-sv-tests/chapter-20/20.15--dist_poisson.sv
-sv-tests/chapter-20/20.15--dist_t.sv
-sv-tests/chapter-20/20.15--dist_uniform.sv
 sv-tests/chapter-20/20.15--random.sv
 sv-tests/chapter-20/20.2--exit.sv
 sv-tests/chapter-20/20.2--finish.sv
@@ -60,7 +51,6 @@ sv-tests/chapter-20/20.8--ln.sv
 sv-tests/chapter-20/20.8--log10.sv
 sv-tests/chapter-20/20.8--pow.sv
 sv-tests/chapter-20/20.8--sqrt.sv
-sv-tests/chapter-20/20.9--isunknown.sv
 sv-tests/chapter-21/21.6--test.sv
 sv-tests/chapter-21/21.6--value.sv
 sv-tests/chapter-21/21.7--dumpfile.sv
@@ -138,7 +128,6 @@ sv-tests/chapter-22/dummy_include.sv
 sv-tests/chapter-22/include_directory/defs.sv
 sv-tests/chapter-23/23.2--macromodule-definition.sv
 sv-tests/chapter-23/23.2--module-definition.sv
-sv-tests/chapter-23/23.2--module-label.sv
 sv-tests/chapter-5/5.12-attributes-module.sv
 sv-tests/chapter-5/5.4--coments.sv
 sv-tests/chapter-5/5.6--identifiers.sv
@@ -188,14 +177,9 @@ sv-tests/chapter-9/9.3.1--sequential_block.sv
 sv-tests/chapter-9/9.3.2--parallel_block_join.sv
 sv-tests/chapter-9/9.3.3--block_start_finish.sv
 sv-tests/chapter-9/9.3.3--event.sv
-sv-tests/chapter-9/9.3.4--block_names_par.sv
-sv-tests/chapter-9/9.3.4--block_names_seq.sv
-sv-tests/chapter-9/9.3.5--statement_labels_par.sv
-sv-tests/chapter-9/9.3.5--statement_labels_seq.sv
 sv-tests/chapter-9/9.4.1--delay_control-sim.sv
 sv-tests/chapter-9/9.4.1--delay_control-two-blocks-sim.sv
 sv-tests/chapter-9/9.4.1--delay_control.sv
-sv-tests/chapter-9/9.4.2--event_control_edge.sv
 sv-tests/chapter-9/9.4.2--event_control_negedge.sv
 sv-tests/chapter-9/9.4.2--event_control_posedge.sv
 sv-tests/chapter-9/9.4.2.1--event_comma_op.sv
@@ -228,7 +212,6 @@ sv-tests/generic/empty/empty_test_2.sv
 sv-tests/generic/empty/empty_test_3.sv
 sv-tests/generic/empty/empty_test_4.sv
 sv-tests/generic/empty/empty_test_5.sv
-sv-tests/generic/number/number_test_0.sv
 sv-tests/generic/preproc/preproc_test_0.sv
 sv-tests/generic/preproc/preproc_test_2.sv
 sv-tests/generic/preproc/preproc_test_4.sv

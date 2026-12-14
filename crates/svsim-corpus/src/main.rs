@@ -10,8 +10,9 @@
 //!   ID が S を含むケースだけを評価する (M1-T21)
 //!   M1-T7 で Preprocess/Parse、M1-T18 で Elaborate/Simulate の runner ([`runners`]) を登録した。`summary.json` には段階判定の集計と、
 //!   既定のマニフェストの隣の `corpus/subsets/<NAME>-<規則>.txt` があれば部分集合ごとの集計も入れる
-//! - `subset NAME --rule RULE`: 規則に合うケースの ID を 1 行に 1 つ出す (M1 plan.md §8.3。規則 `m1` は
-//!   M1-T7 の [`runners::M1Rule`])
+//! - `subset NAME --rule RULE [--explain]`: 規則に合うケースの ID を 1 行に 1 つ出す (M1 plan.md §8.3。
+//!   規則 `m1` は M1-T7 の [`runners::M1Rule`]。M1-T31 で構文の判定を足した)。`--explain` は代わりに、
+//!   外したケースを `<ID>\t<理由>` の形で出す (M1-T31)
 //!
 //! `discover` と `run` はネットワークに出ない。取得していなければエラー (終了コード 1) にする。
 //! `run` はケースが失敗しても 0 以外にしない (計測用のため。plan.md §7.5)。
@@ -102,13 +103,17 @@ enum Cmd {
         /// Subset rule.
         #[arg(long, value_enum)]
         rule: RuleArg,
+        /// Print the excluded cases with the reason (`<ID>\t<reason>`) instead of the selected IDs.
+        #[arg(long)]
+        explain: bool,
     },
 }
 
 /// `subset --rule` の値。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum RuleArg {
-    /// M1 subset: no SystemVerilog-only keywords, operators or `'0`-style literals; no UVM
+    /// M1 subset: no SystemVerilog-only keywords, operators or `'0`-style literals, no
+    /// SystemVerilog syntax that the parser reports as UN0001; no UVM
     /// (docs/milestones/M1/plan.md §8.3).
     M1,
 }
@@ -338,7 +343,11 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
             println!("results: {}", out.display());
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Subset { name, rule } => {
+        Cmd::Subset {
+            name,
+            rule,
+            explain,
+        } => {
             // 知らないエントリ名 (使い方の誤り、2) を、未実装の規則 (1) より先に検査する
             if m.get(&name).is_none() {
                 return Err(Error::UnknownEntry(name).into());
@@ -349,8 +358,22 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
             let env = RunEnv {
                 checkout_dir: checkout,
             };
-            let selected = subset::select(rule.as_ref(), &disc.cases, &env)?;
             let stdout = std::io::stdout().lock();
+            if explain {
+                // 外したケースと理由 (M1 plan.md §8.3。外したケースの検算用。M1-T31)
+                let excluded = subset::explain(rule.as_ref(), &disc.cases, &env)?;
+                subset::write_reasons(stdout, &excluded)
+                    .map_err(|e| Failure::Runtime(Error::Other(format!("stdout: {e}"))))?;
+                eprintln!(
+                    "svsim-corpus: {}: {} of {} cases excluded by rule `{}`",
+                    name,
+                    excluded.len(),
+                    disc.cases.len(),
+                    rule.name()
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
+            let selected = subset::select(rule.as_ref(), &disc.cases, &env)?;
             subset::write_ids(stdout, &selected)
                 .map_err(|e| Failure::Runtime(Error::Other(format!("stdout: {e}"))))?;
             eprintln!(
