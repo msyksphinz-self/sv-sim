@@ -382,7 +382,6 @@ fn known_diff_designs_are_registered() {
         }
     }
     for (name, id) in [
-        ("b1_recursive_func", "V-57"),
         ("b1_static_task_repeat", "PLAN:5.4"),
         ("display_formats", "V-7"),
         ("sformat_swrite", "V-7"),

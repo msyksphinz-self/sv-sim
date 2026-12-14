@@ -57,7 +57,7 @@ order_dependent_reason = "..."       # order_dependent = true のとき必須
 - Icarus との比較では終了コードを比べない (plan.md §9.3。`vvp -n` と sv-sim で意味が違う)。
 - `known_diff` の設計で `svsim_exit_code` を書いた場合だけ、fifo の実行の sv-sim の終了コードを比べる。
   実行時エラーで終わる設計 (標準出力が空や途中までになる) は、出力だけでは検査が弱いので書く
-  (例: `b1_recursive_func` は RT0003 で終わるので `svsim_exit_code = 3`)。
+  (例: 何も出力せずに実行時エラーで終わる設計の場合)。
 - panic と制限時間切れは、どの設計・どの実行順でも失敗。
 
 ### 2.4 実行順の依存 (`order_dependent`)
@@ -74,7 +74,6 @@ order_dependent_reason = "..."       # order_dependent = true のとき必須
 
 | 設計 | ID | 差 |
 |---|---|---|
-| `b1_recursive_func` | `V-57` | 時刻 0 の連続代入と initial の競合 (設計側)。fifo では `fact(X)` が呼び出しの深さの上限に達して RT0003 (終了コード 3、標準出力なし)。順序依存 (`order_dependent`) |
 | `b1_static_task_repeat` | `PLAN:5.4` | static タスクの代入内遅延の右辺の値を呼び出しごとに持つ (時刻 8 の `sres`: Icarus 202、sv-sim 101) |
 | `display_formats` | `V-7` | `%2h`/`%3b` で N が自動の幅より小さい: sv-sim は N 桁、Icarus は自動の幅 |
 | `sformat_swrite` | `V-7` | `%5o` で N が自動の幅より大きい: sv-sim は 0 で埋める、Icarus は空白で埋める |

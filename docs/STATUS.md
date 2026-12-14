@@ -78,7 +78,9 @@
 | M1-T27 | sema: 非 ANSI ポートの integer/reg 再宣言の誤拒否 (ivtest 17 件)、`$clog2(8'bx)` の診断 (c10a) | implementer | done |
 | M1-T28 | runtime: Active 領域の中の繰り返しの上限 (ivtest br1000 の Timeout)、V-28 の `$monitoron` の暫定値の見直し | implementer | done |
 | M1-T29 | ivtest の Unexpected 64 件の調査と分類 (docs/milestones/M1/ivtest-triage.md) | implementer | done |
-| M1-T30 | ivtest の分類からの修正 (preproc P-a 指令の引数、syntax S-a parameter 省略、sema M-b br961 名前の探索・M-c 属性の定数・M-d specparam を UN、corpus K-a〜K-e 一覧の扱い) | implementer | todo |
+| M1-T30 | ivtest の分類からの修正 (preproc P-a 指令の引数、syntax S-a parameter 省略、sema M-b br961 名前の探索・M-c 属性の定数・M-d specparam を UN、corpus K-a〜K-e 一覧の扱い) | implementer | done |
+| M1-T31 | S-1 案 A: M1 部分集合の規則を構文まで見る (subset --rule m1、sv-tests-m1.txt、test-plan 付録 B) | implementer | doing |
+| M1-T32 | VCS 確認用テスト集に V-42〜V-60 を追加 (plan §12 の表も) | implementer | doing |
 | M1-TR | M1 の受け入れ判定 (test-runner) — 基準 26/29、テスト項目 73/77 | test-runner | done |
 | M1-T24 | MIR の VCD 用情報 (Scope のインスタンス特定、$dumpvars の信号引数、$var の範囲・型・別名の種類、レビュー修正済み) | implementer | done |
 | M1-TR | テスト実行 | test-runner | todo |
@@ -248,6 +250,8 @@
 | 2026-12-12 | T27/T28 | 取り込み済み。ivtest Elaborate 1134 → 1144/1769、Simulate 1011 → 1023/1518。タスク・関数の旧形式の引数の方向宣言と変数宣言をまとめる。`$clog2(X)` は警告 SM0124。同じ Active 領域の中の同じスレッドの再実行も --max-delta で数え RT0002 (br1000 は Timeout → RT0002、止まるまで約 800 万行出力)。V-28 の暫定は「$monitoron は直ちに表示」(§21.2.3) に改訂し、vcs_check_v.v の期待値と README も更新 (マネージャ)。V-60: 非 ANSI のポート・引数で片方だけに範囲がある形 (`input n; reg [7:0] n;`) — 今は範囲のある側に合わせて受理 (Icarus は既定でエラー、ivtest の *_vec_fail2/3 が Unexpected) | マネージャ |
 | 2026-12-12 | T29 | ivtest の Unexpected 64 件を分類: CE を通す 32 件 = A (検査漏れ) 7 / B-ver (1364 だけで誤り、fsv では normal) 11 / B (Icarus 独自: タイミング制御の無い always) 11 / C 1 / D 2。エラーにする 32 件 = X (sv-sim の誤り) 18 (うち 13 件は T27 で解消済み) / OK 5 / C 1 / D 8。ユーザ確認事項: `.v` を 1364 の規則で検査するか (B-ver 11 件) | マネージャ |
 | 2026-12-12 | M1-TR | 受け入れ基準 26/29 合格、テスト項目 73/77 合格。不合格: S-1 (129/154、ユーザ判断待ち)、DT-1 (b1_recursive_func の時刻 0 の競合、設計集の修正と Icarus 期待出力の再生成が要る)。未実施: A-2/TC40 (未プッシュのため M1 のコードで CI が一度も走っていない)。plan §10.3 の B-1/B-5 の文言を M1-T26 の決定に合わせて改訂 (マネージャ)。M1 の完了には S-1 の判断とプッシュ (CI 実行) が要る | マネージャ |
+| 2026-12-14 | ユーザ判断 (4 件) | (1) S-1 は案 A: M1 部分集合の規則を構文まで見るよう変え、SV 構文を含むファイルを分母から外す。(2) プッシュはユーザが手元で行う (この環境の鍵は書き込み不可)。(3) `.v` を 1364 の規則で厳しく検査するかは、M1 では今のまま (SV の規則) とし、VCS 確認後に決める。(4) VCS 確認用テスト集に V-42〜V-60 を足してから渡す | ユーザ |
+| 2026-12-14 | T30 / DT-1 | T30 取り込み (ivtest Unexpected 50 → 20、sv-tests 不変)。設計集 b1_recursive_func の時刻 0 の競合を `reg [3:0] k = 4'd0;` で解消し (マネージャ)、6 順序すべてで既存の Icarus 期待出力と一致 → known_diff/order_dependent/expected.svsim.txt を削除。Icarus の期待出力はプッシュ後の CI (icarus-golden) で再確認する | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |

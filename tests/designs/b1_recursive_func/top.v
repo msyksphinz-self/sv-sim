@@ -9,7 +9,7 @@
 `timescale 1ns/1ns
 
 module top;
-  reg  [3:0]  k;
+  reg  [3:0]  k = 4'd0;  // 初期化子で時刻 0 の競合を避ける (M1-TR DT-1、V-57)
   wire [31:0] wfact;
   integer     i;
 
