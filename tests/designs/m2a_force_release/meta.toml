@@ -3,3 +3,5 @@
 top = "top"
 description = "force/release on nets (driver changes while forced, release returns to the driver), variables (procedural and nonblocking writes ignored, release keeps the value), vector nets, variable right-hand sides followed, x/z forced values, hierarchical names in two instances, a gate output net"
 covers = ["m2a-req-13", "force-release", "force-net", "force-variable", "force-hierarchical", "force-follow-rhs"]
+# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
+svsim_pending = "M2a"

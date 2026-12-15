@@ -17,7 +17,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{all_designs, run_design, run_svsim};
+use common::{run_design, run_svsim, runnable_designs};
 
 const COUNTER: &str = "`timescale 1ns/1ns\n\
 module top;\n\
@@ -80,7 +80,7 @@ fn counter_1m_cycles() {
 fn design_set_times() {
     let mut total = Duration::ZERO;
     let mut lines = Vec::new();
-    for d in all_designs() {
+    for d in runnable_designs() {
         let (_w, o) = run_design(&d, &[]);
         total += o.elapsed;
         lines.push(format!("{:<26} {:.3} s", d.name, o.elapsed.as_secs_f64()));

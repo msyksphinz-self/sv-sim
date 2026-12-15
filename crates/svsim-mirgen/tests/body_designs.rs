@@ -27,6 +27,10 @@ fn designs_bodies_verify_and_run() {
     let mut mismatched = Vec::new();
     for (name, d) in list {
         let d = d.unwrap_or_else(|e| panic!("{name}: {e}"));
+        // sv-sim の対応待ちの設計 (`svsim_pending`) は飛ばす
+        if d.meta.svsim_pending.is_some() {
+            continue;
+        }
         let srcs: Vec<(String, String)> = d
             .files
             .iter()

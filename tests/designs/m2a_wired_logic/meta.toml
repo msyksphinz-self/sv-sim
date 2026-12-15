@@ -5,3 +5,5 @@
 top = "top"
 description = "wired logic: wand/wor/triand/trior/wire/tri with two drivers over all 16 {0,1,x,z} pairs, three-driver vectors, gate-driven wor/wand, wand/wor drivers of different strengths"
 covers = ["m2a-req-3", "wand", "wor", "triand", "trior", "multi-driver-wire", "wired-logic-strength"]
+# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
+svsim_pending = "M2a"

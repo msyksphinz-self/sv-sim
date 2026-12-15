@@ -15,8 +15,8 @@ use std::fs;
 use svsim_difftest::designs::Design;
 
 use common::{
-    CwdGuard, all_designs, compile_args, copy_tree, design_args_inproc, new_sim, par_map,
-    run_design,
+    CwdGuard, compile_args, copy_tree, design_args_inproc, new_sim, par_map, run_design,
+    runnable_designs,
 };
 
 /// 1 回の CLI 実行の、比べる中身 (標準出力、標準エラー、終了コード、VCD のバイト列)。
@@ -42,7 +42,7 @@ fn cli_fingerprint(
 // TC56 の 1、4、5: 別プロセスで 2 回実行して、出力・診断・VCD がバイト単位で同じ。
 #[test]
 fn two_runs_give_identical_output() {
-    let ds = all_designs();
+    let ds = runnable_designs();
     let bad: Vec<String> = par_map(&ds, |d| {
         let a = cli_fingerprint(d, &[]);
         let b = cli_fingerprint(d, &[]);
@@ -57,7 +57,7 @@ fn two_runs_give_identical_output() {
 // TC56 の 2: --jobs 1 と --jobs 4 で同じ。
 #[test]
 fn jobs_do_not_change_output() {
-    let ds = all_designs();
+    let ds = runnable_designs();
     let bad: Vec<String> = par_map(&ds, |d| {
         let a = cli_fingerprint(d, &["--jobs".into(), "1".into()]);
         let b = cli_fingerprint(d, &["--jobs".into(), "4".into()]);
@@ -73,7 +73,7 @@ fn jobs_do_not_change_output() {
 #[test]
 fn content_hashes_are_deterministic() {
     let mut report = Vec::new();
-    for d in all_designs() {
+    for d in runnable_designs() {
         let work = tempfile::tempdir().unwrap();
         copy_tree(&d.dir, work.path()).unwrap();
         let _cwd = CwdGuard::enter(work.path());

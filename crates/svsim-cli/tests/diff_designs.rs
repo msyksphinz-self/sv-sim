@@ -62,6 +62,8 @@ struct DesignResult {
     order_notes: Vec<String>,
     /// `known_diff` の設計か。
     known_diff: bool,
+    /// `svsim_pending` (sv-sim がまだ実行できない設計) のマイルストーン名。
+    pending: Option<String>,
     /// 期待の VCD を比べたか。
     vcd_compared: bool,
 }
@@ -236,6 +238,7 @@ fn check_design(d: &Design) -> DesignResult {
         fatal,
         order_notes,
         known_diff,
+        pending: d.meta.svsim_pending.clone(),
         vcd_compared,
     }
 }
@@ -269,10 +272,26 @@ fn designs_match_expected_in_every_order() {
             .join(", ")
     );
     let mut failures = Vec::new();
-    let (mut n_match, mut n_known, mut n_vcd) = (0, 0, 0);
+    let (mut n_match, mut n_known, mut n_vcd, mut n_pending) = (0, 0, 0, 0);
     for r in &results {
         let exp_ok = r.expected_problems.is_empty();
         let ord_ok = r.order_problems.is_empty();
+        // sv-sim がまだ実行できない設計 (`svsim_pending`): 不一致を失敗にしない。一致したら消させる。
+        if let Some(m) = &r.pending {
+            if exp_ok && ord_ok && r.fatal.is_empty() {
+                failures.push(format!(
+                    "{}: now matches in every order; remove svsim_pending = \"{m}\" from meta.toml",
+                    r.name
+                ));
+            } else {
+                n_pending += 1;
+                let _ = writeln!(table, "  {:<26} PENDING({m})", r.name);
+                if !r.fatal.is_empty() {
+                    failures.push(format!("{}: {}", r.name, r.fatal.join("; ")));
+                }
+                continue;
+            }
+        }
         let status = match (exp_ok, r.known_diff) {
             (true, false) => {
                 n_match += 1;
@@ -353,9 +372,9 @@ fn designs_match_expected_in_every_order() {
         .sum();
     let _ = writeln!(
         table,
-        "summary: {n_match} match, {n_known} known diff, {} other; VCD matched in {n_vcd} designs; \
-         total run time {:.1} s (debug/release as built)",
-        results.len() - n_match - n_known,
+        "summary: {n_match} match, {n_known} known diff, {n_pending} pending, {} other; VCD matched in \
+         {n_vcd} designs; total run time {:.1} s (debug/release as built)",
+        results.len() - n_match - n_known - n_pending,
         total_time.as_secs_f64()
     );
     println!("{table}");

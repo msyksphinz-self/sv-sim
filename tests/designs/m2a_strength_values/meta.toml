@@ -3,3 +3,5 @@
 top = "top"
 description = "strength resolution visible as values: supply/strong/pull/weak drivers on one net, equal-strength conflicts, strength-specified pullup/pulldown, asymmetric (pull0, strong1) drives, open-collector (strong0, highz1) nand wired-AND with pullup, per-bit vector resolution"
 covers = ["m2a-strength", "strength-resolution", "drive-strength-assign", "drive-strength-gate", "pullup", "pulldown", "open-drain"]
+# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
+svsim_pending = "M2a"

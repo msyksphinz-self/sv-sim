@@ -7,3 +7,5 @@
 top = "top"
 description = "strength corner cases with %v and %b: ambiguous combinations (open-drain x, bufif1 control x with pull, appendix A-6/A-7, StL+StH, StL+We1), trireg held strengths, tran/rtran chains and tranif control x, MOS control x and resistive switches, vector %v"
 covers = ["m2a-req-7", "m2a-req-8", "m2a-req-9", "format-v", "ambiguous-strength", "trireg", "tran", "rtran", "tranif1", "rtranif1", "mos-switch", "resistive-switch", "vector-format-v"]
+# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
+svsim_pending = "M2a"

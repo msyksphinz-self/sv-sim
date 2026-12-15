@@ -4,3 +4,5 @@
 top = "top"
 description = "three-state gates: bufif0/bufif1/notif0/notif1 over all 16 data/control pairs of 0/1/x/z, two bufif1 driving one net, weak vs strong bufif1, bufif0/bufif1 2:1 mux including an x select"
 covers = ["m2a-bufif", "bufif0", "bufif1", "notif0", "notif1", "bus-contention", "drive-strength-gate"]
+# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
+svsim_pending = "M2a"

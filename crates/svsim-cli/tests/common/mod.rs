@@ -39,6 +39,15 @@ pub fn all_designs() -> Vec<Design> {
         .collect()
 }
 
+/// sv-sim が実行できる設計 (`svsim_pending` の無いもの。名前のバイト順)。決定性・性能・頑健性の
+/// テストはこちらを使う (対応待ちの設計は未対応の診断で止まるだけなので意味が無い)。
+pub fn runnable_designs() -> Vec<Design> {
+    all_designs()
+        .into_iter()
+        .filter(|d| d.meta.svsim_pending.is_none())
+        .collect()
+}
+
 /// 名前で 1 つの設計を引く。
 pub fn design(name: &str) -> Design {
     all_designs()

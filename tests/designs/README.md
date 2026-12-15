@@ -78,3 +78,10 @@ order_dependent_reason = "..."       # order_dependent = true のとき必須
 | `display_formats` | `V-7` | `%2h`/`%3b` で N が自動の幅より小さい: sv-sim は N 桁、Icarus は自動の幅 |
 | `sformat_swrite` | `V-7` | `%5o` で N が自動の幅より大きい: sv-sim は 0 で埋める、Icarus は空白で埋める |
 | `monitor_strobe` | `ICARUS:SORRY` | Icarus が式を引数にした `$monitor`/`$strobe` に未対応 (期待出力が SORRY 行だけ) |
+
+
+## sv-sim の対応待ちの設計 (`svsim_pending`、2026-12-15)
+
+`meta.toml` に `svsim_pending = "<マイルストーン>"` (例 `"M2a"`) を書いた設計は、sv-sim がまだ実行できない (未対応の診断で止まる) ものです。
+差分テスト (`crates/svsim-cli/tests/diff_designs.rs`) は実行して `PENDING(<マイルストーン>)` と表示しますが、不一致を失敗にしません (panic と制限時間は失敗のまま)。
+全実行順で期待出力と一致するようになったら、キーを消すよう失敗させます。M2-T7 の `m2a_*` 21 本がこれにあたります。

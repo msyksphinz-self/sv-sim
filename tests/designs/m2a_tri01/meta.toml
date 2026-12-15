@@ -4,3 +4,5 @@
 top = "top"
 description = "tri0/tri1 nets: undriven, driven by assign and bufif1, partially driven vectors, undriven tri0 into an input port, tri1 driven by an undriven wire, weak/pull/strong drivers on tri0/tri1"
 covers = ["m2a-req-4", "tri0", "tri1", "undriven-net", "bufif1", "net-part-assign", "pull-strength"]
+# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
+svsim_pending = "M2a"

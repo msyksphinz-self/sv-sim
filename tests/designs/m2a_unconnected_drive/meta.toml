@@ -4,3 +4,5 @@
 top = "top"
 description = "`unconnected_drive pull1/pull0 and `nounconnected_drive: unconnected inputs (omitted named, explicit .a(), empty positional) read the pull value, connected inputs and modules outside the directives are unaffected, unconnected inout"
 covers = ["m2a-req-15", "unconnected-drive", "port-unconnected", "port-positional", "port-named"]
+# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
+svsim_pending = "M2a"

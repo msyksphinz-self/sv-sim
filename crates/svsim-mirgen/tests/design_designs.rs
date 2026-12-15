@@ -36,6 +36,13 @@ fn designs_generate_and_verify() {
         .unwrap()
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.join("meta.toml").is_file())
+        // sv-sim の対応待ちの設計 (meta.toml の `svsim_pending`、tests/designs/README.md) は飛ばす
+        .filter(|p| {
+            !std::fs::read_to_string(p.join("meta.toml"))
+                .unwrap_or_default()
+                .lines()
+                .any(|l| l.trim_start().starts_with("svsim_pending"))
+        })
         .collect();
     dirs.sort();
     assert!(dirs.len() >= 40, "designs: {}", dirs.len());

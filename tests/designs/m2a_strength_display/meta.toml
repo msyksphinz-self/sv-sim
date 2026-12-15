@@ -5,3 +5,5 @@
 top = "top"
 description = "%v strength display of unambiguous scalar values: variables, undriven wire, supply, tri0/tri1, pullup/pulldown, drive strengths, pull vs strong and equal-strength conflicts, gate drive strengths, bufif1/notif1 with control 0/1/x/z, nmos passing a pull"
 covers = ["m2a-req-7", "format-v", "drive-strength-assign", "drive-strength-gate", "pullup", "pulldown", "bufif1", "notif1", "strength-resolution"]
+# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
+svsim_pending = "M2a"

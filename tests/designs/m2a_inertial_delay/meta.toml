@@ -6,3 +6,5 @@
 top = "top"
 description = "inertial delay: pulses shorter than the delay are filtered (buf #4, assign #4), net delay and continuous-assign plus net delay, re-evaluation to the pending value keeps the schedule (assign #5, or #5), cancellation, vector rise/fall/turnoff delay selection; $monitor output"
 covers = ["m2a-req-12", "inertial-delay", "continuous-assign-delay", "net-delay", "gate-delay", "vector-delay", "monitor"]
+# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
+svsim_pending = "M2a"

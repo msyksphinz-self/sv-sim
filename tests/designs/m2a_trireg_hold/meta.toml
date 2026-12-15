@@ -4,3 +4,5 @@
 top = "top"
 description = "trireg charge storage without decay: driven value, hold after all drivers release, initial x, holding x, small/medium/large charge strengths, per-bit hold in a vector trireg, two drivers, gate reading the held value"
 covers = ["m2a-req-6", "trireg", "charge-storage", "bufif1"]
+# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
+svsim_pending = "M2a"

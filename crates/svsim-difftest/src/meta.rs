@@ -12,6 +12,8 @@
 //! svsim_exit_code = 3               # 任意 (known_diff があるときだけ)。fifo で実行した sv-sim の終了コード
 //! order_dependent = true            # 任意。--sched-order で出力が変わることを許す (設計側の競合)
 //! order_dependent_reason = "..."    # order_dependent = true のとき必須。理由
+//! svsim_pending = "M2a"            # 任意。sv-sim がまだ実行できない設計 (対応するマイルストーン名)。差分テストは
+//!                                   #   実行して結果を表示するが不一致を失敗にしない。全順序で一致したら消すよう失敗させる
 //! covers = ["fifo", "readmemh"]     # 任意。§9.2 のカバー一覧のどれを含むか (TC38 の表用)
 //! b1 = 1                            # 任意。§9.2 の B-1 の必須設計の番号 (1〜5)
 //! timeout_sec = 60                  # 任意。1 回の実行の制限時間 (既定 60 秒)
@@ -105,6 +107,10 @@ pub struct Meta {
     /// `order_dependent` の理由。
     #[serde(default)]
     pub order_dependent_reason: Option<String>,
+    /// sv-sim がまだ実行できない設計の、対応するマイルストーン名 (例 `"M2a"`)。差分テストは不一致を
+    /// 失敗にしない (panic・制限時間は失敗のまま)。全実行順で一致したら、消すよう失敗させる。
+    #[serde(default)]
+    pub svsim_pending: Option<String>,
     /// §9.2 のカバー一覧のうち、この設計が含むもの (自由記述のタグ)。
     #[serde(default)]
     pub covers: Vec<String>,
@@ -212,6 +218,13 @@ impl Meta {
             return bad(
                 "order_dependent needs known_diff (expected.svsim.txt is the fifo output)".into(),
             );
+        }
+        if self
+            .svsim_pending
+            .as_deref()
+            .is_some_and(|m| m.trim().is_empty())
+        {
+            return bad("svsim_pending must name a milestone (e.g. \"M2a\")".into());
         }
         if !self.order_dependent && self.order_dependent_reason.is_some() {
             return bad("order_dependent_reason without order_dependent = true".into());

@@ -2,3 +2,5 @@
 top = "top"
 description = "all n-input gates (and/nand/or/nor/xor/xnor) over every 2- and 3-input combination of 0/1/x/z, 4-input gates, multiple instances per declaration, buf/not with several outputs, expression and bit-select terminals"
 covers = ["m2a-req-10", "gate-and", "gate-nand", "gate-or", "gate-nor", "gate-xor", "gate-xnor", "gate-buf", "gate-not", "gate-z-input", "gate-expression-input"]
+# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
+svsim_pending = "M2a"

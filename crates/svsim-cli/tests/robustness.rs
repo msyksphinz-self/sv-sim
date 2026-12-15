@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use svsim_driver::frontend::{MAX_FILE_SIZE, check_size};
 
-use common::{CwdGuard, all_designs, compile_args, new_sim, run_svsim};
+use common::{CwdGuard, compile_args, new_sim, run_svsim, runnable_designs};
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
@@ -364,7 +364,7 @@ fn mutate(src: &str, rng: &mut Rng) -> String {
 // 実行して panic しない。燃料とデルタの上限で必ず止まる。
 #[test]
 fn mutated_designs_do_not_panic() {
-    let designs = all_designs();
+    let designs = runnable_designs();
     let mut cases = Vec::new();
     for (k, d) in designs.iter().enumerate() {
         for m in 0..6u64 {
