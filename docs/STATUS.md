@@ -94,7 +94,8 @@
 | M2-R | 計画レビュー (条件付き承認: major 9、minor 23、質問 3) | plan-reviewer | done |
 | M2-P2 | 計画 v1.1 (レビュー反映) | planner | done |
 | M2-TP | テスト計画 (受け入れ基準 31、TC 78) | test-planner | done |
-| M2-T1 | 波1 (plan §13.1) | implementer | doing |
+| M2-T1 | 強度付きの値・Res4 (波1) | implementer | review |
+| M2-T2 | 強度とスイッチ網の参照モデル (波2、別個体) | implementer | doing |
 | M2-T4 | 波1 | implementer | doing |
 | M2-T5 | 波1 | implementer | doing |
 
