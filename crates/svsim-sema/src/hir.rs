@@ -171,9 +171,23 @@ pub struct ModuleDef {
     pub instances: Vec<InstanceDef>,
     /// 関数・タスク (出現順)。
     pub subrs: IndexVec<SubrId, SubrDef>,
+    /// ゲート・スイッチ・`pullup`/`pulldown` のインスタンス (出現順。`and g1(...), g2(...);` は 2 個。
+    /// §28。M2-T5)。
+    pub gates: Vec<GateDef>,
+    /// ネット宣言の強度・電荷強度・遅延・`vectored`/`scalared` (§6.7。M2-T5)。何も書いていない宣言は
+    /// 入らない。宣言 (`decl`) の昇順 ([`ModuleDef::net_attrs`] で引く)。
+    pub net_attrs: Vec<NetDeclAttrs>,
 }
 
 impl ModuleDef {
+    /// ネットの宣言 `d` の強度・遅延など (§6.7)。書いていなければ `None`。
+    pub fn net_attrs(&self, d: DeclId) -> Option<&NetDeclAttrs> {
+        self.net_attrs
+            .binary_search_by_key(&d, |a| a.decl)
+            .ok()
+            .map(|k| &self.net_attrs[k])
+    }
+
     /// 宣言。
     pub fn decl(&self, d: DeclId) -> &Decl {
         &self.decls[d]
@@ -248,7 +262,7 @@ pub enum DeclKind {
     Genvar,
 }
 
-/// ネットの型 (§6.7)。`Wire`/`Tri` 以外は M1 では構文のみ (`UN`)。
+/// ネットの型 (§6.7、§6.6)。M2 で全部実行する (M1 では `Wire`/`Tri` 以外は `UN0201` だった)。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum NetKind {
     /// `wire`
@@ -278,10 +292,128 @@ pub enum NetKind {
 }
 
 impl NetKind {
-    /// M1 で実行できる型 (`wire`/`tri`) なら `true`。
+    /// M1 で実行できた型 (`wire`/`tri`) なら `true` (M2 ではすべての型を実行する。履歴のために残す)。
     pub fn is_m1(self) -> bool {
         matches!(self, NetKind::Wire | NetKind::Tri)
     }
+
+    /// キーワードの綴り (診断用)。
+    pub fn keyword(self) -> &'static str {
+        match self {
+            NetKind::Wire => "wire",
+            NetKind::Tri => "tri",
+            NetKind::Wand => "wand",
+            NetKind::Wor => "wor",
+            NetKind::Tri0 => "tri0",
+            NetKind::Tri1 => "tri1",
+            NetKind::Trireg => "trireg",
+            NetKind::Supply0 => "supply0",
+            NetKind::Supply1 => "supply1",
+            NetKind::Triand => "triand",
+            NetKind::Trior => "trior",
+            NetKind::Uwire => "uwire",
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// 強度・遅延 (§28.11、§6.7、§10.3.3、§28.16。M2-T5)
+// ------------------------------------------------------------------------------------------------
+
+/// 駆動強度の段階 (§28.11、Table 28-7 推定。電荷強度は [`ChargeStrength`])。順序は弱い順。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum StrengthLevel {
+    /// `highz0`/`highz1`
+    Highz,
+    /// `weak0`/`weak1`
+    Weak,
+    /// `pull0`/`pull1`
+    Pull,
+    /// `strong0`/`strong1`
+    Strong,
+    /// `supply0`/`supply1`
+    Supply,
+}
+
+/// 駆動強度の指定 `(strong0, weak1)` (§28.11、A.2.2.2 drive_strength、ゲートは A.3.1)。
+///
+/// lowering で検査済み (`SM0025`): 誤った指定は HIR に入れない (`None` にする)。
+/// - ネットの宣言・連続代入・`pullup`/`pulldown` 以外のゲートでは `zero` と `one` の両方が `Some`。
+///   `(highz0, highz1)`・`(highz1, highz0)` は誤り (§28.3.2 推定)。
+/// - `pullup (pull1)` の 1 個の形 (A.3.1 pullup_strength / pulldown_strength) では、`pullup` は `one`
+///   だけ、`pulldown` は `zero` だけが `Some`。2 個書いた形は両方 `Some` (使うのは出力の値の側だけ)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct DriveStrengthSpec {
+    /// 0 を駆動するときの強度 (`strength0`)。
+    pub zero: Option<StrengthLevel>,
+    /// 1 を駆動するときの強度 (`strength1`)。
+    pub one: Option<StrengthLevel>,
+    /// 位置 (`( ... )` 全体)。
+    pub span: Span,
+}
+
+/// 電荷強度 `(small)`・`(medium)`・`(large)` (§28.11、`trireg` だけ。§6.6.4 推定)。書いていなければ
+/// `medium` (記憶)。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum ChargeStrength {
+    /// `small`
+    Small,
+    /// `medium`
+    Medium,
+    /// `large`
+    Large,
+}
+
+/// 遅延の指定 `#d`・`#(rise, fall)`・`#(rise, fall, turnoff)` (§6.7 ネットの遅延、§10.3.3 連続代入の
+/// 遅延、§28.16 ゲートの遅延、A.2.2.3 delay3 / delay2)。各値は min:typ:max
+/// ([`ExprKind::MinTypMax`]、§11.11) でありうる。値の型付け・min:typ:max の選択は型検査
+/// ([`crate::typeck::TyOptions::delays`])、刻みへの変換はエラボ以降。
+///
+/// 値の個数の上限 (ゲートの種類ごとに 2 か 3) は lowering で検査済み (`SM0027`)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct HirDelay {
+    /// 1 個目 (`#d` ならこれだけ。立ち上がり)。
+    pub rise: ExprId,
+    /// 2 個目 (立ち下がり)。
+    pub fall: Option<ExprId>,
+    /// 3 個目 (z への遷移)。
+    pub turnoff: Option<ExprId>,
+    /// 位置 (`#` から)。
+    pub span: Span,
+}
+
+impl HirDelay {
+    /// 値を順に (1〜3 個)。
+    pub fn values(&self) -> impl Iterator<Item = ExprId> + '_ {
+        std::iter::once(self.rise)
+            .chain(self.fall)
+            .chain(self.turnoff)
+    }
+}
+
+/// `vectored`/`scalared` (§6.9.2 推定)。意味を持たない (読んで無視。plan.md §1.3)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Vectoring {
+    /// `vectored`
+    Vectored,
+    /// `scalared`
+    Scalared,
+}
+
+/// ネットの宣言に書いた強度・遅延など (§6.7)。1 つの宣言 `wire #5 a, b;` の各宣言子に同じものが付く。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct NetDeclAttrs {
+    /// 宣言。
+    pub decl: DeclId,
+    /// 駆動強度 (§10.3.4 推定: ネットの宣言の代入 `wire (weak0, weak1) w = e;` のドライバの強度)。
+    /// 代入の無い宣言子では意味を持たない (`SM0032` の警告済み)。
+    pub strength: Option<DriveStrengthSpec>,
+    /// 電荷強度 (`trireg` だけ。他の型は `SM0026` 済みで `None`)。
+    pub charge: Option<ChargeStrength>,
+    /// ネットの遅延 (§6.7)。宣言の代入がある場合も、代入ではなくネットの遅延 (記憶。§10.3.1)。
+    pub delay: Option<HirDelay>,
+    /// `vectored`/`scalared` (意味を持たない)。
+    pub vectoring: Option<Vectoring>,
 }
 
 /// 寿命 (§6.21、§13.3.1、§13.4.2)。
@@ -929,8 +1061,36 @@ pub enum StmtKind {
     },
     /// 値を捨てる式の文 (システム関数を文として呼んだもの。`SM0021` の警告済み)。
     ExprStmt(ExprId),
+    /// 手続き的連続代入 `assign v = e;` / `force x = e;` (§10.6.1、§10.6.2。M2-T5)。
+    /// 左辺の形の規則 (`SM0030`) と automatic 変数の禁止 (`SM0031`) は lowering、選択の定数性
+    /// (`SM0126`) と unpacked 配列の全体 (`SM0102`) は型検査が見る。右辺は左辺の型への代入の文脈で型付けする。
+    ProcCont {
+        /// `assign` か `force` か。
+        kind: ProcContKind,
+        /// 左辺。
+        lhs: ExprId,
+        /// 右辺。
+        rhs: ExprId,
+    },
+    /// `deassign v;` / `release x;` (§10.6.1、§10.6.2。M2-T5)。対象の形の規則は [`StmtKind::ProcCont`]
+    /// の左辺と同じ。
+    ProcContEnd {
+        /// `deassign` (`Assign`) か `release` (`Force`) か。
+        kind: ProcContKind,
+        /// 対象。
+        target: ExprId,
+    },
     /// 誤り (診断済み)・未対応 (`UN` 済み)。
     Error,
+}
+
+/// 手続き的連続代入の種類 (§10.6)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ProcContKind {
+    /// `assign`/`deassign` (§10.6.1)。対象は変数 (とその連結) だけ。
+    Assign,
+    /// `force`/`release` (§10.6.2)。対象は変数全体・ネット・ネットの定数の選択 (とその連結)。
+    Force,
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -966,6 +1126,11 @@ pub struct ContAssign {
     pub rhs: ExprId,
     /// 位置 (`a = b` の部分)。
     pub span: Span,
+    /// 駆動強度 (§10.3.4 推定)。`assign (weak0, weak1) a = b, c = d;` の各代入に同じものが付く。
+    /// 書いていなければ `None` (= `(strong0, strong1)`)。
+    pub strength: Option<DriveStrengthSpec>,
+    /// 遅延 (§10.3.3)。各代入に同じものが付く。値は定数でなくてよい (plan.md §4.11)。
+    pub delay: Option<HirDelay>,
 }
 
 /// 名前付きの接続 `.a(x)` (§23.3.2.2、§23.10.2.2)。
@@ -1037,6 +1202,290 @@ impl InstanceDef {
             return Some(("no instance name", self.span));
         }
         None
+    }
+}
+
+/// ゲート・スイッチの種類 (§28.4〜§28.10、A.3.4 の gatetype のキーワード)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum GateType {
+    /// `and` (§28.4)
+    And,
+    /// `nand`
+    Nand,
+    /// `or`
+    Or,
+    /// `nor`
+    Nor,
+    /// `xor`
+    Xor,
+    /// `xnor`
+    Xnor,
+    /// `buf` (§28.5)
+    Buf,
+    /// `not`
+    Not,
+    /// `bufif0` (§28.6)
+    Bufif0,
+    /// `bufif1`
+    Bufif1,
+    /// `notif0`
+    Notif0,
+    /// `notif1`
+    Notif1,
+    /// `nmos` (§28.7)
+    Nmos,
+    /// `pmos`
+    Pmos,
+    /// `rnmos`
+    Rnmos,
+    /// `rpmos`
+    Rpmos,
+    /// `cmos` (§28.9)
+    Cmos,
+    /// `rcmos`
+    Rcmos,
+    /// `pullup` (§28.10)
+    Pullup,
+    /// `pulldown`
+    Pulldown,
+    /// `tran` (§28.8)
+    Tran,
+    /// `rtran`
+    Rtran,
+    /// `tranif0`
+    Tranif0,
+    /// `tranif1`
+    Tranif1,
+    /// `rtranif0`
+    Rtranif0,
+    /// `rtranif1`
+    Rtranif1,
+}
+
+/// ゲートの種類の分類 (A.3.1 gate_instantiation の各行。端子の並び・強度・遅延の可否が決まる)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum GateClass {
+    /// `and nand or nor xor xnor`: `(out, in, in...)`、強度あり、遅延 2 個まで (n_input_gatetype)。
+    NInput,
+    /// `buf not`: `(out, out..., in)`、強度あり、遅延 2 個まで (n_output_gatetype)。
+    NOutput,
+    /// `bufif0 bufif1 notif0 notif1`: `(out, in, enable)`、強度あり、遅延 3 個まで (enable_gatetype)。
+    Enable,
+    /// `nmos pmos rnmos rpmos`: `(out, in, enable)`、強度なし、遅延 3 個まで (mos_switchtype)。
+    Mos,
+    /// `cmos rcmos`: `(out, in, ncontrol, pcontrol)`、強度なし、遅延 3 個まで (cmos_switchtype)。
+    Cmos,
+    /// `pullup pulldown`: `(out)`、強度あり (1 個の形も可)、遅延なし (pull_gate_instance)。
+    Pull,
+    /// `tran rtran`: `(inout, inout)`、強度なし、遅延なし (pass_switchtype)。
+    Pass,
+    /// `tranif0 tranif1 rtranif0 rtranif1`: `(inout, inout, enable)`、強度なし、遅延 2 個まで
+    /// (pass_en_switchtype。M2 では遅延は `UN0221`)。
+    PassEnable,
+}
+
+/// ゲートの端子の役割 (§28.3、A.3.3)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TerminalRole {
+    /// 出力 (`output_terminal ::= net_lvalue`)。
+    Output,
+    /// 入力 (`input_terminal ::= expression`)。
+    Input,
+    /// 双方向 (`inout_terminal ::= net_lvalue`。スイッチの 2 端子)。
+    Inout,
+    /// 制御 (`enable_terminal`・`ncontrol_terminal`・`pcontrol_terminal ::= expression`)。
+    Control,
+}
+
+impl GateType {
+    /// ゲートのキーワードから。
+    pub fn from_keyword(k: svsim_syntax::keywords::Keyword) -> Option<GateType> {
+        use svsim_syntax::keywords::Keyword as K;
+        Some(match k {
+            K::And => GateType::And,
+            K::Nand => GateType::Nand,
+            K::Or => GateType::Or,
+            K::Nor => GateType::Nor,
+            K::Xor => GateType::Xor,
+            K::Xnor => GateType::Xnor,
+            K::Buf => GateType::Buf,
+            K::Not => GateType::Not,
+            K::Bufif0 => GateType::Bufif0,
+            K::Bufif1 => GateType::Bufif1,
+            K::Notif0 => GateType::Notif0,
+            K::Notif1 => GateType::Notif1,
+            K::Nmos => GateType::Nmos,
+            K::Pmos => GateType::Pmos,
+            K::Rnmos => GateType::Rnmos,
+            K::Rpmos => GateType::Rpmos,
+            K::Cmos => GateType::Cmos,
+            K::Rcmos => GateType::Rcmos,
+            K::Pullup => GateType::Pullup,
+            K::Pulldown => GateType::Pulldown,
+            K::Tran => GateType::Tran,
+            K::Rtran => GateType::Rtran,
+            K::Tranif0 => GateType::Tranif0,
+            K::Tranif1 => GateType::Tranif1,
+            K::Rtranif0 => GateType::Rtranif0,
+            K::Rtranif1 => GateType::Rtranif1,
+            _ => return None,
+        })
+    }
+
+    /// キーワードの綴り (診断用)。
+    pub fn keyword(self) -> &'static str {
+        match self {
+            GateType::And => "and",
+            GateType::Nand => "nand",
+            GateType::Or => "or",
+            GateType::Nor => "nor",
+            GateType::Xor => "xor",
+            GateType::Xnor => "xnor",
+            GateType::Buf => "buf",
+            GateType::Not => "not",
+            GateType::Bufif0 => "bufif0",
+            GateType::Bufif1 => "bufif1",
+            GateType::Notif0 => "notif0",
+            GateType::Notif1 => "notif1",
+            GateType::Nmos => "nmos",
+            GateType::Pmos => "pmos",
+            GateType::Rnmos => "rnmos",
+            GateType::Rpmos => "rpmos",
+            GateType::Cmos => "cmos",
+            GateType::Rcmos => "rcmos",
+            GateType::Pullup => "pullup",
+            GateType::Pulldown => "pulldown",
+            GateType::Tran => "tran",
+            GateType::Rtran => "rtran",
+            GateType::Tranif0 => "tranif0",
+            GateType::Tranif1 => "tranif1",
+            GateType::Rtranif0 => "rtranif0",
+            GateType::Rtranif1 => "rtranif1",
+        }
+    }
+
+    /// 分類。
+    pub fn class(self) -> GateClass {
+        use GateType as G;
+        match self {
+            G::And | G::Nand | G::Or | G::Nor | G::Xor | G::Xnor => GateClass::NInput,
+            G::Buf | G::Not => GateClass::NOutput,
+            G::Bufif0 | G::Bufif1 | G::Notif0 | G::Notif1 => GateClass::Enable,
+            G::Nmos | G::Pmos | G::Rnmos | G::Rpmos => GateClass::Mos,
+            G::Cmos | G::Rcmos => GateClass::Cmos,
+            G::Pullup | G::Pulldown => GateClass::Pull,
+            G::Tran | G::Rtran => GateClass::Pass,
+            G::Tranif0 | G::Tranif1 | G::Rtranif0 | G::Rtranif1 => GateClass::PassEnable,
+        }
+    }
+
+    /// 抵抗性のスイッチ (`r` 付き。§28.14 の強度の減衰) なら `true`。
+    pub fn is_resistive(self) -> bool {
+        matches!(
+            self,
+            GateType::Rnmos
+                | GateType::Rpmos
+                | GateType::Rcmos
+                | GateType::Rtran
+                | GateType::Rtranif0
+                | GateType::Rtranif1
+        )
+    }
+}
+
+impl GateClass {
+    /// 駆動強度を書けるか (Table 28-2「Valid gate types for strength specifications」、記憶)。
+    pub fn allows_strength(self) -> bool {
+        matches!(
+            self,
+            GateClass::NInput | GateClass::NOutput | GateClass::Enable | GateClass::Pull
+        )
+    }
+
+    /// 遅延の値の個数の上限 (A.3.1: delay2 は 2、delay3 は 3。`tran`/`rtran`・`pullup`/`pulldown` は 0)。
+    pub fn max_delays(self) -> usize {
+        match self {
+            GateClass::NInput | GateClass::NOutput | GateClass::PassEnable => 2,
+            GateClass::Enable | GateClass::Mos | GateClass::Cmos => 3,
+            GateClass::Pull | GateClass::Pass => 0,
+        }
+    }
+
+    /// 端子の個数の範囲 `(最小, 最大)` (A.3.1。最大が `None` なら上限なし)。
+    pub fn terminal_count(self) -> (usize, Option<usize>) {
+        match self {
+            GateClass::NInput | GateClass::NOutput => (2, None),
+            GateClass::Enable | GateClass::Mos | GateClass::PassEnable => (3, Some(3)),
+            GateClass::Cmos => (4, Some(4)),
+            GateClass::Pull => (1, Some(1)),
+            GateClass::Pass => (2, Some(2)),
+        }
+    }
+
+    /// `n` 個の端子のうち `i` 番目 (0 から) の役割 (A.3.1〜A.3.3)。
+    pub fn terminal_role(self, i: usize, n: usize) -> TerminalRole {
+        match self {
+            GateClass::NInput => {
+                if i == 0 {
+                    TerminalRole::Output
+                } else {
+                    TerminalRole::Input
+                }
+            }
+            GateClass::NOutput => {
+                if i + 1 == n {
+                    TerminalRole::Input
+                } else {
+                    TerminalRole::Output
+                }
+            }
+            GateClass::Enable | GateClass::Mos | GateClass::Cmos => match i {
+                0 => TerminalRole::Output,
+                1 => TerminalRole::Input,
+                _ => TerminalRole::Control,
+            },
+            GateClass::Pull => TerminalRole::Output,
+            GateClass::Pass | GateClass::PassEnable => {
+                if i < 2 {
+                    TerminalRole::Inout
+                } else {
+                    TerminalRole::Control
+                }
+            }
+        }
+    }
+}
+
+/// ゲート・スイッチ・`pullup`/`pulldown` のインスタンス 1 個 (§28.3。M2-T5)。
+///
+/// lowering で検査済み: 端子の個数 (`SM0028`)、出力・双方向の端子がネットの左辺値の形であること
+/// (`SM0029`)、強度の可否と形 (`SM0025`/`SM0026`)、遅延の個数 (`SM0027`)・`tranif` の遅延 (`UN0221`)。
+/// 誤りがあっても、端子の個数が正しければ HIR に入れる (誤った強度・遅延は `None`)。
+/// 型検査は端子の型付け (出力・双方向は左辺値、入力・制御は自己決定) と、遅延が定数であること
+/// (`UN0222`) を見る。端子の式は式のまま (隠れたネットにするのは mirgen。plan.md §4.10)。
+/// ゲートの配列 (§28.3.5 推定) は M2b (今は `UN0204` で HIR に入れない)。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GateDef {
+    /// 種類。
+    pub kind: GateType,
+    /// インスタンスの名前 (省略可。§28.3.4 推定)。モジュールの名前空間に入る (同じ名前の宣言・
+    /// インスタンスとの重複は `SM0003`) が、階層名では参照できない。
+    pub name: Option<Symbol>,
+    /// 位置 (名前があれば名前、無ければインスタンス全体)。
+    pub span: Span,
+    /// 駆動強度 (書いていなければ `None` = 既定。`pullup`/`pulldown` は pull、他は strong)。
+    pub strength: Option<DriveStrengthSpec>,
+    /// 遅延 (§28.16)。
+    pub delay: Option<HirDelay>,
+    /// 端子の式 (並びの順。役割は [`GateClass::terminal_role`])。端子の未宣言の単純な識別子は暗黙のネット
+    /// (§6.10)。誤りの端子は [`ExprKind::Error`]。
+    pub terminals: Vec<ExprId>,
+}
+
+impl GateDef {
+    /// `i` 番目の端子の役割。
+    pub fn terminal_role(&self, i: usize) -> TerminalRole {
+        self.kind.class().terminal_role(i, self.terminals.len())
     }
 }
 

@@ -331,6 +331,8 @@ fn stmt(lw: &mut Lw<'_, '_>, s: StmtId, work: &mut Vec<SW>) {
                 let _ = expr(lw, src, r);
             }
         }
+        // 手続き的連続代入は M2-T14b で下ろす。それまでは design.rs の一時的なガード (UN0499) が先に止める。
+        StmtKind::ProcCont { .. } | StmtKind::ProcContEnd { .. } => {}
     }
 }
 

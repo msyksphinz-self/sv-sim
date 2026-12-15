@@ -60,6 +60,37 @@ pub const SM0023: DiagCode = DiagCode("SM0023");
 /// 代入できない)。`specparam` 自体は読み飛ばすので、名前だけで判定する (M1-T30 M-d)。
 pub const SM0024: DiagCode = DiagCode("SM0024");
 
+// ---- M2a (M2-T5): ネット・強度・遅延・ゲート・手続き的連続代入の lowering の検査 (範囲 SM0025〜SM0049) ----
+
+/// 駆動強度の指定の形の誤り (§28.3.2 推定、A.2.2.2 drive_strength、A.3.1 pullup_strength /
+/// pulldown_strength): `(highz0, highz1)`・`(highz1, highz0)`、同じ側の強度が 2 つ (`(strong0, weak0)`)、
+/// 個数の誤り、`pullup` に `strength0` だけ・`pulldown` に `strength1` だけ。
+pub const SM0025: DiagCode = DiagCode("SM0025");
+/// 強度を書けない位置の強度 (Table 28-2 記憶: MOS・`cmos`・`tran` 系のゲートは駆動強度を持てない。
+/// 電荷強度は `trireg` だけ。§28.11、§6.7)。
+pub const SM0026: DiagCode = DiagCode("SM0026");
+/// 遅延の誤り (A.3.1: `tran`/`rtran`・`pullup`/`pulldown` は遅延を持てない。値の個数の上限は
+/// delay2 のゲートが 2、delay3 のゲート・ネット・連続代入が 3。plan.md §4.11、m-7)。
+pub const SM0027: DiagCode = DiagCode("SM0027");
+/// ゲートの端子の個数の誤り (§28.4〜§28.10、A.3.1)。
+pub const SM0028: DiagCode = DiagCode("SM0028");
+/// ゲートの出力・双方向の端子がネットの左辺値でない (変数、パラメータ、演算の式。A.3.3
+/// output_terminal / inout_terminal ::= net_lvalue)。
+pub const SM0029: DiagCode = DiagCode("SM0029");
+/// 手続き的連続代入の左辺・対象の誤り (§10.6.1: `assign`/`deassign` は変数とその連結だけで、選択・
+/// 配列の要素は不可。§10.6.2: `force`/`release` は変数全体・ネット・ネットの選択とその連結で、
+/// 変数の選択は不可。パラメータ・イベント等は不可)。
+pub const SM0030: DiagCode = DiagCode("SM0030");
+/// 手続き的連続代入の左辺・右辺の automatic 変数 (§6.21 記憶。追従の評価は呼び出しのフレームの外で
+/// 行うため。plan.md §5.1、m-18)。
+pub const SM0031: DiagCode = DiagCode("SM0031");
+/// 警告: 代入の無いネットの宣言の駆動強度 (§6.7: 駆動強度はネットの宣言の代入のドライバの強度。
+/// 1364-2005 A.2.1.3 では代入の無い宣言に書けない。意味を持たないので無視する)。
+pub const SM0032: DiagCode = DiagCode("SM0032");
+/// 警告: packed の範囲の無いネットの宣言の `vectored`/`scalared` (§6.9.2 推定、1364-2005 A.2.1.3 は
+/// 範囲を要する。意味を持たないので無視する)。
+pub const SM0033: DiagCode = DiagCode("SM0033");
+
 // ---- 型検査・定数評価 (M1-T11、plan.md §4.2〜§4.4) ----
 
 /// 実数のオペランドに使えない演算子 (`%`、ビット演算、縮約、シフト、`===`/`!==`、連結・複製の要素、
@@ -113,12 +144,24 @@ pub const SM0123: DiagCode = DiagCode("SM0123");
 /// (§20.8.1 は結果を決めていない。値は X。暫定 [V-10]。X の値を範囲・回数に使えば別に `SM0108`/`SM0105`)。
 pub const SM0124: DiagCode = DiagCode("SM0124");
 
-/// M2 のネットの型 (`wand`、`wor`、`tri0`、`tri1`、`trireg`、`supply0`、`supply1`、`triand`、
-/// `trior`、`uwire`。§6.7)。
+// ---- M2a (M2-T5): 型検査 (範囲 SM0125〜SM0149) ----
+
+/// `inout` ポートの接続の誤り: 親の側の実引数が変数 (またはその選択・連結) (§23.3.3: `inout` は
+/// ネットにしか接続できない。記憶)。式の形の誤り (演算・定数) は従来どおり `SM0018`。
+pub const SM0125: DiagCode = DiagCode("SM0125");
+/// 手続き的連続代入の対象の選択が定数でない (§10.6.2: ネットの選択は定数の選択だけ)。unpacked 配列の
+/// 全体は従来の `SM0102`。
+pub const SM0126: DiagCode = DiagCode("SM0126");
+/// 警告: ゲートの端子の幅が 1 でない (§28.3 記憶: 配列でないゲートの端子はスカラ。最下位のビットを
+/// 使う。[要VCS確認 (V 番号は未割り当て)])。
+pub const SM0127: DiagCode = DiagCode("SM0127");
+
+/// 欠番 (M2-T5 で出さなくなった。番号は再利用しない): M1 の「M2 のネットの型 (`wand`、`wor`、
+/// `tri0`、`tri1`、`trireg`、`supply0`、`supply1`、`triand`、`trior`、`uwire`。§6.7)」。
 pub const UN0201: DiagCode = DiagCode("UN0201");
-/// 強度 (ネットの宣言・連続代入の駆動強度、電荷強度。§28.11。M2)。
+/// 欠番 (M2-T5 で出さなくなった): M1 の「強度 (ネットの宣言・連続代入の駆動強度、電荷強度。§28.11)」。
 pub const UN0202: DiagCode = DiagCode("UN0202");
-/// ネットの遅延、遅延付きの連続代入 (§6.7, §10.3.3。M2)。
+/// 欠番 (M2-T5 で出さなくなった): M1 の「ネットの遅延、遅延付きの連続代入 (§6.7, §10.3.3)」。
 pub const UN0203: DiagCode = DiagCode("UN0203");
 /// インスタンスの配列 (§23.3.3.5。M2)。
 pub const UN0204: DiagCode = DiagCode("UN0204");
@@ -126,15 +169,16 @@ pub const UN0204: DiagCode = DiagCode("UN0204");
 pub const UN0205: DiagCode = DiagCode("UN0205");
 /// generate・`genvar` (§27。M2)。
 pub const UN0206: DiagCode = DiagCode("UN0206");
-/// ゲートのインスタンス (§28。M2)。
+/// 欠番 (M2-T5 で出さなくなった): M1 の「ゲートのインスタンス (§28)」。
 pub const UN0207: DiagCode = DiagCode("UN0207");
-/// 手続き的連続代入 `assign`/`deassign`/`force`/`release` (§10.6。M2)。
+/// 欠番 (M2-T5 で出さなくなった): M1 の「手続き的連続代入 `assign`/`deassign`/`force`/`release`
+/// (§10.6)」。
 pub const UN0208: DiagCode = DiagCode("UN0208");
 /// `disable` (§9.6.2。M2)。
 pub const UN0209: DiagCode = DiagCode("UN0209");
 /// ノンブロッキング代入の代入内イベント制御、代入内の `repeat (n) @(...)` (§9.4.5。M2、N-11)。
 pub const UN0210: DiagCode = DiagCode("UN0210");
-/// モジュールの `inout` ポート (§23.2.2。双方向は M2)。
+/// 欠番 (M2-T5 で出さなくなった): M1 の「モジュールの `inout` ポート (§23.2.2)」。
 pub const UN0211: DiagCode = DiagCode("UN0211");
 /// automatic 変数の変化待ち (イベント式、`wait` の条件、`@*` の対象。plan.md §4.4 N-2、Q2-1。M3/M7)。
 pub const UN0212: DiagCode = DiagCode("UN0212");
@@ -154,7 +198,8 @@ pub const UN0216: DiagCode = DiagCode("UN0216");
 /// 作らないため未対応とする。マネージャ決定 2026-12-07。M3)。
 pub const UN0217: DiagCode = DiagCode("UN0217");
 
-/// M1 で実行しない書式の変換指定 (`%v %u %z %l %p` 等。§21.2.1。M3)。
+/// まだ実行しない書式の変換指定 (`%u %z %l` 等。§21.2.1。M3)。`%v` (§21.2.1.5) は M2 で実行する
+/// (M2-T5 で外した。m-23)。
 pub const UN0218: DiagCode = DiagCode("UN0218");
 
 /// 定数関数の局所の unpacked 配列 (§13.4.3。M3)。
@@ -163,6 +208,18 @@ pub const UN0219: DiagCode = DiagCode("UN0219");
 /// `specparam` の名前の参照 (§6.20.5、§30)。`specify` と `specparam` は読み飛ばして無視する
 /// (PLAN §0 の非目標、plan.md §1.3) ので値を持たない。未宣言 (`SM0001`) ではなく未対応とする (M1-T30 M-d)。
 pub const UN0220: DiagCode = DiagCode("UN0220");
+
+// ---- M2a (M2-T5): M2 の制限 (範囲 UN0221〜UN0229) ----
+
+/// `tranif0`/`tranif1`/`rtranif0`/`rtranif1` の遅延 (制御のオン・オフの遅延。§28.16 記憶)。M2 の制限
+/// (まれなため。plan.md §4.11、m-7)。
+pub const UN0221: DiagCode = DiagCode("UN0221");
+/// 定数でないゲート・ネットの遅延 (§28.16、§6.7)。M2 の制限 (plan.md §4.11: 遅延は静的な表に持つ)。
+/// 連続代入の遅延は定数でなくてよい。
+pub const UN0222: DiagCode = DiagCode("UN0222");
+/// `inout` ポートの接続の定数でない選択 (`.io(bus[i])`)。M2 の制限 (静的な別名にするため選択は定数に
+/// 限る。plan.md §1.4、§4.5)。
+pub const UN0223: DiagCode = DiagCode("UN0223");
 
 /// この crate の全診断コード。一意性は svsim-driver の単体テストで全 crate の表を集めて検査する (plan.md §2.7)。
 ///
@@ -173,7 +230,8 @@ pub const ALL: &[DiagCode] = &[
     UN0201, UN0202, UN0203, UN0204, UN0205, UN0206, UN0207, UN0208, UN0209, UN0210, UN0211, UN0212,
     UN0213, UN0214, UN0215, UN0216, UN0217, UN0218, SM0101, SM0102, SM0103, SM0104, SM0105, SM0106,
     SM0107, SM0108, SM0109, SM0110, SM0111, SM0112, SM0113, SM0114, SM0115, SM0120, SM0121, SM0122,
-    SM0123, SM0116, SM0117, UN0219, SM0124, UN0220,
+    SM0123, SM0116, SM0117, UN0219, SM0124, UN0220, SM0025, SM0026, SM0027, SM0028, SM0029, SM0030,
+    SM0031, SM0032, SM0033, SM0125, SM0126, SM0127, UN0221, UN0222, UN0223,
 ];
 
 #[cfg(test)]

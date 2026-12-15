@@ -31,12 +31,17 @@ pub const UN0406: DiagCode = DiagCode("UN0406");
 /// 名前付きイベントと、信号全体でない式の項目を 1 つのイベント制御に混ぜたもの (`@(e or v[1])`。
 /// §9.4.2。名前付きイベントの起動と式の値の変化を区別できないので M3)。
 pub const UN0407: DiagCode = DiagCode("UN0407");
+/// **一時的なガード** (M2-T5 の統合時、マネージャ): sema (M2-T5) が受け付けるようになった M2a の構文のうち、
+/// elab/mirgen/runtime がまだ実行しないもの (ゲート・スイッチ・pull、`wire`/`tri` 以外のネット種別、
+/// `inout` ポート、駆動強度・遅延付きの連続代入とネット、手続き的連続代入 `assign`/`force` 系)。
+/// 黙って誤った結果を出さないために未対応にする。M2-T8〜T14 で各機能を配線したら、その分の検査を外す。
+pub const UN0499: DiagCode = DiagCode("UN0499");
 
 /// この crate の全診断コード。一意性は svsim-driver の単体テストで全 crate の表を集めて検査する (plan.md §2.7)。
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
-    EL0401, EL0402, EL0403, EL0404, EL0405, UN0401, UN0405, UN0406, UN0407,
+    EL0401, EL0402, EL0403, EL0404, EL0405, UN0401, UN0405, UN0406, UN0407, UN0499,
 ];
 
 #[cfg(test)]

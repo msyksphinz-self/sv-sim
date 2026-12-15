@@ -95,6 +95,11 @@ pub fn implicit_sens(src: Src<'_>, root: StmtId) -> Vec<SensItem> {
                 }
             }
             StmtKind::ExprStmt(e) => add(*e, false, &mut roots),
+            StmtKind::ProcCont { lhs, rhs, .. } => {
+                add(*lhs, true, &mut roots);
+                add(*rhs, false, &mut roots);
+            }
+            StmtKind::ProcContEnd { target, .. } => add(*target, true, &mut roots),
         }
     }
     let mut items = Vec::new();

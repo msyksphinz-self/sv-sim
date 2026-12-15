@@ -354,6 +354,12 @@ impl Walker<'_> {
                 }
                 StmtKind::SysTask { task, args } => self.sys_task(*task, args, scope, writer),
                 StmtKind::ExprStmt(e) => self.expr(*e, scope, wr),
+                // M2-T5: 手続き的連続代入。書き込み (writes) には数えず、階層名の位置だけ集める (M2-T8 で見直す)。
+                StmtKind::ProcCont { lhs, rhs, .. } => {
+                    self.expr(*lhs, scope, wr);
+                    self.expr(*rhs, scope, wr);
+                }
+                StmtKind::ProcContEnd { target, .. } => self.expr(*target, scope, wr),
             }
         }
     }

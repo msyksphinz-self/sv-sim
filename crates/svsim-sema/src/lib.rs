@@ -8,6 +8,7 @@ pub mod codes;
 pub mod consteval;
 pub mod hir;
 pub mod lower;
+mod lower_m2;
 pub mod resolve;
 pub mod typeck;
 pub mod types;

@@ -7,7 +7,8 @@
 //! # この段階で出す診断 (codes.rs)
 //! - 名前解決: 未宣言 (`SM0001`)、宣言前の参照 (`SM0002`)、再宣言 (`SM0003`)、暗黙のネットの後の
 //!   明示的な宣言 (`SM0004`)、`` `default_nettype none`` (`SM0005`)、モジュールの重複 (`SM0006`) 等。
-//! - 「構文のみ」(plan.md §1.3) の構文の `UN02xx` (B-7)。
+//! - 「構文のみ」(plan.md §1.3) の構文の `UN02xx` (B-7)。M2a のネット・強度・遅延・ゲート・
+//!   手続き的連続代入・`inout` は M2-T5 で HIR にした (`lower_m2.rs`)。
 //! - automatic 変数の参照の制限 (R-17: `SM0015`) と、automatic 変数の変化待ち (N-2: `UN0212`)。
 //! - 構造の検査 (plan.md §4.4 のうち名前が分かれば決まるもの): 関数の中のタイミング制御 (`SM0016`)・
 //!   タスク呼び出し (`SM0017`)、代入の左辺の種類 (`SM0018`)。
@@ -28,11 +29,11 @@ use svsim_mir::{ArgKind, ArgRule, Support, SysFuncId, SysTaskId, TaskExec};
 use svsim_syntax::ast::AstNode;
 use svsim_syntax::ast::expr::{
     ArgList, BinaryExpr, CallExpr, CondExpr, DataType, Delay, Expr as AExpr, HierNameExpr,
-    LiteralExpr, NetDecl, ParamDecl, Range, SystemCallExpr, UnaryExpr, VarDecl,
+    LiteralExpr, ParamDecl, Range, SystemCallExpr, UnaryExpr, VarDecl,
 };
 use svsim_syntax::ast::module::{
-    Connection, ContinuousAssign, Declarator, FunctionDecl, ModuleDecl, ModuleInstantiation,
-    ModuleItem, PortDecl, SourceText, TaskDecl,
+    Connection, Declarator, FunctionDecl, ModuleDecl, ModuleInstantiation, ModuleItem, PortDecl,
+    SourceText, TaskDecl,
 };
 use svsim_syntax::ast::stmt::{
     EdgeKind, EventControl, RepeatEventControl, Stmt as AStmt, StmtView, VariableAssign,
@@ -44,7 +45,7 @@ use svsim_syntax::token::{Punct, TokenKind};
 
 use crate::codes;
 use crate::hir::*;
-use crate::resolve::{NO_STMT, ansi_effective, net_kind, tf_effective};
+use crate::resolve::{NO_STMT, ansi_effective, tf_effective};
 
 // ------------------------------------------------------------------------------------------------
 // 入力と入口
@@ -231,8 +232,9 @@ pub(crate) struct Cx<'a> {
     pub cur_subr: Option<SubrId>,
     /// 誤りの式・文に付ける位置 (今の構文)。
     pub here: Span,
-    /// `default_nettype` が M2 のネット型であることの `UN0201` を出した (モジュールに 1 回)。
-    pub nettype_un_done: bool,
+    /// ゲートのインスタンスの名前 → 位置 (モジュールの名前空間の重複の検査。§3.13。ゲートは
+    /// [`ScopeItem`] に入れない (階層名で参照できないため))。
+    pub gate_names: HashMap<Symbol, Span>,
     /// 型の部分 (`DataType` のノード) → 下ろした型 (unpacked の次元を除く)。同じ型の部分を共有する
     /// 宣言子 (`wire [7:0] a, b;`、ANSI のポート・引数の型の引き継ぎ) で範囲の式を 1 回だけ下ろし、
     /// 同じ `HirRange` (同じ `ExprId`) を共有するため。
@@ -282,6 +284,8 @@ fn lower_module(
             cont_assigns: Vec::new(),
             instances: Vec::new(),
             subrs: IndexVec::new(),
+            gates: Vec::new(),
+            net_attrs: Vec::new(),
         },
         aux: IndexVec::new(),
         node_decl: HashMap::new(),
@@ -291,7 +295,7 @@ fn lower_module(
         scope: MODULE_SCOPE,
         cur_subr: None,
         here: span,
-        nettype_un_done: false,
+        gate_names: HashMap::new(),
         dt_cache: HashMap::new(),
         undeclared: Vec::new(),
         in_param_decl: false,
@@ -332,29 +336,11 @@ impl Cx<'_> {
         );
     }
 
-    /// `` `default_nettype`` が M2 のネット型 (`wand` 等) のときに、暗黙のネット・型の無いポートを
-    /// 作る位置で 1 回だけ `UN0201` を出す。
-    pub(crate) fn default_nettype_un(&mut self, span: Span) {
-        if self.nettype_un_done {
-            return;
-        }
-        self.nettype_un_done = true;
-        if let NetTypeOrNone::Net(k) = self.m.default_nettype {
-            let n = format!("{k:?}").to_lowercase();
-            self.unsupported(
-                codes::UN0201,
-                span,
-                &format!("implicit `{n}` net from `default_nettype"),
-                "M2",
-            );
-        }
-    }
-
     fn name_str(&self, s: Symbol) -> String {
         self.interner.resolve(s).to_owned()
     }
 
-    fn span_of(&self, n: NodeRef<'_>) -> Span {
+    pub(crate) fn span_of(&self, n: NodeRef<'_>) -> Span {
         n.span().unwrap_or(self.here)
     }
 
@@ -390,16 +376,6 @@ impl Cx<'_> {
                 let Some(&d) = self.node_decl.get(&n.id()) else {
                     continue;
                 };
-                if e.dir == PortDir::Inout {
-                    let h = self.here;
-                    self.unsupported(codes::UN0211, h, "an `inout` module port", "M2");
-                }
-                if let Some(k) = e.net.and_then(net_kind)
-                    && !k.is_m1()
-                {
-                    let h = self.here;
-                    self.unsupported(codes::UN0201, h, &format!("`{k:?}` net type"), "M2");
-                }
                 self.check_net_data_type(e.port.net_type(), e.port.data_type());
                 let ty = self.data_type(e.dt, e.port.dims());
                 self.m.decls[d].ty = ty;
@@ -431,6 +407,8 @@ impl Cx<'_> {
         self.check_attributes(md);
         let specparams = self.specparam_names(md);
         self.report_undeclared(&specparams);
+        // ModuleDef::net_attrs は宣言の昇順 (非 ANSI のポートとまとめた宣言は出現順と違いうる)。
+        self.m.net_attrs.sort_by_key(|a| a.decl);
     }
 
     /// モジュールの `specparam` (モジュール項目のものと `specify` の中のもの) の名前 (§6.20.5、§30)。
@@ -573,9 +551,7 @@ impl Cx<'_> {
                 });
             }
             ModuleItem::ModuleInstantiation(mi) => self.lower_instantiation(mi),
-            ModuleItem::GateInstantiation(_) => {
-                self.unsupported(codes::UN0207, h, "gate instantiation", "M2")
-            }
+            ModuleItem::GateInstantiation(gi) => self.lower_gate(gi),
             ModuleItem::Defparam(_) => self.unsupported(codes::UN0205, h, "`defparam`", "M2"),
             ModuleItem::GenerateRegion(_)
             | ModuleItem::LoopGenerate(_)
@@ -651,7 +627,7 @@ impl Cx<'_> {
     }
 
     /// ネットの宣言・ポートに変数の型 (`real`、`integer` 等) を書いたら `SM0023` (§6.7、1364-2005 A.2.1.3)。
-    fn check_net_data_type(&mut self, net: Option<Keyword>, dt: Option<DataType<'_>>) {
+    pub(crate) fn check_net_data_type(&mut self, net: Option<Keyword>, dt: Option<DataType<'_>>) {
         if net.is_none() {
             return;
         }
@@ -676,7 +652,7 @@ impl Cx<'_> {
     }
 
     /// 宣言子 1 個の型と初期値を入れる (パス 1 で宣言を作ったものだけ)。
-    fn fill_declarator(&mut self, node: NodeRef<'_>, dt: Option<DataType<'_>>) {
+    pub(crate) fn fill_declarator(&mut self, node: NodeRef<'_>, dt: Option<DataType<'_>>) {
         let Some(dd) = Declarator::cast(node) else {
             return;
         };
@@ -703,28 +679,6 @@ impl Cx<'_> {
         self.in_param_decl = saved;
     }
 
-    fn lower_net_decl(&mut self, nd: NetDecl<'_>) {
-        let h = self.here;
-        if let Some(k) = nd.net_type().and_then(net_kind)
-            && !k.is_m1()
-        {
-            let n = format!("`{}` net", format!("{k:?}").to_lowercase());
-            self.unsupported(codes::UN0201, h, &n, "M2");
-        }
-        if let Some(s) = nd.strength() {
-            let sp = self.span_of(s);
-            self.unsupported(codes::UN0202, sp, "net strength", "M2");
-        }
-        if let Some(dl) = nd.delay() {
-            let sp = self.span_of(dl.syntax());
-            self.unsupported(codes::UN0203, sp, "net delay", "M2");
-        }
-        self.check_net_data_type(nd.net_type(), nd.data_type());
-        for decl in nd.declarators() {
-            self.fill_declarator(decl, nd.data_type());
-        }
-    }
-
     fn lower_var_decl(&mut self, vd: VarDecl<'_>) {
         for decl in vd.declarators() {
             self.fill_declarator(decl, vd.data_type());
@@ -732,17 +686,7 @@ impl Cx<'_> {
     }
 
     fn lower_module_port_decl(&mut self, pd: PortDecl<'_>) {
-        let h = self.here;
         self.check_net_data_type(pd.net_type(), pd.data_type());
-        if pd.direction() == Some(svsim_syntax::ast::module::Direction::Inout) {
-            self.unsupported(codes::UN0211, h, "an `inout` module port", "M2");
-        }
-        if let Some(k) = pd.net_type().and_then(net_kind)
-            && !k.is_m1()
-        {
-            let n = format!("`{}` net", format!("{k:?}").to_lowercase());
-            self.unsupported(codes::UN0201, h, &n, "M2");
-        }
         for dd in pd.declarators() {
             let Some(&d) = self.node_decl.get(&dd.syntax().id()) else {
                 continue;
@@ -840,39 +784,6 @@ impl Cx<'_> {
                     format!("`{n}` is declared as a port but is not in the module's port list"),
                 );
             }
-        }
-    }
-
-    // ---- 連続代入 ----
-
-    fn lower_cont_assign(&mut self, ca: ContinuousAssign<'_>) {
-        let h = self.here;
-        if let Some(s) = ca.strength() {
-            let sp = self.span_of(s);
-            self.unsupported(
-                codes::UN0202,
-                sp,
-                "drive strength on a continuous assignment",
-                "M2",
-            );
-        }
-        if let Some(d) = ca.delay() {
-            let sp = self.span_of(d.syntax());
-            self.unsupported(codes::UN0203, sp, "a delayed continuous assignment", "M2");
-        }
-        for na in ca.assigns() {
-            let span = na.syntax().span().unwrap_or(h);
-            self.here = span;
-            let l = na.lhs();
-            let ctx = if matches!(l, Some(AExpr::Name(_))) {
-                NameCtx::ImplicitNet
-            } else {
-                NameCtx::Value
-            };
-            let lhs = self.expr(l, ctx);
-            let rhs = self.expr(na.rhs(), NameCtx::Value);
-            self.check_lvalue(lhs, false);
-            self.m.cont_assigns.push(ContAssign { lhs, rhs, span });
         }
     }
 
@@ -1142,19 +1053,11 @@ impl Cx<'_> {
             StmtView::NonblockingAssign(a) => {
                 self.assign(a.lhs(), a.rhs(), a.intra_timing(), true, span)
             }
-            StmtView::ProcAssign(_) | StmtView::Force(_) => {
-                self.unsupported(
-                    codes::UN0208,
-                    span,
-                    "procedural continuous assignment",
-                    "M2",
-                );
-                StmtKind::Error
-            }
-            StmtView::Deassign(_) | StmtView::Release(_) => {
-                self.unsupported(codes::UN0208, span, "`deassign`/`release`", "M2");
-                StmtKind::Error
-            }
+            // §10.6 手続き的連続代入 (M2-T5、lower_m2.rs)
+            StmtView::ProcAssign(a) => self.proc_cont(ProcContKind::Assign, a.assign()),
+            StmtView::Force(f) => self.proc_cont(ProcContKind::Force, f.assign()),
+            StmtView::Deassign(d) => self.proc_cont_end(ProcContKind::Assign, d.target()),
+            StmtView::Release(r) => self.proc_cont_end(ProcContKind::Force, r.target()),
             StmtView::Disable(_) => {
                 self.unsupported(codes::UN0209, span, "`disable`", "M2");
                 StmtKind::Error
@@ -2107,8 +2010,10 @@ impl Cx<'_> {
                 ExprKind::Error
             }
             NetTypeOrNone::Net(k) => {
-                if !k.is_m1() {
-                    self.default_nettype_un(span);
+                if let Some(&gs) = self.gate_names.get(&sym) {
+                    // ゲートのインスタンスの名前をネットとして使った (§3.13)。
+                    self.redeclared_at(sym, span, gs);
+                    return ExprKind::Error;
                 }
                 let d = self.new_decl(
                     MODULE_SCOPE,
@@ -2290,7 +2195,7 @@ impl Cx<'_> {
     }
 
     /// 代入の左辺の種類 (§10.3.1、§10.4): 手続きなら変数、連続代入ならネット。
-    fn check_lvalue(&mut self, e: ExprId, procedural: bool) {
+    pub(crate) fn check_lvalue(&mut self, e: ExprId, procedural: bool) {
         if !self.is_lvalue_shape(e) {
             let sp = self.m.exprs[e].span;
             self.error(codes::SM0018, sp, "invalid assignment target");
@@ -2429,6 +2334,11 @@ impl Cx<'_> {
             StmtKind::TaskCall { args, .. } => exprs.extend(args.iter().copied()),
             StmtKind::SysTask { args, .. } => exprs.extend(args.iter().flatten().copied()),
             StmtKind::ExprStmt(e) => exprs.push(*e),
+            StmtKind::ProcCont { lhs, rhs, .. } => {
+                self.lhs_index_exprs(*lhs, &mut exprs);
+                exprs.push(*rhs);
+            }
+            StmtKind::ProcContEnd { target, .. } => self.lhs_index_exprs(*target, &mut exprs),
             StmtKind::Null | StmtKind::Error => {}
         }
         exprs

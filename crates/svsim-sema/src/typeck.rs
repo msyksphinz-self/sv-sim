@@ -44,6 +44,18 @@
 //! - 連結・複製の要素のサイズなしの定数 (`{1, a}`) はエラー (`SM0117`、§11.4.12、[要VCS確認 V-54])。
 //! - 非 ANSI のポートで片方だけに範囲がある (`output [7:0] q; reg q;`) ときは、範囲のある方を使う。
 //!
+//! # M2a (M2-T5) で足した検査
+//! - min:typ:max (§11.11) は [`TyOptions::delays`] で選んだ 1 つだけを型付けする (既定 typ。遅延に
+//!   限らない。[要VCS確認 V-107])。
+//! - 遅延: 連続代入の遅延は自己決定で型付けするだけ (定数でなくてよい)。ゲート・ネットの遅延は定数で
+//!   なければ M2 の制限 `UN0222`。
+//! - ゲートの端子: 出力・双方向は左辺値、入力・制御は自己決定。幅が 1 でなければ警告 `SM0127`
+//!   (最下位のビットを使う。記憶)。実数などは `SM0115`。
+//! - 手続き的連続代入 (§10.6): 対象の定数でない選択は `SM0126`、右辺は対象の型への代入の文脈。
+//! - `inout` ポートの接続 (§23.3.3、[`typeck_port_conn`]): 変数は `SM0125`、定数でない選択は M2 の制限
+//!   `UN0223`。演算などの式は従来どおり `SM0018`。
+//! - `%v` (§21.2.1.5) は `UN0218` にしない。
+//!
 //! # 深さ
 //! 式の木の深さは `max_expr_depth` (2048) で抑えられるので再帰でたどる。再帰の経路のフレームを小さく
 //! 保つため、`emit`/`sd`/`own` は振り分けだけを行い、種類ごとの処理は `#[inline(never)]` の関数に分ける
@@ -336,7 +348,7 @@ pub enum TExprKind {
         /// 選択。
         sel: SelectKind,
     },
-    /// min:typ:max (§11.11)。選んだ式 (既定は typ、V-38)。
+    /// min:typ:max (§11.11)。選んだ式 ([`TyOptions::delays`]。既定は typ、V-38)。
     MinTypMax {
         /// 選んだ式。
         chosen: TExprId,
@@ -428,6 +440,10 @@ pub struct TyOptions {
     pub max_eval_depth: u32,
     /// lint 相当の警告 (代入の切り詰め `SM0122`) を出す。既定は出さない (VCS は既定で出さない)。
     pub lint: bool,
+    /// min:typ:max (§11.11) のどれを選ぶか。既定は typ (M1 の V-38)。driver の `--delays=min|typ|max`・
+    /// `+mindelays` 等 (plan.md §4.11、M2-T16a が配線) で変える。遅延に限らず、すべての min:typ:max の
+    /// 式に効く ([要VCS確認 V-107])。
+    pub delays: DelaySelect,
 }
 
 impl Default for TyOptions {
@@ -437,6 +453,30 @@ impl Default for TyOptions {
             const_fuel: 1_000_000,
             max_eval_depth: DEFAULT_MAX_EVAL_DEPTH,
             lint: false,
+            delays: DelaySelect::Typ,
+        }
+    }
+}
+
+/// min:typ:max の選択 (§11.11、§28.16.1 推定。plan.md §4.11)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum DelaySelect {
+    /// min
+    Min,
+    /// typ (既定)
+    #[default]
+    Typ,
+    /// max
+    Max,
+}
+
+impl DelaySelect {
+    /// `(min, typ, max)` から選ぶ。
+    pub fn pick<T>(self, min: T, typ: T, max: T) -> T {
+        match self {
+            DelaySelect::Min => min,
+            DelaySelect::Typ => typ,
+            DelaySelect::Max => max,
         }
     }
 }
@@ -1211,7 +1251,10 @@ impl<'a> TyCx<'a> {
                 let b = self.sd(else_e);
                 add_fs(combine(a, b), fs(ct))
             }
-            ExprKind::MinTypMax { typ, .. } => self.sd(typ),
+            ExprKind::MinTypMax { min, typ, max } => {
+                let x = self.opts.delays.pick(min, typ, max);
+                self.sd(x)
+            }
             _ => LOGIC1,
         }
     }
@@ -1483,10 +1526,12 @@ impl<'a> TyCx<'a> {
     #[inline(never)]
     fn emit_mtm(&mut self, e: ExprId, t: VType) -> TExprId {
         let sp = self.espan(e);
-        let ExprKind::MinTypMax { typ, .. } = self.module.exprs[e].kind else {
+        let ExprKind::MinTypMax { min, typ, max } = self.module.exprs[e].kind else {
             return self.err_node(t, sp);
         };
-        let x = self.emit(typ, t);
+        // §11.11: 選んだ 1 つだけを評価する (TyOptions::delays)。選ばない式は型付けしない。
+        let x = self.opts.delays.pick(min, typ, max);
+        let x = self.emit(x, t);
         let ty = self.texprs[x].ty;
         self.push(TExprKind::MinTypMax { chosen: x }, ty, sp)
     }
@@ -2837,6 +2882,7 @@ pub fn typeck_port_conn(cx: &mut TyCx<'_>, e: ExprId, port: VType, dir: PortDir)
         PortDir::Input => cx.emit_assign(e, port, false),
         _ => {
             if !port_lvalue_shape(cx.module, e) {
+                // 演算・定数などの式 (§23.3.3: 出力・双方向のポートはネット・変数の左辺値だけ)。
                 let sp = cx.espan(e);
                 cx.error(
                     codes::SM0018,
@@ -2848,7 +2894,11 @@ pub fn typeck_port_conn(cx: &mut TyCx<'_>, e: ExprId, port: VType, dir: PortDir)
                 let sp = cx.espan(e);
                 cx.err_node(port, sp)
             } else {
-                lvalue(cx, e)
+                let id = lvalue(cx, e);
+                if dir == PortDir::Inout {
+                    check_inout_conn(cx, e, id);
+                }
+                id
             }
         }
     };
@@ -2913,7 +2963,20 @@ pub fn typeck_module(cx: &mut TyCx<'_>) {
         let l = typeck_lvalue(cx, ca.lhs);
         let lt = cx.texprs[l].ty;
         let _ = typeck_expr(cx, ca.rhs, Ctx::Assign { lhs: lt });
+        // §10.3.3: 連続代入の遅延は定数でなくてよい (plan.md §4.11)。手続きの遅延と同じく自己決定。
+        if let Some(d) = &ca.delay {
+            for v in d.values() {
+                let _ = typeck_expr(cx, v, Ctx::SelfDetermined);
+            }
+        }
     }
+    // §6.7: ネットの遅延 (定数。定数でなければ M2 の制限 UN0222)。
+    for a in &m.net_attrs {
+        if let Some(d) = &a.delay {
+            check_static_delay(cx, d, "a net delay");
+        }
+    }
+    check_gates(cx);
     for p in &m.procs {
         check_stmt_tree(cx, p.body);
     }
@@ -2997,7 +3060,155 @@ pub fn check_stmt_tree(cx: &mut TyCx<'_>, root: StmtId) {
             StmtKind::ExprStmt(e) => {
                 let _ = typeck_expr(cx, *e, Ctx::SelfDetermined);
             }
+            StmtKind::ProcCont { kind, lhs, rhs } => {
+                check_proc_cont_target(cx, *kind, *lhs);
+                let l = cx.roots[lhs.index()].expect("typed above");
+                let lt = cx.texprs[l].ty;
+                let lt = if is_value(lt) { lt } else { LOGIC1 };
+                let _ = typeck_expr(cx, *rhs, Ctx::Assign { lhs: lt });
+            }
+            StmtKind::ProcContEnd { kind, target } => check_proc_cont_target(cx, *kind, *target),
         }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// M2a (M2-T5): 遅延・ゲート・手続き的連続代入・inout の接続
+// ------------------------------------------------------------------------------------------------
+
+/// 静的な遅延 (ゲート・ネット。§28.16、§6.7): 各値を自己決定で型付けし、定数でなければ `UN0222`
+/// (M2 の制限。plan.md §4.11: 遅延は静的な表に持つ)。
+fn check_static_delay(cx: &mut TyCx<'_>, d: &HirDelay, what: &str) {
+    for v in d.values() {
+        let id = typeck_expr(cx, v, Ctx::SelfDetermined);
+        if cx.probe(id) == Probe::NotConst {
+            let sp = cx.espan(v);
+            cx.error(
+                codes::UN0222,
+                sp,
+                format!(
+                    "unsupported: {what} that is not a constant expression (§28.16; planned for a \
+                     later milestone)"
+                ),
+            );
+            return;
+        }
+    }
+}
+
+/// ゲートの端子と遅延 (§28.3、§28.16)。出力・双方向の端子は左辺値、入力・制御の端子は自己決定で
+/// 型付けする。幅が 1 でない端子は警告 `SM0127` (最下位のビットを使う。記憶)。
+fn check_gates(cx: &mut TyCx<'_>) {
+    let m = cx.module;
+    for g in &m.gates {
+        let kw = g.kind.keyword();
+        for (i, &t) in g.terminals.iter().enumerate() {
+            let id = match g.terminal_role(i) {
+                TerminalRole::Output | TerminalRole::Inout => typeck_lvalue(cx, t),
+                TerminalRole::Input | TerminalRole::Control => {
+                    typeck_expr(cx, t, Ctx::SelfDetermined)
+                }
+            };
+            if matches!(cx.texprs[id].kind, TExprKind::Error) {
+                continue;
+            }
+            let sp = m.exprs[t].span;
+            match cx.texprs[id].ty {
+                VType::Int { width: 1, .. } => {}
+                VType::Int { width, .. } => cx.warn(
+                    codes::SM0127,
+                    sp,
+                    format!(
+                        "a terminal of `{kw}` is {width} bits wide; only the least significant bit \
+                         is used (§28.3)"
+                    ),
+                ),
+                _ => cx.error(
+                    codes::SM0115,
+                    sp,
+                    format!("a terminal of `{kw}` must be a 1-bit integral value (§28.3)"),
+                ),
+            }
+        }
+        if let Some(d) = &g.delay {
+            check_static_delay(cx, d, &format!("a delay of `{kw}`"));
+        }
+    }
+}
+
+/// 型付きの左辺値の中の、定数でない選択 (`BitsDyn`、畳み込めなかった配列の添字)。
+fn dynamic_select(cx: &TyCx<'_>, id: TExprId) -> Option<Span> {
+    let mut work = vec![id];
+    while let Some(x) = work.pop() {
+        match &cx.texprs[x].kind {
+            TExprKind::Concat(v) => work.extend(v.iter().copied()),
+            TExprKind::Select { base, sel } => {
+                match sel {
+                    SelectKind::BitsDyn { .. } => return Some(cx.texprs[x].span),
+                    SelectKind::Elem { index }
+                        if !matches!(cx.texprs[*index].kind, TExprKind::Const(_)) =>
+                    {
+                        return Some(cx.texprs[x].span);
+                    }
+                    _ => {}
+                }
+                work.push(*base);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 手続き的連続代入の対象の型 (§10.6.1、§10.6.2): 選択は定数だけ (`SM0126`)。unpacked 配列の全体は
+/// 左辺値の型付けが `SM0102` にする。形の規則 (変数の選択の禁止等) は lowering の `SM0030`。
+fn check_proc_cont_target(cx: &mut TyCx<'_>, kind: ProcContKind, e: ExprId) {
+    let id = typeck_lvalue(cx, e);
+    let what = match kind {
+        ProcContKind::Assign => "`assign`/`deassign`",
+        ProcContKind::Force => "`force`/`release`",
+    };
+    if let Some(sp) = dynamic_select(cx, id) {
+        cx.error(
+            codes::SM0126,
+            sp,
+            format!("a select in the target of {what} must be a constant select (§10.6.2)"),
+        );
+    }
+}
+
+/// `inout` ポートの接続 (§23.3.3): 変数は不可 (`SM0125`)、選択は定数だけ (M2 の制限 `UN0223`)。
+fn check_inout_conn(cx: &mut TyCx<'_>, e: ExprId, id: TExprId) {
+    let m = cx.module;
+    let mut work = vec![e];
+    while let Some(x) = work.pop() {
+        match &m.exprs[x].kind {
+            ExprKind::Name(d) => {
+                if m.decls[*d].kind != DeclKind::Var {
+                    continue;
+                }
+                let n = cx.name(*d).to_owned();
+                let sp = m.exprs[x].span;
+                cx.error(
+                    codes::SM0125,
+                    sp,
+                    format!(
+                        "an inout port must be connected to a net, but `{n}` is a variable (§23.3.3)"
+                    ),
+                );
+            }
+            ExprKind::Index { base, .. } | ExprKind::Slice { base, .. } => work.push(*base),
+            ExprKind::Concat(v) => work.extend(v.iter().copied()),
+            _ => {}
+        }
+    }
+    if let Some(sp) = dynamic_select(cx, id) {
+        cx.error(
+            codes::UN0223,
+            sp,
+            "unsupported: a non-constant select in an inout port connection (§23.3.3; planned for \
+             a later milestone)",
+        );
     }
 }
 
@@ -3207,7 +3418,16 @@ fn check_sys_task(
 fn check_format(cx: &mut TyCx<'_>, fa: &[FmtArg<'_>], radix: FmtRadix, span: Span, name: &str) {
     match FormatSpec::from_args(fa, radix) {
         Ok(spec) => {
-            if let Some(c) = spec.first_unsupported() {
+            // `%v` (§21.2.1.5) は M2 で実行する (M2-T5、m-23)。残りの未対応の変換は M3。
+            let unsupported = spec.items.iter().find_map(|it| match it {
+                svsim_mir::FmtItem::Conv { spec, .. }
+                    if !spec.conv.m1_supported() && spec.conv != svsim_mir::FmtConv::Strength =>
+                {
+                    Some(spec)
+                }
+                _ => None,
+            });
+            if let Some(c) = unsupported {
                 cx.error(
                     codes::UN0218,
                     span,

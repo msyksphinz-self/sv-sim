@@ -231,6 +231,9 @@ pub fn generate_instances(
     diags: &mut DiagSink,
 ) -> Option<Generated> {
     let hir = &*elab.hir;
+    if !m2a_not_wired_guard(elab, diags) {
+        return None;
+    }
     let n_specs = elab.specs.len();
     let mut scopes: IndexVec<MirScopeId, ScopeInfo> = IndexVec::new();
     let mut maps: IndexVec<MirSpecId, SpecMap> = IndexVec::with_capacity(n_specs);
@@ -1113,4 +1116,64 @@ fn target_inst(t: HierTarget) -> Option<InstId> {
         | HierTarget::Scope { inst, .. } => Some(inst),
         HierTarget::Error => None,
     }
+}
+
+/// **一時的なガード** ([`codes::UN0499`]): M2a の構文で、まだ実行しないものがあれば `UN0499` を出して `false`。
+/// 対象は設計で使われる (特殊化のある) モジュールだけ。M2-T8〜T14 で配線したら該当する検査を外す。
+fn m2a_not_wired_guard(elab: &ElabDesign, diags: &mut DiagSink) -> bool {
+    use svsim_sema::hir::{DeclKind, NetKind};
+    let hir = &*elab.hir;
+    let mut ok = true;
+    let mut seen = std::collections::BTreeSet::new();
+    for sp in elab.specs.iter() {
+        if !seen.insert(sp.module.index()) {
+            continue;
+        }
+        let m: &ModuleDef = &hir.modules[sp.module];
+        let mut bad = |span, what: &str| {
+            err(
+                diags,
+                codes::UN0499,
+                span,
+                format!("{what} is not executed yet (M2a work in progress)"),
+            );
+        };
+        for g in &m.gates {
+            bad(g.span, "a gate, switch or pull primitive");
+            ok = false;
+        }
+        for (_, d) in m.decls.iter_enumerated() {
+            if let DeclKind::Net(k) = d.kind {
+                if !matches!(k, NetKind::Wire | NetKind::Tri) {
+                    bad(d.span, "a net type other than wire/tri");
+                    ok = false;
+                }
+            }
+        }
+        for p in &m.ports {
+            if p.dir == PortDir::Inout {
+                bad(p.span, "an inout port");
+                ok = false;
+            }
+        }
+        for a in &m.net_attrs {
+            if a.strength.is_some() || a.delay.is_some() || a.charge.is_some() {
+                bad(m.decls[a.decl].span, "a net drive strength, charge strength or delay");
+                ok = false;
+            }
+        }
+        for c in &m.cont_assigns {
+            if c.strength.is_some() || c.delay.is_some() {
+                bad(c.span, "a continuous assignment with drive strength or delay");
+                ok = false;
+            }
+        }
+        for (_, st) in m.stmts.iter_enumerated() {
+            if matches!(st.kind, StmtKind::ProcCont { .. } | StmtKind::ProcContEnd { .. }) {
+                bad(st.span, "a procedural continuous assignment (assign/deassign/force/release)");
+                ok = false;
+            }
+        }
+    }
+    ok
 }

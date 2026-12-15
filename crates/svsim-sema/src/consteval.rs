@@ -778,6 +778,10 @@ impl Ev<'_, '_> {
             | StmtKind::Wait { .. }
             | StmtKind::Trigger { .. }
             | StmtKind::TaskCall { .. } => Err(ConstError::Diagnosed),
+            // §13.4.3: 定数関数は手続き的連続代入を含められない (記憶)。
+            StmtKind::ProcCont { .. } | StmtKind::ProcContEnd { .. } => Err(
+                ConstError::Unsupported(st.span, "a procedural continuous assignment"),
+            ),
             _ => Ok(()),
         }
     }

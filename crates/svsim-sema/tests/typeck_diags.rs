@@ -253,13 +253,16 @@ fn case_unified_width() {
     });
 }
 
-/// 書式と引数の不一致は SM0113 (暫定でエラー)、M1 で実行しない変換は UN0218。
+/// 書式と引数の不一致は SM0113 (暫定でエラー)、まだ実行しない変換は UN0218。`%v` (§21.2.1.5) は
+/// M2 で実行するので UN0218 にしない (M2-T5、m-23、M2 test-plan TC43 #18)。
 #[test]
 fn format_checks() {
     let d = "reg [7:0] a; reg [8*8:1] s;";
     assert_eq!(codes(d, "$display(\"%d %d\", a);"), vec!["SM0113"]);
     assert_eq!(codes(d, "$display(\"%q\", a);"), vec!["SM0113"]);
-    assert_eq!(codes(d, "$display(\"%v\", a);"), vec!["UN0218"]);
+    assert!(codes(d, "$display(\"%v\", a);").is_empty());
+    assert_eq!(codes(d, "$display(\"%u\", a);"), vec!["UN0218"]);
+    assert_eq!(codes(d, "$display(\"%v %z\", a, a);"), vec!["UN0218"]);
     assert!(
         codes(
             d,

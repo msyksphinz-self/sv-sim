@@ -101,7 +101,7 @@ pub(crate) struct AnsiEff<'t> {
 
 /// ANSI のポートの並びの方向と型の引き継ぎ (§23.2.2.3): 方向も型も書いていないポートは直前の
 /// ポートの方向と型を引き継ぐ。方向だけ省いたものは方向だけ引き継ぐ。先頭で方向が無ければ `inout`
-/// (§23.2.2.3 の既定。M1 では `inout` は `UN0211`)。
+/// (§23.2.2.3 の既定)。
 pub(crate) fn ansi_effective(list: PortList<'_>) -> Vec<AnsiEff<'_>> {
     let mut out: Vec<AnsiEff<'_>> = Vec::new();
     for p in list.ansi_ports() {
@@ -199,6 +199,17 @@ impl Cx<'_> {
         );
     }
 
+    /// 再宣言の診断 (`SM0003`)。前の宣言の位置を直接与える版 (ゲートのインスタンスの名前)。
+    pub(crate) fn redeclared_at(&mut self, name: Symbol, span: Span, old_span: Span) {
+        let n = self.interner.resolve(name).to_owned();
+        self.diags.emit(
+            Diagnostic::error(format!("`{n}` is already declared in this scope"))
+                .with_code(codes::SM0003)
+                .with_label(Label::primary(span, "redeclared here"))
+                .with_label(Label::secondary(old_span, "previous declaration")),
+        );
+    }
+
     /// 宣言を作ってスコープに登録する。名前が既にあれば `SM0003` を出して `None`。
     pub(crate) fn declare(
         &mut self,
@@ -212,6 +223,12 @@ impl Cx<'_> {
         let span = tok.span();
         if let Some(old) = self.m.scopes[scope].get(name) {
             self.redeclared(name, span, old);
+            return None;
+        }
+        if scope == MODULE_SCOPE
+            && let Some(&gs) = self.gate_names.get(&name)
+        {
+            self.redeclared_at(name, span, gs);
             return None;
         }
         let d = self.new_decl(scope, name, span, kind, role, Self::tok_pos(tok), false);
@@ -373,11 +390,28 @@ impl Cx<'_> {
                         self.inst_spans.push(hi.name().map_or(span, |t| t.span()));
                         if let Some(t) = hi.name() {
                             let name = self.tok_sym(t);
-                            if let Err(old) =
+                            if let Some(&gs) = self.gate_names.get(&name) {
+                                self.redeclared_at(name, t.span(), gs);
+                            } else if let Err(old) =
                                 self.m.scopes[MODULE_SCOPE].insert(name, ScopeItem::Instance(k))
                             {
                                 self.redeclared(name, t.span(), old);
                             }
+                        }
+                    }
+                }
+                // ゲートのインスタンスの名前 (§3.13 のモジュールの名前空間。M2-T5)。階層名では
+                // 参照できないので ScopeItem には入れず、重複だけを検査する。
+                ModuleItem::GateInstantiation(gi) => {
+                    for inst in gi.instances() {
+                        let Some(t) = inst.name() else { continue };
+                        let name = self.tok_sym(t);
+                        if let Some(old) = self.m.scopes[MODULE_SCOPE].get(name) {
+                            self.redeclared(name, t.span(), old);
+                        } else if let Some(&gs) = self.gate_names.get(&name) {
+                            self.redeclared_at(name, t.span(), gs);
+                        } else {
+                            self.gate_names.insert(name, t.span());
                         }
                     }
                 }
@@ -389,7 +423,6 @@ impl Cx<'_> {
 
     /// パス 1 の後のポートの検査。
     /// - `` `default_nettype none`` で型の無いポート (§6.10、§22.8): `SM0010`。
-    /// - `` `default_nettype`` が M2 のネット型 (`wand` 等) で型の無いポート: `UN0201` (モジュールに 1 回)。
     /// - 変数の入力・双方向ポート (`input reg a`、`input a; reg a;`): 1364-2005 では不可、SystemVerilog の
     ///   変数ポートなので `UN0216` (M3)。
     fn check_module_ports(&mut self) {
@@ -415,7 +448,6 @@ impl Cx<'_> {
                 continue;
             }
             match self.m.default_nettype {
-                NetTypeOrNone::Net(k) if !k.is_m1() => self.default_nettype_un(span),
                 NetTypeOrNone::Net(_) => {}
                 NetTypeOrNone::None => {
                     let n = self.interner.resolve(self.m.decls[d].name).to_owned();
