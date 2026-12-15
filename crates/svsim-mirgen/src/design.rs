@@ -1143,11 +1143,11 @@ fn m2a_not_wired_guard(elab: &ElabDesign, diags: &mut DiagSink) -> bool {
             ok = false;
         }
         for (_, d) in m.decls.iter_enumerated() {
-            if let DeclKind::Net(k) = d.kind {
-                if !matches!(k, NetKind::Wire | NetKind::Tri) {
-                    bad(d.span, "a net type other than wire/tri");
-                    ok = false;
-                }
+            if let DeclKind::Net(k) = d.kind
+                && !matches!(k, NetKind::Wire | NetKind::Tri)
+            {
+                bad(d.span, "a net type other than wire/tri");
+                ok = false;
             }
         }
         for p in &m.ports {
@@ -1158,19 +1158,31 @@ fn m2a_not_wired_guard(elab: &ElabDesign, diags: &mut DiagSink) -> bool {
         }
         for a in &m.net_attrs {
             if a.strength.is_some() || a.delay.is_some() || a.charge.is_some() {
-                bad(m.decls[a.decl].span, "a net drive strength, charge strength or delay");
+                bad(
+                    m.decls[a.decl].span,
+                    "a net drive strength, charge strength or delay",
+                );
                 ok = false;
             }
         }
         for c in &m.cont_assigns {
             if c.strength.is_some() || c.delay.is_some() {
-                bad(c.span, "a continuous assignment with drive strength or delay");
+                bad(
+                    c.span,
+                    "a continuous assignment with drive strength or delay",
+                );
                 ok = false;
             }
         }
         for (_, st) in m.stmts.iter_enumerated() {
-            if matches!(st.kind, StmtKind::ProcCont { .. } | StmtKind::ProcContEnd { .. }) {
-                bad(st.span, "a procedural continuous assignment (assign/deassign/force/release)");
+            if matches!(
+                st.kind,
+                StmtKind::ProcCont { .. } | StmtKind::ProcContEnd { .. }
+            ) {
+                bad(
+                    st.span,
+                    "a procedural continuous assignment (assign/deassign/force/release)",
+                );
                 ok = false;
             }
         }
