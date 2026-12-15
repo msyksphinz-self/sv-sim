@@ -75,7 +75,8 @@ pub const SM0027: DiagCode = DiagCode("SM0027");
 /// ゲートの端子の個数の誤り (§28.4〜§28.10、A.3.1)。
 pub const SM0028: DiagCode = DiagCode("SM0028");
 /// ゲートの出力・双方向の端子がネットの左辺値でない (変数、パラメータ、演算の式。A.3.3
-/// output_terminal / inout_terminal ::= net_lvalue)。
+/// output_terminal / inout_terminal ::= net_lvalue)。変数 (SV の `logic` を含む) を誤りにするのは
+/// [要VCS確認 V-119]。
 pub const SM0029: DiagCode = DiagCode("SM0029");
 /// 手続き的連続代入の左辺・対象の誤り (§10.6.1: `assign`/`deassign` は変数とその連結だけで、選択・
 /// 配列の要素は不可。§10.6.2: `force`/`release` は変数全体・ネット・ネットの選択とその連結で、
@@ -90,6 +91,10 @@ pub const SM0032: DiagCode = DiagCode("SM0032");
 /// 警告: packed の範囲の無いネットの宣言の `vectored`/`scalared` (§6.9.2 推定、1364-2005 A.2.1.3 は
 /// 範囲を要する。意味を持たないので無視する)。
 pub const SM0033: DiagCode = DiagCode("SM0033");
+/// 関数の中の手続き的連続代入 `assign`/`deassign`/`force`/`release` (1364-2005 §10.4.4: 関数は
+/// 手続き的連続代入を含められない。1800-2023 の関数の制限 (§13.4.4 推定) も同じとみなす。記憶。
+/// [要VCS確認 V-121])。
+pub const SM0034: DiagCode = DiagCode("SM0034");
 
 // ---- 型検査・定数評価 (M1-T11、plan.md §4.2〜§4.4) ----
 
@@ -153,7 +158,7 @@ pub const SM0125: DiagCode = DiagCode("SM0125");
 /// 全体は従来の `SM0102`。
 pub const SM0126: DiagCode = DiagCode("SM0126");
 /// 警告: ゲートの端子の幅が 1 でない (§28.3 記憶: 配列でないゲートの端子はスカラ。最下位のビットを
-/// 使う。[要VCS確認 (V 番号は未割り当て)])。
+/// 使う。[要VCS確認 V-120])。
 pub const SM0127: DiagCode = DiagCode("SM0127");
 
 /// 欠番 (M2-T5 で出さなくなった。番号は再利用しない): M1 の「M2 のネットの型 (`wand`、`wor`、
@@ -231,7 +236,7 @@ pub const ALL: &[DiagCode] = &[
     UN0213, UN0214, UN0215, UN0216, UN0217, UN0218, SM0101, SM0102, SM0103, SM0104, SM0105, SM0106,
     SM0107, SM0108, SM0109, SM0110, SM0111, SM0112, SM0113, SM0114, SM0115, SM0120, SM0121, SM0122,
     SM0123, SM0116, SM0117, UN0219, SM0124, UN0220, SM0025, SM0026, SM0027, SM0028, SM0029, SM0030,
-    SM0031, SM0032, SM0033, SM0125, SM0126, SM0127, UN0221, UN0222, UN0223,
+    SM0031, SM0032, SM0033, SM0034, SM0125, SM0126, SM0127, UN0221, UN0222, UN0223,
 ];
 
 #[cfg(test)]

@@ -1021,7 +1021,7 @@ impl Cx<'_> {
         }
     }
 
-    fn in_function(&self) -> bool {
+    pub(crate) fn in_function(&self) -> bool {
         self.cur_subr
             .is_some_and(|s| self.m.subrs[s].kind == SubrKind::Function)
     }

@@ -1120,6 +1120,8 @@ fn target_inst(t: HierTarget) -> Option<InstId> {
 
 /// **一時的なガード** ([`codes::UN0499`]): M2a の構文で、まだ実行しないものがあれば `UN0499` を出して `false`。
 /// 対象は設計で使われる (特殊化のある) モジュールだけ。M2-T8〜T14 で配線したら該当する検査を外す。
+/// 書式の `%v` (文字列リテラルの書式だけ。変数の書式の `$display(s)` は実行時まで分からない) も対象
+/// (M2-T5-fix。T3a/T14b/T16a で `%v` を実装したら外す)。
 fn m2a_not_wired_guard(elab: &ElabDesign, diags: &mut DiagSink) -> bool {
     use svsim_sema::hir::{DeclKind, NetKind};
     let hir = &*elab.hir;
@@ -1185,7 +1187,48 @@ fn m2a_not_wired_guard(elab: &ElabDesign, diags: &mut DiagSink) -> bool {
                 );
                 ok = false;
             }
+            // `%v` (強度の表示、§21.2.1.5): sema は通すが、書式化と `StrengthOf` の引数は
+            // M2-T3a/T14b/T16a で実装する。実装したらこの検査を外す。
+            if let StmtKind::SysTask { task, args } = &st.kind
+                && has_strength_conv(m, *task, args)
+            {
+                bad(st.span, "the `%v` (strength) format specification");
+                ok = false;
+            }
         }
     }
     ok
+}
+
+/// システムタスクの書式 (文字列リテラルの書式だけ。§21.2.1) に `%v` があるか (ガード用)。
+fn has_strength_conv(
+    m: &ModuleDef,
+    task: svsim_mir::SysTaskId,
+    args: &[Option<svsim_sema::hir::ExprId>],
+) -> bool {
+    use svsim_mir::{FmtArg, FmtConv, FmtItem, FormatSpec};
+    let info = task.info();
+    let (Some(start), Some(radix)) = (info.args.format_start(), info.default_radix) else {
+        return false;
+    };
+    if start > args.len() {
+        return false;
+    }
+    let fa: Vec<FmtArg<'_>> = args[start..]
+        .iter()
+        .map(|a| match a {
+            None => FmtArg::Empty,
+            Some(e) => match &m.exprs[*e].kind {
+                hir::ExprKind::StrLit(raw) => FmtArg::Literal(raw),
+                _ => FmtArg::Value,
+            },
+        })
+        .collect();
+    match FormatSpec::from_args(&fa, radix) {
+        Ok(spec) => spec
+            .items
+            .iter()
+            .any(|it| matches!(it, FmtItem::Conv { spec, .. } if spec.conv == FmtConv::Strength)),
+        Err(_) => false,
+    }
 }

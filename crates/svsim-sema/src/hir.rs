@@ -1062,7 +1062,7 @@ pub enum StmtKind {
     /// 値を捨てる式の文 (システム関数を文として呼んだもの。`SM0021` の警告済み)。
     ExprStmt(ExprId),
     /// 手続き的連続代入 `assign v = e;` / `force x = e;` (§10.6.1、§10.6.2。M2-T5)。
-    /// 左辺の形の規則 (`SM0030`) と automatic 変数の禁止 (`SM0031`) は lowering、選択の定数性
+    /// 左辺の形の規則 (`SM0030`)、automatic 変数の禁止 (`SM0031`)、関数の中の禁止 (`SM0034`) は lowering、選択の定数性
     /// (`SM0126`) と unpacked 配列の全体 (`SM0102`) は型検査が見る。右辺は左辺の型への代入の文脈で型付けする。
     ProcCont {
         /// `assign` か `force` か。

@@ -778,10 +778,8 @@ impl Ev<'_, '_> {
             | StmtKind::Wait { .. }
             | StmtKind::Trigger { .. }
             | StmtKind::TaskCall { .. } => Err(ConstError::Diagnosed),
-            // §13.4.3: 定数関数は手続き的連続代入を含められない (記憶)。
-            StmtKind::ProcCont { .. } | StmtKind::ProcContEnd { .. } => Err(
-                ConstError::Unsupported(st.span, "a procedural continuous assignment"),
-            ),
+            // 関数の中の手続き的連続代入は lowering が SM0034 で診断済み (重ねて診断しない)。
+            StmtKind::ProcCont { .. } | StmtKind::ProcContEnd { .. } => Err(ConstError::Diagnosed),
             _ => Ok(()),
         }
     }

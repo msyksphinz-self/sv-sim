@@ -5,7 +5,7 @@
 //! # この段階で出す診断
 //! - 強度の形 (`SM0025`)・可否 (`SM0026`)、遅延の可否と個数 (`SM0027`)、`tranif` の遅延 (`UN0221`)。
 //! - ゲートの端子の個数 (`SM0028`)・出力と双方向の端子の形 (`SM0029`)。
-//! - 手続き的連続代入の対象の形 (`SM0030`)・automatic 変数 (`SM0031`)。
+//! - 手続き的連続代入の対象の形 (`SM0030`)・automatic 変数 (`SM0031`)・関数の中 (`SM0034`)。
 //! - 警告: 代入の無いネットの宣言の駆動強度 (`SM0032`)、範囲の無い `vectored`/`scalared` (`SM0033`)。
 //!
 //! # 規格で確かめられず記憶・推測で決めた細部 (報告事項)
@@ -19,7 +19,10 @@
 //!   1800 の文法では書ける)。
 //! - `vectored`/`scalared` は範囲が無ければ警告 (`SM0033`)。意味は持たない。
 //! - ゲートの出力・双方向の端子は、ネットとその選択・連結 (階層名を含む) だけ。変数は誤り
-//!   (Verilog-2005 の net_lvalue。SystemVerilog の変数をゲートで駆動する形は扱わない)。
+//!   (Verilog-2005 の net_lvalue。SystemVerilog の変数をゲートで駆動する形は扱わない。
+//!   [要VCS確認 V-119])。
+//! - 関数の中の手続き的連続代入は誤り (`SM0034`。1364-2005 §10.4.4 の関数の制限、記憶。
+//!   [要VCS確認 V-121])。
 //! - 手続き的連続代入: `assign`/`deassign` は変数の名前とその連結だけ (選択・配列の要素は不可、
 //!   §10.6.1)。`force`/`release` は変数の名前・ネットの名前・ネットの選択とその連結 (変数の選択は不可、
 //!   §10.6.2)。ネットの配列の要素 (定数の添字) は可とする (記憶)。階層名の対象の種類はエラボの後でしか
@@ -316,7 +319,14 @@ impl Cx<'_> {
 
     /// ゲート・スイッチ・`pullup`/`pulldown` のインスタンス化 (§28.3)。
     pub(crate) fn lower_gate(&mut self, gi: GateInstantiation<'_>) {
+        // パーサは A.3.1 のゲートのキーワード (`GateType` の 26 種類と同じ集合) でだけ
+        // `GateInstantiation` を作るので、ここで外れることは無い。
         let Some(gt) = gi.gate().and_then(GateType::from_keyword) else {
+            debug_assert!(
+                false,
+                "GateInstantiation without a gate keyword: {:?}",
+                gi.gate()
+            );
             return;
         };
         let class = gt.class();
@@ -459,6 +469,7 @@ impl Cx<'_> {
         };
         let lhs = self.expr(v.lhs(), NameCtx::Value);
         let rhs = self.expr(v.rhs(), NameCtx::Value);
+        self.check_in_function(kind, false);
         self.check_proc_cont_target(kind, lhs);
         if let Some((d, sp)) = self.find_auto(rhs) {
             let n = self.interner.resolve(self.m.decls[d].name).to_owned();
@@ -479,8 +490,29 @@ impl Cx<'_> {
         target: Option<AExpr<'_>>,
     ) -> StmtKind {
         let target = self.expr(target, NameCtx::Value);
+        self.check_in_function(kind, true);
         self.check_proc_cont_target(kind, target);
         StmtKind::ProcContEnd { kind, target }
+    }
+
+    /// 関数の中の手続き的連続代入は誤り (`SM0034`。1364-2005 §10.4.4 の関数の制限、記憶。
+    /// [要VCS確認 V-121])。
+    fn check_in_function(&mut self, kind: ProcContKind, end: bool) {
+        if !self.in_function() {
+            return;
+        }
+        let what = match (kind, end) {
+            (ProcContKind::Assign, false) => "a procedural `assign`",
+            (ProcContKind::Assign, true) => "`deassign`",
+            (ProcContKind::Force, false) => "`force`",
+            (ProcContKind::Force, true) => "`release`",
+        };
+        let h = self.here;
+        self.error(
+            codes::SM0034,
+            h,
+            format!("a function cannot contain {what} (§10.4.4 of IEEE 1364-2005, §13.4.4)"),
+        );
     }
 
     /// 手続き的連続代入の対象の形 (§10.6.1、§10.6.2)。
@@ -542,8 +574,8 @@ impl Cx<'_> {
         let auto = decl.lifetime == Lifetime::Automatic;
         let msg = match (decl.kind, kind) {
             (DeclKind::Var, ProcContKind::Force) if selected => Some(format!(
-                "the target of {what} cannot be a bit-select or a part-select of variable `{n}` \
-                 (§10.6.2)"
+                "the target of {what} cannot be a bit-select, a part-select or an array element of \
+                 variable `{n}` (§10.6.2)"
             )),
             (DeclKind::Var, _) => None,
             (DeclKind::Net(_), ProcContKind::Force) => None,

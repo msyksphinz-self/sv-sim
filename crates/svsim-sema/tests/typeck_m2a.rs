@@ -558,14 +558,37 @@ fn force_target_types() {
     });
 }
 
-/// 定数関数は手続き的連続代入を含められない (§13.4.3 記憶)。
+/// 関数は手続き的連続代入を含められない (SM0034。1364-2005 §10.4.4 記憶、[要VCS確認 V-121])。
+/// 定数関数として呼んでも重ねて SM0108 にしない。タスクの中は良い。
 #[test]
-fn proc_cont_in_constant_function() {
+fn proc_cont_in_function() {
     let errs = body_errors(
         "function integer f(input integer x); begin f = x; force f = 1; end endfunction\n\
          parameter P = f(1);",
     );
-    assert_eq!(errs, vec!["SM0108"]);
+    assert_eq!(errs, vec!["SM0034"]);
+    let errs = body_errors(
+        "reg r; wire w;\n\
+         function integer g(input integer x); begin g = x; assign r = 1; deassign r;\n\
+         force w = 1; release w; end endfunction",
+    );
+    assert_eq!(errs, vec!["SM0034", "SM0034", "SM0034", "SM0034"]);
+    assert!(
+        body_errors("reg r; wire w; task t; begin force w = 1; assign r = 1; end endtask")
+            .is_empty()
+    );
+}
+
+/// force の対象の変数の配列の要素は誤り (§10.6.2、SM0030。メッセージに配列の要素を含む)。
+#[test]
+fn force_var_array_element() {
+    let l = lower_body("reg [3:0] mem [0:3]; initial force mem[1] = 0;");
+    assert_eq!(l.errors(), vec!["SM0030"]);
+    assert!(
+        l.diags[0].message.contains("array element"),
+        "{}",
+        l.dump_diags()
+    );
 }
 
 /// `@*` の対象に force の右辺が入る (§9.4.2.2) ことの確認として、automatic の変化待ちの検出が
