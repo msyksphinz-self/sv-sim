@@ -16,6 +16,9 @@ path = "src/main.rs"
 [dependencies]
 # M1-T7: Preprocess/Parse の runner と部分集合の規則 (M1 plan.md §2.1、§8.1、§8.3。workspace 内の crate)
 svsim-common.workspace = true
+# M2-T4: Compare 段階の出力の正規化を設計集の差分テストと共有する (M2 plan.md §9.2。workspace 内の crate。
+# difftest は sv-sim の crate に依存しないので循環しない)
+svsim-difftest.workspace = true
 svsim-driver.workspace = true
 svsim-preproc.workspace = true
 # M1-T18: Simulate の runner (SimOptions、MemorySink、RuntimeError。workspace 内の crate)
@@ -28,6 +31,8 @@ toml.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+# M2-T4: ivtest-m2 の UN0213 の名前の一覧が systask の表 (support: M2) と合うことを確かめる (workspace 内の crate)
+svsim-mir.workspace = true
 # テストで一時ディレクトリに bare リポジトリや .sv を作るため (plan-review R-17)
 tempfile.workspace = true
 

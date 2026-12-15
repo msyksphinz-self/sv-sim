@@ -8,6 +8,8 @@
 //! - [`discover`] — テストケースの列挙 (sv-tests アダプタ。§7.3、M0-T13)
 //! - [`ivtest`] — ivtest アダプタ (`regress-vlg.list` と `regress-fsv.list` の解釈。M1 plan.md §8.5、M1-T20、M1-T30)
 //! - [`stage`] — 段階評価の枠組み (§7.4、M0-T13)
+//! - [`compare`] — Compare 段階の照合の規則 (ivtest のゴールド、`PASSED` の行、出力ファイル。M2 plan.md §9.2、M2-T4)
+//! - [`m2subset`] — ivtest の M2 の部分集合 `ivtest-m2` の規則 (基準の計測の結果から選ぶ。M2 plan.md §9.2、M2-T4)
 //! - [`report`] — 結果の出力 (`results.jsonl`、`summary.json`。§7.4、M0-T13)
 //! - [`paths`] — 取得したリポジトリの中のパスの検査 (OS に依らない字句の検査とシンボリックリンクの検査。
 //!   M1 plan.md §8.6、M1-T21)
@@ -16,9 +18,11 @@
 #![forbid(unsafe_code)]
 
 pub mod cache;
+pub mod compare;
 pub mod discover;
 pub mod fetch;
 pub mod ivtest;
+pub mod m2subset;
 pub mod manifest;
 pub mod paths;
 pub mod report;

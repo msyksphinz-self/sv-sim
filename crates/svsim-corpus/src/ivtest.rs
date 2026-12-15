@@ -38,7 +38,8 @@
 //!     作った実行に合わせる)。
 //!   - 6 欄以上: 4 欄目以降を使わない (スクリプトと同じ)。
 //!
-//!   ゴールドと比較の情報は `meta` に残すだけ (照合 = Compare 段階は M2。Q-4)。
+//!   ゴールドと比較の情報は `meta` の `gold`・`unordered`・`diff` に一覧の値のまま残し、照合のしかたを
+//!   [`crate::compare::CompareSpec`] の形でも書く (下の「Compare 段階」。M2-T4)。
 //!
 //! # ケース
 //!
@@ -59,15 +60,43 @@
 //!
 //! | 種類 | `target` | `should_fail` |
 //! |---|---|---|
-//! | `normal` | Simulate | いいえ |
+//! | `normal` | Compare (M2-T4。M1 は Simulate) | いいえ |
 //! | `CE` (コンパイルエラーが期待) | Elaborate | はい |
 //! | `CO` (コンパイルだけ) | Elaborate | いいえ |
 //! | `RE` (実行時エラーが期待) | Simulate | はい |
 //! | それ以外 (`CN`、`EF`、`NI`、`TE` 等) | Preprocess | いいえ。`Skipped` の印を付ける |
 //!
-//! M1 は Simulate の合格を「実行時エラーが無い」だけで判定する (`PASSED` の検査とゴールドの照合は M2)。
+//! Simulate の合格は「実行時エラーが無い」だけで判定し、出力の照合 (ゴールド、`PASSED` の行) は
+//! `normal` のケースの Compare 段階で行う (下の「Compare 段階」)。`CE`・`RE` のゴールドは Icarus の
+//! エラーメッセージを含むので比べない ([`crate::compare`] の「対象のケース」)。
 //! plan に無い種類は評価しないので、`target` は最も前の段階にして、Preprocess の分母だけに
 //! `Undetermined` として入れる。
+//!
+//! # Compare 段階 (M2 plan.md §9.2、M2-T4)
+//!
+//! `target` が Compare のケース (種類 `normal` で、既知の差で期待をエラーに変えなかったもの) には、
+//! 照合のしかた ([`crate::compare::CompareSpec`]) を `meta` に書く:
+//!
+//! - `gold=<f>` / `unordered=<f>`: ゴールドは `<root>/gold/<f>` (`compare_gold` はチェックアウトからの相対
+//!   パス)。
+//! - `diff=<a>:<b>[:<n>]`: 出力ファイル `a` はケースの作業ディレクトリからの相対パス (ivtest のドライバは
+//!   作業ディレクトリ `<root>` で実行し、`work/<x>` に書かせる。sv-sim の runner はケースごとの一時
+//!   ディレクトリを作業ディレクトリにする)。期待 `b` は `<root>/<b>`。
+//! - どれも無い: 出力に `PASSED` の行があること。
+//!
+//! ゴールド・出力ファイルのパスは [`crate::paths::check_rel_path`] で検査し、不正なら警告してケースを除く
+//! (入力ファイルと同じ)。
+//!
+//! # `regress-fsv.list` のゴールド (M2 plan-review m-22)
+//!
+//! fsv の行を使うケースは、照合も fsv の行のゴールド (`*-fsv.gold`、または fsv の行にゴールドが無ければ
+//! `PASSED` の行) を使う。fsv の行は「1800 として解釈したときの期待」で、sv-sim の解釈 (`.v` も 1800-2023)
+//! と合う。vlg の行のゴールドとの違いは基準の計測で確かめた (`docs/milestones/M2/ivtest-baseline.md`)。
+//!
+//! # min:typ:max の選択 (`-Tmin`/`-Ttyp`/`-Tmax`、M2 plan.md §4.11)
+//!
+//! 追加引数の最後の `-T<min|typ|max>` を `meta` の `delays` (`min` / `typ` / `max`) に残す。sv-sim の
+//! `--delays` への配線は M2-T16a (それまでは runner が使わず、既定の typ で実行する)。
 //!
 //! # 追加引数 → `Skipped` の印 ([`classify_args`])
 //!
@@ -121,13 +150,15 @@
 //!
 //! `type` (種類)、`list` (一覧のファイル名)、`line` (行番号)、`dir`、`ivl_args`、`plusargs`、`gold`、
 //! `unordered` (`1`)、`diff` (`<a>:<b>[:<n>]`)、`skip` (印の理由)、`vlg_type` (fsv の行を使ったときの
-//! vlg の 2 欄目)、`known_diff` (既知の差の ID)。空のものは入れない。
+//! vlg の 2 欄目)、`known_diff` (既知の差の ID)、`delays` (`-T` の選択)、照合の指定
+//! (`compare`、`compare_gold`、`compare_output`、`compare_skip`。[`crate::compare`])。空のものは入れない。
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 use crate::Error;
+use crate::compare::{CompareSpec, split_diff_field};
 use crate::discover::{
     Diagnostic, Discovery, Expectation, SKIP_META_KEY, TestCase, checked_root, read_text,
 };
@@ -338,7 +369,7 @@ fn apply_compare_field(l: &mut ListLine, f: &str) -> bool {
 /// 種類から期待を決める (M1 plan.md §8.5)。plan に無い種類は `None` (`Skipped` にする)。
 pub fn type_expectation(ty: &str) -> Option<(Stage, bool)> {
     match ty {
-        "normal" => Some((Stage::Simulate, false)),
+        "normal" => Some((Stage::Compare, false)),
         "CE" => Some((Stage::Elaborate, true)),
         "CO" => Some((Stage::Elaborate, false)),
         "RE" => Some((Stage::Simulate, true)),
@@ -422,6 +453,41 @@ pub fn classify_args(args: &[String]) -> ArgClass {
     }
     c.skip = sv.or(v1995).or(unsupported);
     c
+}
+
+/// 追加引数の最後の `-T<min|typ|max>` の値 (モジュールの doc の「min:typ:max の選択」)。
+pub fn delay_selection(args: &[String]) -> Option<&'static str> {
+    args.iter().rev().find_map(|a| match a.as_str() {
+        "-Tmin" => Some("min"),
+        "-Ttyp" => Some("typ"),
+        "-Tmax" => Some("max"),
+        _ => None,
+    })
+}
+
+/// 照合の指定を作る (モジュールの doc の「Compare 段階」)。パスが不正なら `Err` (ケースを除く)。
+fn compare_spec(root: &Path, l: &ListLine) -> Result<CompareSpec, String> {
+    let in_root = |what: &str, rel: &str| -> Result<String, String> {
+        let p = check_rel_path(rel)
+            .map_err(|e| format!("{what} path `{rel}` {}; case excluded", e.describe()))?;
+        Ok(join_normalized(root, &p).to_string_lossy().into_owned())
+    };
+    if let Some(d) = &l.diff {
+        let (a, b, skip) = split_diff_field(d);
+        let output = check_rel_path(a)
+            .map_err(|e| format!("output path `{a}` {}; case excluded", e.describe()))?
+            .to_string_lossy()
+            .into_owned();
+        let gold = b.map(|b| in_root("expected file", b)).transpose()?;
+        return Ok(CompareSpec::File { output, gold, skip });
+    }
+    if let Some(g) = &l.gold {
+        return Ok(CompareSpec::Gold {
+            gold: in_root("gold", g)?,
+            unordered: l.unordered,
+        });
+    }
+    Ok(CompareSpec::Passed)
 }
 
 /// 名前で決める既知の差 ([`KNOWN_DIFF_CASES`]) の ID。
@@ -519,6 +585,12 @@ pub fn ivtest_case(
     }
     if let Some(r) = skip {
         meta.insert(SKIP_META_KEY.to_string(), r);
+    }
+    if let Some(d) = delay_selection(&l.ivl_args) {
+        meta.insert("delays".to_string(), d.to_string());
+    }
+    if target == Stage::Compare {
+        compare_spec(root, l)?.write_meta(&mut meta);
     }
     Ok(TestCase {
         id: format!("{entry_name}/{}", l.name),
@@ -652,7 +724,7 @@ mod tests {
     #[test]
     fn types_map_to_expectations() {
         for (ty, target, sf) in [
-            ("normal", Stage::Simulate, false),
+            ("normal", Stage::Compare, false),
             ("CE", Stage::Elaborate, true),
             ("CO", Stage::Elaborate, false),
             ("RE", Stage::Simulate, true),
@@ -906,6 +978,53 @@ mod tests {
         assert_eq!(c.top.as_deref(), Some("top"));
     }
 
+    // M2-T4 (M2 plan.md §9.2、§4.11): 照合の指定と -T の選択を meta に書く
+    #[test]
+    fn compare_spec_and_delays_in_meta() {
+        let c = case("t normal ivltests gold=t.gold\n");
+        assert_eq!(c.expect.target, Stage::Compare);
+        assert_eq!(c.meta["compare"], "gold");
+        assert_eq!(c.meta["compare_gold"], "ivtest/gold/t.gold");
+        let c = case("t normal ivltests unordered=t.gold\n");
+        assert_eq!(c.meta["compare"], "unordered");
+        let c = case("t normal ivltests diff=work/t.vcd:gold/t.vcd:2\n");
+        assert_eq!(c.meta["compare"], "diff");
+        assert_eq!(c.meta["compare_output"], "work/t.vcd");
+        assert_eq!(c.meta["compare_gold"], "ivtest/gold/t.vcd");
+        assert_eq!(c.meta["compare_skip"], "2");
+        let c = case("t normal ivltests\n");
+        assert_eq!(c.meta["compare"], "passed");
+        // CE・CO・RE と、既知の差で期待をエラーにした normal は照合しない
+        for l in [
+            "t CE ivltests gold=t.gold\n",
+            "t CO ivltests\n",
+            "t RE ivltests gold=t.gold\n",
+            "undef normal ivltests gold=undef.gold\n",
+        ] {
+            assert!(!case(l).meta.contains_key("compare"), "{l}");
+        }
+        // 外を指すゴールド・出力ファイルはケースを除く
+        for l in [
+            "t normal ivltests gold=../../x\n",
+            "t normal ivltests diff=../x:gold/a\n",
+            "t normal ivltests diff=/tmp/x:gold/a\n",
+            "t normal ivltests diff=work/x:/etc/passwd\n",
+        ] {
+            let e = ivtest_case("ivtest", Path::new("ivtest"), "x.list", &one(l)).unwrap_err();
+            assert!(e.contains("case excluded"), "{l}: {e}");
+        }
+        // -T の選択は最後のもの
+        let c = case("t normal,-Ttyp,-Tmax ivltests\n");
+        assert_eq!(c.meta["delays"], "max");
+        let c = case("t normal,-Tmin ivltests\n");
+        assert_eq!(c.meta["delays"], "min");
+        assert!(!case("t normal ivltests\n").meta.contains_key("delays"));
+        assert_eq!(
+            delay_selection(&["-Tmax".into(), "-Ttyp".into()]),
+            Some("typ")
+        );
+    }
+
     // 取得したファイルは信頼しない: 外を指しうるパスは除外
     #[test]
     fn unsafe_paths_are_rejected() {
@@ -1038,7 +1157,9 @@ mod tests {
         assert_eq!(ids, ["ivtest/a", "ivtest/b", "ivtest/c"]);
         let a = &disc.cases[0];
         assert!(!a.expect.should_fail);
-        assert_eq!(a.expect.target, Stage::Simulate);
+        assert_eq!(a.expect.target, Stage::Compare);
+        // m-22: 照合は fsv の行のゴールド
+        assert_eq!(a.meta["compare_gold"], "ivtest/gold/a-fsv.gold");
         assert_eq!(a.meta["list"], FSV_LIST);
         assert_eq!(a.meta["line"], "2");
         assert_eq!(a.meta["gold"], "gold/a-fsv.gold");

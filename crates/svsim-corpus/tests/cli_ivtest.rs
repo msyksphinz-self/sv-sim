@@ -124,7 +124,9 @@ fn ivtest_discover_and_run() {
     let ok = case("iv/ok");
     assert_eq!(ok["files"][0], "ivtest/ivltests/ok.v");
     assert_eq!(ok["incdirs"][0], "ivtest");
-    assert_eq!(ok["expect"]["target"], "Simulate");
+    // M2-T4: normal は Compare まで (ゴールドが無いので PASSED の行を見る)
+    assert_eq!(ok["expect"]["target"], "Compare");
+    assert_eq!(ok["meta"]["compare"], "passed");
     assert_eq!(ok["expect"]["should_fail"], false);
     assert_eq!(case("iv/ce")["expect"]["target"], "Elaborate");
     assert_eq!(case("iv/ce")["expect"]["should_fail"], true);
@@ -143,7 +145,7 @@ fn ivtest_discover_and_run() {
     );
 
     // run: Skipped の印のケースは Preprocess で Skipped、それ以外は target まで実行する
-    // (M1-T18 で Elaborate/Simulate の runner を足した)。Compare は作らない (Q-4)
+    // (M1-T18 で Elaborate/Simulate、M2-T4 で Compare の runner を足した)
     let out = t.join("out");
     let o = run(t, &m, &["run", "iv", "--out", out.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
@@ -169,18 +171,37 @@ fn ivtest_discover_and_run() {
             .collect()
     };
     let p = |a: &str, b: &str| (a.to_string(), b.to_string());
-    for id in ["iv/ok", "iv/re", "iv/inc"] {
+    // ok は PASSED を表示する (Compare が Pass)。inc は何も表示しない (Compare が Fail)
+    for (id, cmp) in [("iv/ok", "Pass"), ("iv/inc", "Fail")] {
         assert_eq!(
             stages(id),
             [
                 p("Preprocess", "Pass"),
                 p("Parse", "Pass"),
                 p("Elaborate", "Pass"),
-                p("Simulate", "Pass")
+                p("Simulate", "Pass"),
+                p("Compare", cmp)
             ],
             "{id}"
         );
     }
+    assert_eq!(record(&rs, "iv/ok")["verdict"], "AsExpected");
+    let inc = record(&rs, "iv/inc");
+    assert_eq!(inc["stages"][4]["category"], "compare-no-passed");
+    assert_eq!(inc["verdict"], "Unexpected");
+    // Compare の前の段階の判定は別に残る (Simulate は AsExpected)
+    assert_eq!(inc["stage_verdicts"]["simulate"], "AsExpected");
+    assert_eq!(inc["stage_verdicts"]["compare"], "Unexpected");
+    // RE は Simulate まで (ゴールドは比べない)
+    assert_eq!(
+        stages("iv/re"),
+        [
+            p("Preprocess", "Pass"),
+            p("Parse", "Pass"),
+            p("Elaborate", "Pass"),
+            p("Simulate", "Pass")
+        ]
+    );
     assert_eq!(
         stages("iv/co"),
         [
@@ -212,12 +233,20 @@ fn ivtest_discover_and_run() {
     let syn = record(&rs, "iv/syn");
     assert_eq!(syn["stage_verdicts"]["parse"], "Unexpected");
     assert_eq!(syn["verdict"], "Unexpected");
-    // Compare は作らない: どのケースの記録にも Compare の段階は無い
-    assert!(rs.iter().all(|r| {
-        r["stages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|s| s["stage"] != "Compare")
-    }));
+    // CE・CO・RE は Compare を実行しない (CE のゴールドは Icarus のエラーメッセージ)
+    for id in ["iv/ce", "iv/co", "iv/re"] {
+        assert!(
+            record(&rs, id)["stages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["stage"] != "Compare"),
+            "{id}"
+        );
+        assert_eq!(
+            record(&rs, id)["stage_verdicts"]["compare"],
+            "Excluded",
+            "{id}"
+        );
+    }
 }

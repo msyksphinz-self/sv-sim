@@ -9,6 +9,22 @@
 //!   [`SIM_MAX_TIME`] の上限付き。plusargs はケースの `meta["plusargs"]` (空白区切り。ivtest のアダプタが
 //!   付ける) を渡す。VCD は書かない (書き出し先を設定しない)。
 //!
+//! - **Compare** (M2-T4): Simulate の標準出力 (と、ケースの作業ディレクトリに書かれたファイル) を、
+//!   ケースの `meta` の照合の指定 ([`svsim_corpus::compare::CompareSpec`]。ivtest のアダプタが付ける) で
+//!   期待と比べる ([`CompareRunner`]。規則は [`svsim_corpus::compare`])。指定の無いケースは
+//!   `NotImplemented`。
+//!
+//! # ケースごとの作業ディレクトリ (M2-T4。M2 plan.md §7、§9.2)
+//!
+//! `target` が Compare のケースは、Simulate の runner がケースごとに一時ディレクトリ ([`WorkDir`]) を作り、
+//! シミュレーションが書くファイルをそこに置く。ディレクトリは実行のたびに新しく作り、Compare が終われば
+//! (または Simulate が `Pass` でなければその場で) 消すので、ケースが書いたファイルは他のケースから見えず、
+//! 並列 (`--jobs`) でも結果は変わらない。今の sv-sim で作業ディレクトリに書くのは VCD
+//! (`$dumpfile`。相対パスは作業ディレクトリから。[`WorkVcdOpener`]) だけ。ファイル I/O (`$fopen`、
+//! `$readmemh` の相対パス) の作業ディレクトリは M2-T13/T18 が driver・runtime に配線する
+//! (それまでは `$readmemh` の相対パスはプロセスの作業ディレクトリから読む。M1 と同じ)。
+//! `target` が Simulate 以前のケース (sv-tests 等) は M1 と同じく VCD を書かない。
+//!
 //! どの runner も [`pipeline`] の中では最初の段階 (Preprocess) が [`SkipMarked`] に包まれていて、UVM の
 //! ケース (`Skipped { reason: "uvm library not available" }`) とアダプタが `Skipped` の印を付けたケース
 //! (ivtest の SV のケース等) は実行しない (パイプラインは `Pass` 以外で止まるので、最初の段階で足りる)。
@@ -63,15 +79,21 @@
 //! ([`sv_syntax_reason`])。外した理由は `svsim-corpus subset NAME --rule m1 --explain` で出す。
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use svsim_common::diag::{DiagSink, Diagnostic};
 use svsim_common::source::{FileOrigin, SourceMap};
 use svsim_corpus::Error;
+use svsim_corpus::compare::{
+    CAT_BAD_SPEC, CAT_GOLD_MISSING, CAT_MISMATCH, CAT_NO_OUTPUT, CAT_NO_PASSED, CAT_OUTPUT_MISSING,
+    CompareSpec, compare_file, compare_gold, has_passed_line,
+};
 use svsim_corpus::discover::{SkipMarked, TestCase};
-use svsim_corpus::paths::CheckoutGuard;
+use svsim_corpus::paths::{CheckoutGuard, check_rel_path};
 use svsim_corpus::stage::{Pipeline, RunEnv, Stage, StageOutcome, StageRunner, is_uvm};
 use svsim_corpus::subset::SubsetRule;
 use svsim_driver::compile::{CompileConfig, CompileOutput, CompileStage, compile};
@@ -79,12 +101,13 @@ use svsim_driver::frontend::{FrontStage, FrontendConfig, FrontendOutput, run_fro
 use svsim_driver::output::one_line;
 use svsim_driver::simulate::{SimRun, VcdSettings, simulate_owned};
 use svsim_preproc::{PreprocOptions, ReadHook};
+use svsim_runtime::vcd::VcdOpener;
 use svsim_runtime::{ExitReason, MemorySink, RuntimeError, SimOptions, SimTime};
 use svsim_syntax::keywords::KeywordVersion;
 use svsim_syntax::lexer::lex_file;
 use svsim_syntax::token::{Punct, TokenKind};
 
-/// M1 の runner (Preprocess、Parse、Elaborate、Simulate) を登録したパイプライン。最初の段階は
+/// runner (Preprocess、Parse、Elaborate、Simulate、Compare) を登録したパイプライン。最初の段階は
 /// [`SkipMarked`] で包む (UVM とアダプタの `Skipped` の印。モジュールの doc)。
 pub fn pipeline() -> Pipeline {
     let mut p = Pipeline::new();
@@ -94,9 +117,10 @@ pub fn pipeline() -> Pipeline {
     p.register(Box::new(FrontendRunner {
         stage: Stage::Parse,
     }));
-    let (el, sim) = compile_runners();
+    let (el, sim, cmp) = compile_runners();
     p.register(Box::new(el));
     p.register(Box::new(sim));
+    p.register(Box::new(cmp));
     p
 }
 
@@ -105,15 +129,135 @@ pub fn pipeline() -> Pipeline {
 /// `Pass` のケースだけを入れるので、入れ物に残るのは実行中のケースの分だけ。
 pub type CompileCache = Arc<Mutex<HashMap<String, CompileOutput>>>;
 
-/// 入れ物を共有する Elaborate と Simulate の runner の組。
-pub fn compile_runners() -> (CompileRunner, SimulateRunner) {
+/// Simulate の runner が Compare の runner に渡すもの (M2-T4)。
+pub struct SimCapture {
+    /// シミュレーションの標準出力。
+    pub stdout: String,
+    /// ケースの作業ディレクトリ (捨てると消える)。
+    pub work: WorkDir,
+}
+
+/// Simulate の結果を同じケースの Compare に渡す入れ物 (ケースの id → 結果)。`target` が Compare で、
+/// Simulate が `Pass` のケースだけを入れる。
+pub type CaptureCache = Arc<Mutex<HashMap<String, SimCapture>>>;
+
+/// 入れ物を共有する Elaborate、Simulate、Compare の runner の組。
+pub fn compile_runners() -> (CompileRunner, SimulateRunner, CompareRunner) {
     let cache = CompileCache::default();
+    let captures = CaptureCache::default();
     (
         CompileRunner {
             cache: Arc::clone(&cache),
         },
-        SimulateRunner { cache },
+        SimulateRunner {
+            cache,
+            captures: Arc::clone(&captures),
+            work: Arc::new(WorkDirs::default()),
+        },
+        CompareRunner { captures },
     )
+}
+
+fn lock_captures(c: &CaptureCache) -> std::sync::MutexGuard<'_, HashMap<String, SimCapture>> {
+    c.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// ケースの作業ディレクトリ (モジュールの doc)。捨てると中身ごと消す。
+#[derive(Debug)]
+pub struct WorkDir {
+    path: PathBuf,
+}
+
+impl WorkDir {
+    /// ディレクトリの場所。
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// 作業ディレクトリを作るもの。最初に使うときに、一時ディレクトリ ([`std::env::temp_dir`]) の下に
+/// この実行だけの親ディレクトリを作り、その下にケースごとの番号のディレクトリを作る。捨てると親ごと消す。
+#[derive(Debug, Default)]
+pub struct WorkDirs {
+    base: OnceLock<Result<PathBuf, String>>,
+    next: AtomicUsize,
+}
+
+impl WorkDirs {
+    fn base(&self) -> Result<&Path, String> {
+        self.base
+            .get_or_init(|| {
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos());
+                let p = std::env::temp_dir()
+                    .join(format!("svsim-corpus-work-{}-{nanos}", std::process::id()));
+                std::fs::create_dir(&p)
+                    .map(|()| p.clone())
+                    .map_err(|e| format!("cannot create {}: {e}", p.display()))
+            })
+            .as_ref()
+            .map(PathBuf::as_path)
+            .map_err(Clone::clone)
+    }
+
+    /// 新しい空の作業ディレクトリを作る。
+    pub fn create(&self) -> Result<WorkDir, String> {
+        let base = self.base()?;
+        let n = self.next.fetch_add(1, Ordering::Relaxed);
+        let path = base.join(n.to_string());
+        std::fs::create_dir(&path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        Ok(WorkDir { path })
+    }
+}
+
+impl Drop for WorkDirs {
+    fn drop(&mut self) {
+        if let Some(Ok(p)) = self.base.get() {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
+}
+
+/// VCD を作業ディレクトリに書く [`VcdOpener`] (モジュールの doc)。名前は作業ディレクトリからの相対パスで、
+/// 外に出る名前 (絶対パス、`..` 等。[`check_rel_path`]) は開かない。途中のディレクトリは作る。
+pub struct WorkVcdOpener {
+    dir: PathBuf,
+}
+
+impl WorkVcdOpener {
+    /// `dir` (作業ディレクトリ) に書く。
+    pub fn new(dir: &Path) -> WorkVcdOpener {
+        WorkVcdOpener {
+            dir: dir.to_path_buf(),
+        }
+    }
+}
+
+impl VcdOpener for WorkVcdOpener {
+    fn open(&mut self, name: &str) -> std::io::Result<Box<dyn Write>> {
+        let rel = check_rel_path(name).map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "`{name}` {} (only paths inside the case work directory are written)",
+                    e.describe()
+                ),
+            )
+        })?;
+        let p = self.dir.join(rel);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let f = std::fs::File::create(p)?;
+        Ok(Box::new(std::io::BufWriter::new(f)))
+    }
 }
 
 fn lock_cache(c: &CompileCache) -> std::sync::MutexGuard<'_, HashMap<String, CompileOutput>> {
@@ -183,10 +327,13 @@ pub const SIM_FUEL: u64 = 100_000_000;
 pub const SIM_MAX_TIME: SimTime = 1 << 48;
 
 /// Simulate の runner (M1-T18)。同じ組の Elaborate の runner ([`compile_runners`]) がコンパイルした
-/// 結果があればそれを使い、無ければ自分でコンパイルする。
+/// 結果があればそれを使い、無ければ自分でコンパイルする。`target` が Compare のケースは作業ディレクトリで
+/// 実行し、`Pass` なら標準出力と作業ディレクトリを Compare の runner に渡す (M2-T4)。
 #[derive(Default)]
 pub struct SimulateRunner {
     cache: CompileCache,
+    captures: CaptureCache,
+    work: Arc<WorkDirs>,
 }
 
 impl StageRunner for SimulateRunner {
@@ -201,6 +348,26 @@ impl StageRunner for SimulateRunner {
         };
         let plusargs = case_plusargs(case);
         let cached = lock_cache(&self.cache).remove(&case.id);
+        let work = if case.expect.target >= Stage::Compare {
+            match self.work.create() {
+                Ok(w) => Some(w),
+                Err(message) => {
+                    return StageOutcome::Fail {
+                        category: WORKDIR_FAILED.into(),
+                        message,
+                    };
+                }
+            }
+        } else {
+            None
+        };
+        let vcd = match &work {
+            Some(w) => VcdSettings {
+                opener: Some(Box::new(WorkVcdOpener::new(w.path()))),
+                ..VcdSettings::default()
+            },
+            None => VcdSettings::default(),
+        };
         let r = catch_unwind(AssertUnwindSafe(move || {
             let out = match cached {
                 Some(out) => out,
@@ -208,7 +375,7 @@ impl StageRunner for SimulateRunner {
                     let out = compile(&cfg, CompileStage::Mir);
                     let o = compile_outcome(&out, env);
                     if o != StageOutcome::Pass {
-                        return o;
+                        return (o, None);
                     }
                     out
                 }
@@ -220,15 +387,151 @@ impl StageRunner for SimulateRunner {
                 plusargs: plusargs.clone(),
                 ..SimOptions::default()
             };
-            match simulate_owned(out, opts, VcdSettings::default(), Box::new(sink.clone())) {
-                Some(run) => sim_outcome(&run, &sink.stdout_string()),
-                None => StageOutcome::Fail {
-                    category: "no-mir".into(),
-                    message: "no MIR was generated".into(),
-                },
+            match simulate_owned(out, opts, vcd, Box::new(sink.clone())) {
+                Some(run) => (sim_outcome(&run, &sink.stdout_string()), Some(sink)),
+                None => (
+                    StageOutcome::Fail {
+                        category: "no-mir".into(),
+                        message: "no MIR was generated".into(),
+                    },
+                    None,
+                ),
             }
         }));
-        r.unwrap_or_else(|p| panic_outcome(&*p))
+        let (outcome, sink) = match r {
+            Ok(v) => v,
+            Err(p) => (panic_outcome(&*p), None),
+        };
+        if outcome == StageOutcome::Pass
+            && let (Some(work), Some(sink)) = (work, sink)
+        {
+            lock_captures(&self.captures).insert(
+                case.id.clone(),
+                SimCapture {
+                    stdout: sink.stdout_string(),
+                    work,
+                },
+            );
+        }
+        outcome
+    }
+}
+
+/// 作業ディレクトリを作れないときの `Fail` の分類 (環境の問題)。
+pub const WORKDIR_FAILED: &str = "workdir-failed";
+
+/// Compare の runner (M2-T4。モジュールの doc)。同じ組の Simulate の runner ([`compile_runners`]) が
+/// 渡した標準出力と作業ディレクトリを、ケースの照合の指定で期待と比べる。
+#[derive(Default)]
+pub struct CompareRunner {
+    captures: CaptureCache,
+}
+
+impl StageRunner for CompareRunner {
+    fn stage(&self) -> Stage {
+        Stage::Compare
+    }
+
+    fn run(&self, case: &TestCase, env: &RunEnv) -> StageOutcome {
+        let spec = match CompareSpec::from_meta(&case.meta) {
+            Ok(Some(s)) => s,
+            Ok(None) => return StageOutcome::NotImplemented,
+            Err(message) => {
+                return StageOutcome::Fail {
+                    category: CAT_BAD_SPEC.into(),
+                    message,
+                };
+            }
+        };
+        let Some(cap) = lock_captures(&self.captures).remove(&case.id) else {
+            return StageOutcome::Fail {
+                category: CAT_NO_OUTPUT.into(),
+                message: "no simulation output was captured for this case".into(),
+            };
+        };
+        // cap (作業ディレクトリ) はこの関数の終わりで消える
+        let o = catch_unwind(AssertUnwindSafe(|| compare_outcome(&spec, &cap, env)))
+            .unwrap_or_else(|p| panic_outcome(&*p));
+        // 出力の行 (sv-sim の `$finish called at ... (<file>)` 等) にチェックアウトのパスが入りうるので除く
+        // (結果がキャッシュの場所に依らないように)
+        match o {
+            StageOutcome::Fail { category, message } => StageOutcome::Fail {
+                category,
+                message: strip_checkout(&message, env),
+            },
+            o => o,
+        }
+    }
+}
+
+/// 照合の結果を段階の結果にする。
+fn compare_outcome(spec: &CompareSpec, cap: &SimCapture, env: &RunEnv) -> StageOutcome {
+    let read_expected = |rel: &str| -> Result<String, StageOutcome> {
+        let guard = CheckoutGuard::new(&env.checkout_dir).map_err(|e| checkout_missing(&e, env))?;
+        guard
+            .read(Path::new(rel))
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .map_err(|e| StageOutcome::Fail {
+                category: CAT_GOLD_MISSING.into(),
+                message: strip_checkout(&e.to_string(), env),
+            })
+    };
+    let mismatch = |m: svsim_corpus::compare::Mismatch| StageOutcome::Fail {
+        category: CAT_MISMATCH.into(),
+        message: m.to_string(),
+    };
+    match spec {
+        CompareSpec::Gold { gold, unordered } => {
+            let g = match read_expected(gold) {
+                Ok(g) => g,
+                Err(o) => return o,
+            };
+            compare_gold(&g, &cap.stdout, *unordered).map_or(StageOutcome::Pass, mismatch)
+        }
+        CompareSpec::File { output, gold, skip } => {
+            let Some(gold) = gold else {
+                return StageOutcome::Fail {
+                    category: CAT_GOLD_MISSING.into(),
+                    message: "the diff= field has no expected file".into(),
+                };
+            };
+            let g = match read_expected(gold) {
+                Ok(g) => g,
+                Err(o) => return o,
+            };
+            // 作業ディレクトリは runner が作ったもの。名前は列挙のときに check_rel_path で検査済み
+            let p = cap.work.path().join(output);
+            let is_file = std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file());
+            let actual = if is_file {
+                std::fs::read(&p).ok()
+            } else {
+                None
+            };
+            let Some(actual) = actual else {
+                return StageOutcome::Fail {
+                    category: CAT_OUTPUT_MISSING.into(),
+                    message: format!("the simulation did not write `{output}`"),
+                };
+            };
+            compare_file(&g, &String::from_utf8_lossy(&actual), *skip)
+                .map_or(StageOutcome::Pass, mismatch)
+        }
+        CompareSpec::Passed => {
+            if has_passed_line(&cap.stdout) {
+                StageOutcome::Pass
+            } else {
+                // 行数と最後の行はツールの行 ($finish called at 等) を除いて数える
+                let n = svsim_difftest::normalize::normalize_output(&cap.stdout);
+                let lines = n.lines.len();
+                let last = n.lines.last().map_or("", String::as_str);
+                StageOutcome::Fail {
+                    category: CAT_NO_PASSED.into(),
+                    message: format!(
+                        "no line `PASSED` in the output ({lines} lines; last: {last:?})"
+                    ),
+                }
+            }
+        }
     }
 }
 
@@ -1656,7 +1959,7 @@ mod tests {
             "ok.v",
             "module top; initial $display(\":assert: (1 == 1)\"); endmodule\n",
         )]);
-        let (el, sim) = compile_runners();
+        let (el, sim, _) = compile_runners();
         let c = case_target(&["ok.v"], Stage::Simulate, None);
         assert_eq!(el.run(&c, &env), StageOutcome::Pass);
         assert_eq!(lock_cache(&sim.cache).len(), 1);
@@ -1668,6 +1971,196 @@ mod tests {
         assert!(lock_cache(&sim.cache).is_empty());
         // 入れ物に無ければ自分でコンパイルする
         assert_eq!(sim.run(&c, &env), StageOutcome::Pass);
+    }
+
+    fn compare_case(file: &str, spec: CompareSpec) -> TestCase {
+        let mut c = case_target(&[file], Stage::Compare, None);
+        c.id = format!("t/{file}");
+        spec.write_meta(&mut c.meta);
+        c
+    }
+
+    fn outcome_kind(o: &StageOutcome) -> (&'static str, String) {
+        match o {
+            StageOutcome::Pass => ("Pass", String::new()),
+            StageOutcome::Fail { category, .. } => ("Fail", category.clone()),
+            _ => ("Other", format!("{o:?}")),
+        }
+    }
+
+    // M2-T4 (test-plan TC54): Compare の runner。ゴールド・unordered・PASSED の行・diff= の出力ファイル
+    #[test]
+    fn compare_runner_outcomes() {
+        let (_d, env) = setup(&[
+            (
+                "pass.v",
+                "module top; initial begin $display(\"x = %0d\", 3); $display(\"PASSED\"); $finish; end endmodule\n",
+            ),
+            (
+                "fail.v",
+                "module top; initial begin $display(\"FAILED\"); end endmodule\n",
+            ),
+            (
+                "vcd.v",
+                "module top; reg a; initial begin $dumpfile(\"work/t.vcd\"); $dumpvars(0, top); a = 0; #1 a = 1; end endmodule\n",
+            ),
+            (
+                "gold/pass.gold",
+                "x = 3\r\nPASSED\r\ntop.v:1: $finish called at 0 (1s)\n",
+            ),
+            ("gold/pass-bad.gold", "x = 4\nPASSED\n"),
+            ("gold/pass-unord.gold", "PASSED\nx = 3\n"),
+            ("gold/vcd-any.vcd", "anything\n"),
+        ]);
+        let (el, sim, cmp) = compile_runners();
+        assert_eq!(cmp.stage(), Stage::Compare);
+        let run = |c: &TestCase| {
+            assert_eq!(el.run(c, &env), StageOutcome::Pass, "{}", c.id);
+            assert_eq!(sim.run(c, &env), StageOutcome::Pass, "{}", c.id);
+            cmp.run(c, &env)
+        };
+        let gold = |g: &str, unordered| CompareSpec::Gold {
+            gold: g.into(),
+            unordered,
+        };
+        // #1 一致 (正規化: CRLF と Icarus の $finish の行)
+        assert_eq!(
+            run(&compare_case("pass.v", gold("gold/pass.gold", false))),
+            StageOutcome::Pass
+        );
+        // #2 1 行違う
+        let o = run(&compare_case("pass.v", gold("gold/pass-bad.gold", false)));
+        assert_eq!(outcome_kind(&o), ("Fail", CAT_MISMATCH.into()));
+        let StageOutcome::Fail { message, .. } = &o else {
+            unreachable!()
+        };
+        assert!(
+            message.starts_with("line 1: expected \"x = 4\", got \"x = 3\""),
+            "{message}"
+        );
+        // #4 unordered
+        assert_eq!(
+            run(&compare_case("pass.v", gold("gold/pass-unord.gold", true))),
+            StageOutcome::Pass
+        );
+        assert_eq!(
+            outcome_kind(&run(&compare_case(
+                "pass.v",
+                gold("gold/pass-unord.gold", false)
+            )))
+            .0,
+            "Fail"
+        );
+        // ゴールドが無い
+        assert_eq!(
+            outcome_kind(&run(&compare_case("pass.v", gold("gold/nope.gold", false)))),
+            ("Fail", CAT_GOLD_MISSING.into())
+        );
+        // #6 ゴールドの無いケース: PASSED の行
+        assert_eq!(
+            run(&compare_case("pass.v", CompareSpec::Passed)),
+            StageOutcome::Pass
+        );
+        assert_eq!(
+            outcome_kind(&run(&compare_case("fail.v", CompareSpec::Passed))),
+            ("Fail", CAT_NO_PASSED.into())
+        );
+        // #5 diff=: VCD は作業ディレクトリに書かれる (中身は違うので不一致)。書かれないファイルは output-missing
+        let file = |out: &str, g: Option<&str>| CompareSpec::File {
+            output: out.into(),
+            gold: g.map(str::to_string),
+            skip: 0,
+        };
+        assert_eq!(
+            outcome_kind(&run(&compare_case(
+                "vcd.v",
+                file("work/t.vcd", Some("gold/vcd-any.vcd"))
+            ))),
+            ("Fail", CAT_MISMATCH.into())
+        );
+        assert_eq!(
+            outcome_kind(&run(&compare_case(
+                "vcd.v",
+                file("work/other.vcd", Some("gold/vcd-any.vcd"))
+            ))),
+            ("Fail", CAT_OUTPUT_MISSING.into())
+        );
+        assert_eq!(
+            outcome_kind(&run(&compare_case("vcd.v", file("work/t.vcd", None)))),
+            ("Fail", CAT_GOLD_MISSING.into())
+        );
+        // VCD はチェックアウトには書かない
+        assert!(!env.checkout_dir.join("work/t.vcd").exists());
+        // 入れ物は空に戻る (作業ディレクトリは消える)
+        assert!(lock_captures(&cmp.captures).is_empty());
+        // 照合の指定の無いケースは NotImplemented、Simulate を経ていなければ no-output
+        let mut c = case_target(&["pass.v"], Stage::Compare, None);
+        assert_eq!(cmp.run(&c, &env), StageOutcome::NotImplemented);
+        CompareSpec::Passed.write_meta(&mut c.meta);
+        assert_eq!(
+            outcome_kind(&cmp.run(&c, &env)),
+            ("Fail", CAT_NO_OUTPUT.into())
+        );
+    }
+
+    // M2-T4 (TC54 #9): ケースごとの作業ディレクトリ。Simulate が Pass でなければすぐ消え、Compare の後も消える
+    #[test]
+    fn work_dirs_are_per_case_and_removed() {
+        let (_d, env) = setup(&[
+            (
+                "w.v",
+                "module top; initial begin $dumpfile(\"work/t.vcd\"); $dumpvars(0, top); $display(\"PASSED\"); end endmodule\n",
+            ),
+            ("bad.v", "module top; nosuch u(); endmodule\n"),
+        ]);
+        let (el, sim, cmp) = compile_runners();
+        let base;
+        {
+            let c = compare_case("w.v", CompareSpec::Passed);
+            assert_eq!(el.run(&c, &env), StageOutcome::Pass);
+            assert_eq!(sim.run(&c, &env), StageOutcome::Pass);
+            let dir = lock_captures(&sim.captures)[&c.id]
+                .work
+                .path()
+                .to_path_buf();
+            assert!(dir.join("work/t.vcd").is_file());
+            base = dir.parent().unwrap().to_path_buf();
+            // 2 つ目のケースは別のディレクトリ (前のケースのファイルは見えない)
+            let mut c2 = c.clone();
+            c2.id = "t/w2".into();
+            assert_eq!(sim.run(&c2, &env), StageOutcome::Pass);
+            let dir2 = lock_captures(&sim.captures)[&c2.id]
+                .work
+                .path()
+                .to_path_buf();
+            assert_ne!(dir, dir2);
+            assert_eq!(cmp.run(&c, &env), StageOutcome::Pass);
+            assert!(!dir.exists());
+            assert!(dir2.exists());
+            assert_eq!(cmp.run(&c2, &env), StageOutcome::Pass);
+            assert!(!dir2.exists());
+            // Simulate が Pass でないケースは入れ物に入れず、ディレクトリも残さない
+            // (Elaborate を経ずに Simulate が自分でコンパイルして失敗する)
+            let r = compare_case("bad.v", CompareSpec::Passed);
+            assert_ne!(sim.run(&r, &env), StageOutcome::Pass);
+            assert!(lock_captures(&sim.captures).is_empty());
+            assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+        }
+        // runner を捨てると親のディレクトリも消える
+        drop((el, sim, cmp));
+        assert!(!base.exists());
+    }
+
+    // 作業ディレクトリの外には VCD を書かない
+    #[test]
+    fn work_vcd_opener_stays_inside() {
+        let d = tempfile::tempdir().unwrap();
+        let mut o = WorkVcdOpener::new(d.path());
+        assert!(o.open("a/b.vcd").is_ok());
+        assert!(d.path().join("a/b.vcd").is_file());
+        for bad in ["../x.vcd", "/tmp/x.vcd", "a/../../x.vcd", ""] {
+            assert!(o.open(bad).is_err(), "{bad}");
+        }
     }
 
     // M-1: sv-tests の 20.5--itor、20.5--real-bits-conv、22.5.1--define_and_resetall の形

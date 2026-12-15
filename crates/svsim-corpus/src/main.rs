@@ -12,7 +12,12 @@
 //!   既定のマニフェストの隣の `corpus/subsets/<NAME>-<規則>.txt` があれば部分集合ごとの集計も入れる
 //! - `subset NAME --rule RULE [--explain]`: 規則に合うケースの ID を 1 行に 1 つ出す (M1 plan.md §8.3。
 //!   規則 `m1` は M1-T7 の [`runners::M1Rule`]。M1-T31 で構文の判定を足した)。`--explain` は代わりに、
-//!   外したケースを `<ID>\t<理由>` の形で出す (M1-T31)
+//!   外したケースを `<ID>\t<理由>` の形で出す (M1-T31)。規則 `m2` (M2-T4、[`svsim_corpus::m2subset`]) は
+//!   ソースではなく基準の計測の結果 (`--results <results.jsonl>`) から選び、`<ID>\t<区分>\t<コード>` の形で出す
+//!   (`corpus/subsets/ivtest-m2.txt` の形)
+//!
+//! `corpus/subsets/<NAME>-<規則>.txt` の各行の最初の欄 (空白区切り) がケース ID。2 欄目があれば (`ivtest-m2` の
+//! 区分)、`summary.json` に欄の値ごとの集計 (`<規則>/<値>`、例 `m2/M2a`) も入れる (M2-T4)。
 //!
 //! `discover` と `run` はネットワークに出ない。取得していなければエラー (終了コード 1) にする。
 //! `run` はケースが失敗しても 0 以外にしない (計測用のため。plan.md §7.5)。
@@ -106,6 +111,9 @@ enum Cmd {
         /// Print the excluded cases with the reason (`<ID>\t<reason>`) instead of the selected IDs.
         #[arg(long)]
         explain: bool,
+        /// results.jsonl of a baseline run (required by `--rule m2`).
+        #[arg(long, value_name = "FILE")]
+        results: Option<PathBuf>,
     },
 }
 
@@ -116,12 +124,18 @@ enum RuleArg {
     /// SystemVerilog syntax that the parser reports as UN0001; no UVM
     /// (docs/milestones/M1/plan.md §8.3).
     M1,
+    /// M2 subset of ivtest: cases whose first error in a baseline run (`--results`) is an M2 `UN` code;
+    /// prints `<ID>\t<M2a|M2b>\t<code>` (docs/milestones/M2/plan.md §9.2, test-plan §9.1).
+    M2,
 }
 
 /// 規則の名前から規則を作る。
 fn make_rule(rule: RuleArg) -> Result<Box<dyn SubsetRule>, Failure> {
     match rule {
         RuleArg::M1 => Ok(Box::new(runners::M1Rule)),
+        RuleArg::M2 => Err(Failure::Usage(
+            "rule `m2` selects from a results file; it is not a source rule".into(),
+        )),
     }
 }
 
@@ -132,7 +146,9 @@ fn subsets_dir(default_manifest: Option<&Path>) -> Option<PathBuf> {
         .map(|corpus| corpus.join("subsets"))
 }
 
-/// `<dir>/<entry>-<規則>.txt` を読む (規則の名前の順)。規則の名前は英数字と `_` だけ。1 行に 1 つのケース ID (空行と `#` の行は無視)。
+/// `<dir>/<entry>-<規則>.txt` を読む (規則の名前の順)。規則の名前は英数字と `_` だけ。1 行に 1 つのケース
+/// (最初の欄が ID。空行と `#` の行は無視)。2 欄目のある行は、欄の値ごとの集合 `<規則>/<値>` も返す
+/// (規則の集合の直後、値の順)。
 fn load_subsets(dir: &Path, entry: &str) -> Result<Vec<(String, BTreeSet<String>)>, Error> {
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -154,13 +170,24 @@ fn load_subsets(dir: &Path, entry: &str) -> Result<Vec<(String, BTreeSet<String>
     names.sort();
     for (rule, path) in names {
         let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
-        let ids = text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(str::to_string)
-            .collect();
+        let mut ids = BTreeSet::new();
+        let mut groups: std::collections::BTreeMap<String, BTreeSet<String>> = Default::default();
+        for l in text.lines().map(str::trim) {
+            if l.is_empty() || l.starts_with('#') {
+                continue;
+            }
+            let mut cols = l.split_whitespace();
+            let Some(id) = cols.next() else { continue };
+            ids.insert(id.to_string());
+            if let Some(g) = cols.next() {
+                groups
+                    .entry(format!("{rule}/{g}"))
+                    .or_default()
+                    .insert(id.to_string());
+            }
+        }
         out.push((rule, ids));
+        out.extend(groups);
     }
     Ok(out)
 }
@@ -320,8 +347,8 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
             if !filter.is_empty() {
                 println!("filter: {} of {all} cases selected", cases.len());
             }
-            // Preprocess〜Simulate の runner (Compare は NotImplemented)。UVM とアダプタの Skipped の印は
-            // pipeline() の中で扱う (M1-T18)
+            // Preprocess〜Compare の runner (Compare は照合の指定のあるケースだけ。M2-T4)。UVM とアダプタの
+            // Skipped の印は pipeline() の中で扱う (M1-T18)
             let pipeline = runners::pipeline();
             let env = RunEnv {
                 checkout_dir: checkout,
@@ -347,10 +374,19 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
             name,
             rule,
             explain,
+            results,
         } => {
             // 知らないエントリ名 (使い方の誤り、2) を、未実装の規則 (1) より先に検査する
             if m.get(&name).is_none() {
                 return Err(Error::UnknownEntry(name).into());
+            }
+            if rule == RuleArg::M2 {
+                let Some(results) = results else {
+                    return Err(Failure::Usage(
+                        "rule `m2` needs --results <results.jsonl> of a baseline run".into(),
+                    ));
+                };
+                return subset_m2(&m, &name, &results, explain);
             }
             let rule = make_rule(rule)?;
             let (_, checkout, disc) = discover_named(&m, &name)?;
@@ -423,6 +459,57 @@ fn run(cli: Cli) -> Result<ExitCode, Failure> {
             })
         }
     }
+}
+
+/// `subset NAME --rule m2 --results FILE` (M2-T4)。結果のファイルのケースのうち、今のエントリの列挙に
+/// 無い ID があればエラー (別のエントリ・版の結果を誤って渡さないように)。
+fn subset_m2(m: &Manifest, name: &str, results: &Path, explain: bool) -> Result<ExitCode, Failure> {
+    let (_, _, disc) = discover_named(m, name)?;
+    print_diagnostics(&disc);
+    let text = std::fs::read_to_string(results).map_err(|e| Error::io(results, e))?;
+    let (picked, rest) = svsim_corpus::m2subset::select_from_results(&text)
+        .map_err(|e| Failure::Runtime(Error::Other(format!("{}: {e}", results.display()))))?;
+    let known: BTreeSet<&str> = disc.cases.iter().map(|c| c.id.as_str()).collect();
+    let unknown: Vec<&str> = picked
+        .iter()
+        .map(|e| e.id.as_str())
+        .chain(rest.iter().map(|r| r.0.as_str()))
+        .filter(|id| !known.contains(id))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(Failure::Runtime(Error::Other(format!(
+            "{}: {} case(s) are not cases of `{name}` (first: {})",
+            results.display(),
+            unknown.len(),
+            unknown[0]
+        ))));
+    }
+    let io_err = |e: std::io::Error| Failure::Runtime(Error::Other(format!("stdout: {e}")));
+    let mut stdout = std::io::stdout().lock();
+    if explain {
+        use std::io::Write;
+        for (id, why) in &rest {
+            writeln!(stdout, "{id}\t{why}").map_err(io_err)?;
+        }
+        eprintln!(
+            "svsim-corpus: {name}: {} of {} cases excluded by rule `m2`",
+            rest.len(),
+            picked.len() + rest.len()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    svsim_corpus::m2subset::write_entries(&mut stdout, &picked).map_err(io_err)?;
+    let a = picked
+        .iter()
+        .filter(|e| e.part == svsim_corpus::m2subset::M2Part::M2a)
+        .count();
+    eprintln!(
+        "svsim-corpus: {name}: {} of {} cases selected by rule `m2` (M2a {a}, M2b {})",
+        picked.len(),
+        picked.len() + rest.len(),
+        picked.len() - a
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 /// 名前のエントリを、取得済みのチェックアウトから列挙する (ネットワークに出ない)。
@@ -549,11 +636,30 @@ mod tests {
         assert_eq!(effective_jobs(3), 3);
     }
 
-    // M1-T7: 規則 m1 は実装済み
+    // M1-T7: 規則 m1 は実装済み。m2 は結果のファイルから選ぶ (ソースの規則ではない)
     #[test]
     fn m1_rule_is_available() {
         let r = make_rule(RuleArg::M1).ok().unwrap();
         assert_eq!(r.name(), "m1");
+        assert!(matches!(make_rule(RuleArg::M2), Err(Failure::Usage(_))));
+    }
+
+    // M2-T4: 2 欄目 (区分) のある部分集合は、欄の値ごとの集合も返す
+    #[test]
+    fn subsets_with_groups() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("iv-m2.txt"),
+            "# c\niv/a\tM2a\tUN0207\niv/b\tM2b\tUN0206\niv/c\tM2a\tUN0211\n",
+        )
+        .unwrap();
+        let v = load_subsets(d.path(), "iv").unwrap();
+        let names: Vec<&str> = v.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["m2", "m2/M2a", "m2/M2b"]);
+        assert_eq!(v[0].1.len(), 3);
+        assert!(v[0].1.contains("iv/a"));
+        assert_eq!(v[1].1.len(), 2);
+        assert_eq!(v[2].1.iter().collect::<Vec<_>>(), ["iv/b"]);
     }
 
     #[test]
