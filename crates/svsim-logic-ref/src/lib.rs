@@ -21,6 +21,11 @@
 //! - シフト、連結、選択、拡張: `Vec` の要素の並べ替え。
 //! - 算術、比較、べき乗、`$clog2`: X/Z があれば全 X (`$clog2` は `None`)。無ければ `BigInt` で計算し、
 //!   `2^w` の剰余を取る。
+//!
+//! # 強度とスイッチ網 (M2-T2、plan (M2) §3.8)
+//! - [`strength`]: 強度付きの値 (§28.11〜§28.15)。値は「取りうる曖昧でない値の集合」(区間) で、
+//!   組み合わせは全点の組の総当たり (表を使わない)。
+//! - [`switch`]: スイッチ網 (§28.8) の総当たりの解 [`solve_network_bruteforce`]。
 
 #![forbid(unsafe_code)]
 
@@ -31,8 +36,10 @@ pub mod edge;
 pub mod fmt;
 pub mod literal;
 pub mod real;
+pub mod strength;
 pub mod string;
 pub mod structural;
+pub mod switch;
 pub mod value;
 
 pub use arith::{add, div, mul, neg, pow, rem, sub};
@@ -49,9 +56,16 @@ pub use edge::{RefEdge, edge, edge_lsb};
 pub use fmt::{RefFieldWidth, RefFmtRadix, format_int, itoa};
 pub use literal::{RefLiteral, RefRadix, parse_based, parse_unsized_decimal};
 pub use real::{RefRealToIntStatus, from_f64_round, from_f64_trunc, to_f32, to_f64};
+pub use strength::{
+    RefGateFn, RefSVal, RefSValue, RefStrength, RefWired, comb, comb_point, format_strength,
+    from_logic, gate_buf, gate_bufif, gate_cmos, gate_mos, gate_nary, parse_strength,
+    reduce_nonresistive, reduce_resistive, resolve, resolve_bits, resolve_logic,
+    resolve_logic_pull,
+};
 pub use string::{atoi, from_string_bytes, to_string_bytes};
 pub use structural::{
     RefIndex, ashr, clog2, concat, get_slice, index_value, replicate, resize, set_slice, shl, shr,
     to_two_state,
 };
+pub use switch::{RefNode, RefSwitch, RefSwitchKind, solve_network_bruteforce};
 pub use value::{RefLogic, RefVec};
