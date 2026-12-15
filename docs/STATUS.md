@@ -97,7 +97,7 @@
 | M2-T1 | 強度付きの値・Res4 (波1) | implementer | done |
 | M2-T2 | 強度とスイッチ網の参照モデル (波2、別個体) | implementer | done |
 | M2-T3a | MIR の定義 (M2a) (波2) | implementer | doing |
-| M2-T7 | M2a の設計集 (波2、別個体) | implementer | doing |
+| M2-T7 | M2a の設計集 21 本 (波2、別個体) — Icarus の期待出力は CI の往復待ち (要プッシュ) | implementer | review |
 | M2-T8 | elab のドライバ表 v2 (波3) | implementer | doing |
 | M2-T4 | ivtest の Compare 段階と基準計測 B0 (波1) | implementer | review |
 | M2-T5 | sema の M2a 部分 (波1、M2-T5-fix 済み) | implementer | done |
@@ -281,6 +281,7 @@
 | 2026-12-15 | M2 波1 の統合 | T1/T4/T5 を取り込み (テスト 1876 合格)。T5 の HIR 変更で elab/mirgen の網羅的 match が壊れたので、マネージャが最小の arm を追加。T5 の後は sema が M2a の構文を受け付けるが下流がまだ実行しないため、mirgen に一時的なガード UN0499 (ゲート・wire/tri 以外のネット・inout・強度/遅延・assign/force) を入れた。T8〜T14 で配線するたびに外す。T4: ivtest に Compare 段階、B0 = AsExpected 1088 / Unexpected 101、Compare の合格 953/1034、ivtest-m2 は 453 件 (M2a 272 / M2b 181、合格線は M2a 191・全体 363、見込み 82%/83%)。運用メモ: 統合のコマンドを && でつながず ; で続けて、fmt/clippy の失敗を見落としてコミットした (直後に修正)。今後は検査が通ったときだけコミットする | マネージャ |
 | 2026-12-15 | M2-T2 | 参照モデルと本体の差分テストは全件一致 (組み合わせ 43200、結合則 518 万、解決 22.6 万、ゲート、%v)。T11 への申し送り: 総当たりの参照は「範囲の点の数の積 × 2^(制御 x/z のスイッチ数)」の費用なので、ランダムな網は源の範囲の幅と曖昧な源の数を抑える | マネージャ |
 | 2026-12-15 | T1/T5 レビュー | T1 承認、T5 修正後承認 (関数の中の force/assign を SM に、計画 §1.4 の inout 実引数の記述を実装 (式は SM0018、定数でない選択は UN0223) に合わせる、ゲート出力に変数は SM0029 のまま V-119、幅 1 以外のゲート端子 SM0127 は V-120)、マネージャの arm と UN0499 ガードは承認 (%v は UN0499 に足す)。T8 への申し送り: elab walk.rs がゲートの端子・ゲート/連続代入/ネットの遅延の式をたどらず、そこの階層名が SM0114 になる → T8 で訪問を足し、出力端子とスイッチ端子はドライバとして扱う。MinTypMax は選ばれた枝だけたどる。T10/T11 への申し送り: comb の表を外に出す API (`comb_table(k)`) を足してビット単位の呼び出しの費用を下げる | マネージャ |
+| 2026-12-15 | M2-T7 | M2a の設計集 21 本 (必須 16 項目すべて) を取り込み。Icarus の期待出力はプッシュ後に icarus-designs で作る。sv-sim はまだ実行できないので、meta.toml に `svsim_pending = "M2a"` を新設して付け (マネージャ)、差分テストは PENDING と表示して失敗にしない。決定性・性能・頑健性・elab/mirgen/sema の設計集テストは対応待ちの設計を飛ばす。Icarus が SORRY になりうるもの: m2a_force_partial、m2a_inout_concat、m2a_trireg_hold | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
