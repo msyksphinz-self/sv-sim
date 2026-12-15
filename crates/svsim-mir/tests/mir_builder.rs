@@ -139,6 +139,8 @@ pub fn base() -> Fx {
             aliases: vec![],
             drivers: vec![],
             decl: None,
+            store: StoreKind::Plain,
+            net: None,
         });
     }
     let inst_slots: Vec<SlotEntry> = signals
@@ -397,6 +399,7 @@ pub fn base() -> Fx {
             precision: TimeExp::PS,
         },
         root_scope: MirScopeId::new(0),
+        overrides: IndexVec::new(),
     });
     let mut scopes = IndexVec::new();
     scopes.push(ScopeInfo {
@@ -457,6 +460,7 @@ pub fn base() -> Fx {
         init,
         time_precision: TimeExp::PS,
         debug: DebugInfo::default(),
+        nets: NetTable::default(),
     };
     let _ = WordOffset(0);
     Fx { d, names }

@@ -42,13 +42,14 @@ use svsim_common::diag::{DiagCode, DiagSink, Diagnostic, Label};
 use svsim_common::source::Span;
 use svsim_common::{ArenaLayoutBuilder, Idx, IndexVec, Interner};
 use svsim_elab::{ElabDesign, HierTarget, SiteKey, SiteKind, Specialization};
+use svsim_mir::NetTable;
 use svsim_mir::{
     AutoId, AutoInfo, Block, Body, ConstPool, DebugInfo, DriverId, DriverInfo, DriverKind,
     EdgeFilter, FrameBuilder, FrameClasses, Func, FuncId, FuncKind, InitAction, InstId, InstInfo,
     InstTarget, Lifetime, LocalSigId, MirDesign, MirScopeId, MirSpecId, ParamDir, ParamInfo,
     ParamPlace, Proc, ProcId, ProcInst, ProcInstId, ProcKind, ScopeInfo, ScopeKind, ScopeRef,
     SensId, SensItem, SensList, SigRef, SignalAlias, SignalId, SignalInfo, SignalKind, SlotEntry,
-    SpecInfo, StaticSensTable, Terminator,
+    SpecInfo, StaticSensTable, StoreKind, Terminator,
 };
 use svsim_sema::hir::{self, DeclId, ModuleDef, PortDir, StmtKind, SubrId, SubrKind};
 
@@ -841,6 +842,9 @@ pub fn generate_instances(
                 aliases: Vec::new(),
                 drivers: Vec::new(),
                 decl: var_decl_of(decl, dt),
+                // M2-T3a: 単位・上書きの対象は M2-T14a/T14b が設定する。
+                store: StoreKind::Plain,
+                net: None,
             });
             has_driver.push(drv);
             inst_slots.push(SlotEntry { sig, off });
@@ -1055,6 +1059,8 @@ pub fn generate_instances(
             funcs: spec_funcs[sid.index()].clone(),
             timescale: sp.timescale,
             root_scope: map.root_scope(),
+            // M2-T3a: 上書きの位置は M2-T14b が作る。
+            overrides: IndexVec::new(),
         });
     }
 
@@ -1077,6 +1083,8 @@ pub fn generate_instances(
         init,
         time_precision: elab.time_precision,
         debug: DebugInfo::default(),
+        // M2-T3a: ネットの表は M2-T14a/T14b が作る。
+        nets: NetTable::default(),
     };
     Some(Generated {
         design,

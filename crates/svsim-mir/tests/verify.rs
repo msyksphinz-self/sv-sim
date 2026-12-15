@@ -6,7 +6,7 @@
 mod mir_builder;
 
 use mir_builder::*;
-use svsim_common::Idx;
+use svsim_common::{Idx, IndexVec};
 use svsim_mir::*;
 
 fn kinds(d: &MirDesign) -> Vec<VerifyErrorKind> {
@@ -740,6 +740,7 @@ fn with_child(fx: &mut Fx) {
         funcs: vec![],
         timescale: d.specs[MirSpecId::new(0)].timescale,
         root_scope: root,
+        overrides: IndexVec::new(),
     });
     let start = d.inst_slots.len() as u32;
     // 子の局所番号 0 は親の信号 0 (ポートコラプス相当)。

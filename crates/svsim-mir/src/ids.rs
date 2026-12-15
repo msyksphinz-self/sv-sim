@@ -71,6 +71,28 @@ define_index! {
     pub struct ConstRef;
 }
 
+define_index! {
+    /// 解決単位 (`NetTable.units` の添字。インスタンスごとの実体。plan M2 §4.1、M2-T3a)。
+    pub struct UnitId;
+}
+define_index! {
+    /// ドライバの枠 (`NetTable.slots` の添字。インスタンスごとの実体。plan M2 §4.1、M2-T3a)。
+    pub struct DrvSlotId;
+}
+define_index! {
+    /// ゲートの実体 (`NetTable.gates` の添字。plan M2 §4.10、M2-T3a)。
+    pub struct GateId;
+}
+define_index! {
+    /// スイッチ網 (`NetTable.comps` の添字。plan M2 §4.9、M2-T3a)。
+    pub struct CompId;
+}
+define_index! {
+    /// 上書き (`force`/`assign`) の位置。**特殊化ごと**の表 `SpecInfo.overrides` の添字
+    /// (plan M2 §5.1、R-8、M2-T3a)。runtime の状態の鍵は `(InstId, OverrideSiteId)`。
+    pub struct OverrideSiteId;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,5 +131,10 @@ mod tests {
         assert_eq!(size_of::<MirScopeId>(), 4);
         assert_eq!(size_of::<FmtId>(), 4);
         assert_eq!(size_of::<ConstRef>(), 4);
+        assert_eq!(size_of::<UnitId>(), 4);
+        assert_eq!(size_of::<DrvSlotId>(), 4);
+        assert_eq!(size_of::<GateId>(), 4);
+        assert_eq!(size_of::<CompId>(), 4);
+        assert_eq!(size_of::<OverrideSiteId>(), 4);
     }
 }

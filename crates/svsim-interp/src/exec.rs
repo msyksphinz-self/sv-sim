@@ -113,6 +113,14 @@ pub(crate) fn malformed(what: &str) -> RuntimeError {
     }
 }
 
+/// まだ実行できない M2 の MIR の要素 (M2-T3a で定義、M2-T12/T16a で実装。`UN6001`)。
+fn not_yet(what: &str) -> RuntimeError {
+    RuntimeError::Other {
+        code: codes::UN6001,
+        message: format!("interpreter: {what} is not implemented yet"),
+    }
+}
+
 /// 本体のスコープ (`%m` 用。§21.2.1.6)。
 fn code_scope(d: &MirDesign, code: CodeRef) -> MirScopeId {
     match code {
@@ -375,6 +383,9 @@ impl Interp {
                 }
                 SysArg::Empty => ArgDesc::Empty,
                 SysArg::Mem(slot) => ArgDesc::Mem(cx.slot(act.inst, *slot).sig),
+                SysArg::StrengthOf { .. } => {
+                    return Err(not_yet("%v with a strength argument (M2-T16a)"));
+                }
                 SysArg::Out(p) => {
                     self.souts.push((
                         *p,
@@ -550,6 +561,14 @@ impl Interp {
             }
             Inst::Strobe { func } => cx.strobe(func, act.inst),
             Inst::Monitor { func } => cx.monitor(func, act.inst),
+            Inst::DriveDelayed { .. } => return Err(not_yet("DriveDelayed (M2-T12)")),
+            Inst::Force { .. }
+            | Inst::Release { .. }
+            | Inst::ProcAssign { .. }
+            | Inst::Deassign { .. }
+            | Inst::OverrideWrite { .. } => {
+                return Err(not_yet("force/release/assign/deassign (M2-T12)"));
+            }
         }
         Ok(None)
     }

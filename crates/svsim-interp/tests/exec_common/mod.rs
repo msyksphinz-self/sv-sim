@@ -475,6 +475,8 @@ impl DesignB {
                 aliases: vec![],
                 drivers: vec![],
                 decl: None,
+                store: StoreKind::Plain,
+                net: None,
             });
         }
         // インスタンス k (= 特殊化 k) の信号表。
@@ -585,6 +587,7 @@ impl DesignB {
                     precision: self.precision,
                 },
                 root_scope: root_of(k),
+                overrides: IndexVec::new(),
             });
         }
         let mut scopes = IndexVec::new();
@@ -675,6 +678,7 @@ impl DesignB {
             init,
             time_precision: self.global,
             debug,
+            nets: NetTable::default(),
         };
         if let Err(errs) = verify(&d) {
             for e in &errs {

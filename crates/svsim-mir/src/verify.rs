@@ -34,23 +34,40 @@
 //!   `FormatSpec` を持つ ([`VerifyErrorKind::SysCallArgs`])。例外は書式の引数が文字列リテラルでない
 //!   `$sformat` (§21.3.3。実行時に解析する) で、このときは `fmt: None` でなければならない。
 //!
+//!
+//! M2 (M2-T3a、`docs/milestones/M2/plan.md` §4・§5・§7) の検査 (詳細は `verify_net.rs` の doc):
+//! - ネットの表 ([`crate::net::NetTable`]) の範囲と整合 ([`VerifyErrorKind::NetTable`])、信号の
+//!   [`crate::net::StoreKind`] と種類の整合、感度の表 (`gate_sens` 等) がゲート・スイッチから作った表と同じ。
+//! - 局所番号の規則 (5) の駆動の位置 (`ContAssign`/`PortConn` の本体の `Store` の `dst`、`DriveDelayed` の
+//!   `dst`) が配列の要素の選択を持たない。配列のネットの要素を指す駆動の位置は、`SlotEntry.off` が要素の
+//!   先頭を指し、型は要素の型 ([`VerifyErrorKind::DriverPlace`])。ドライバの枠の信号を書くのは駆動の位置だけ。
+//! - 上書きの位置 (`SpecInfo.overrides`) の対象・本体・感度、`Force`/`Release`/`ProcAssign`/`Deassign` の
+//!   位置の範囲と種類、値の幅 ([`VerifyErrorKind::Override`])、`OverrideWrite` は同じ位置の
+//!   `ProcKind::Override` の本体だけ ([`VerifyErrorKind::MisplacedOverrideWrite`])。
+//! - `SysArg::StrengthOf`/`SysArgSlot::StrengthOf` は書式の `%v` に対応する位置だけで、場所は定数の選択だけ
+//!   ([`VerifyErrorKind::SysArgKind`])。
+//!
 //! `sens` が空の `WaitEvent` (`wait (0)` 等) はエラーにしない (mirgen が警告を出す。N-2)。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use svsim_common::{Idx, IndexVec};
 
-use crate::ids::{BlockId, InstId, LocalSigId, MirSpecId, SensId, TempId};
+use crate::fmt::{FmtConv, FmtItem};
+use crate::ids::{BlockId, InstId, LocalSigId, MirSpecId, OverrideSiteId, SensId, TempId};
 use crate::ids::{FmtId, MirScopeId};
 use crate::ir::{
     AutoPlace, BitSel, Body, CallTarget, CodeRef, FuncKind, InitAction, Inst, InstTarget, Lifetime,
-    MirDesign, MirOp, Operand, ParamPlace, Place, ProcKind, ScopeRef, Sel, SigPlace, SigRef,
-    SignalKind, StrRange, SysArg, SysArgSlot, Terminator, VarDecl, VcdVarType,
+    MirDesign, MirOp, Operand, OverrideKind, ParamPlace, Place, ProcKind, ScopeRef, Sel, SigPlace,
+    SigRef, SignalKind, StrRange, SysArg, SysArgSlot, Terminator, VarDecl, VcdVarType,
 };
 use crate::layout::{ArrayLayout, FRAME_HEADER_WORDS};
 use crate::systask::{ArgDir, ArgKind, ArgRule, Support, SysTaskId, TaskExec};
 use crate::vtype::VType;
+
+#[path = "verify_net.rs"]
+mod nets;
 
 /// 検証の誤りの種類 (テストはこれで照合する)。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -86,7 +103,18 @@ pub enum VerifyErrorKind {
     /// `Strobe`/`Monitor` の相手が合成関数でない、または表示系のタスクの下ろし方が違う。
     StrobeTarget,
     /// システムタスク・関数の引数の種類 ([`SysArg`]) が表の位置の種類と合わない (M1-T23)。
+    /// `StrengthOf` が `%v` 以外の位置にある、またはその場所の選択が定数でない (M2-T3a)。
     SysArgKind,
+    /// ネットの表 (`NetTable`) の不整合、信号の `StoreKind` と種類の不整合 (範囲外の番号は
+    /// [`VerifyErrorKind::OutOfRange`])。M2-T3a。
+    NetTable,
+    /// 駆動の位置 (局所番号の規則 (5)) の誤り: 配列の要素の選択がある、`DriveDelayed` が連続代入の本体の外、
+    /// ドライバの枠の信号を駆動の位置の外から書く、遅延の形の誤り (M2-T3a)。
+    DriverPlace,
+    /// 上書きの位置 (`SpecInfo.overrides`) の不整合、命令と位置の種類・値の幅の不一致 (M2-T3a)。
+    Override,
+    /// `OverrideWrite` が同じ位置の `ProcKind::Override` の本体の外にある (M2-T3a)。
+    MisplacedOverrideWrite,
 }
 
 /// 検証の誤り 1 件。
@@ -128,6 +156,8 @@ pub fn verify(d: &MirDesign) -> Result<(), Vec<VerifyError>> {
         errs: Vec::new(),
         slot_views: IndexVec::new(),
         ref_specs: BTreeMap::new(),
+        drive_slots: collect_drive_slots(d),
+        override_widths: BTreeMap::new(),
     };
     v.check_tables();
     for (p, _) in d.procs.iter_enumerated() {
@@ -159,6 +189,58 @@ struct Verifier<'a> {
     /// (特殊化, 参照の番号) → 相手のインスタンスの特殊化 (その特殊化の全インスタンスから見て。表の検査で
     /// 1 回だけ作る)。無いキーは相手が無い (インスタンスが無い特殊化、または表の範囲の誤り)。
     ref_specs: BTreeMap<(MirSpecId, u32), RefSpec>,
+    /// 駆動の位置 (局所番号の規則 (5)) として使う (特殊化, 局所番号): `ContAssign`/`PortConn` の本体の
+    /// `Store` の `dst` と `DriveDelayed` の `dst` のうち、要素の選択を持たないもの (M2-T3a)。配列の信号なら
+    /// 要素を指す (要素の型で見る)。
+    drive_slots: BTreeSet<(MirSpecId, u32)>,
+    /// (特殊化, 上書きの位置) → 値の型 (対象の幅の和。実数の対象 1 個なら `real`)。表の検査で作る。
+    override_widths: BTreeMap<(MirSpecId, OverrideSiteId), VType>,
+}
+
+/// 駆動の位置として使う (特殊化, 局所番号) を集める (M2-T3a)。
+fn collect_drive_slots(d: &MirDesign) -> BTreeSet<(MirSpecId, u32)> {
+    let mut out = BTreeSet::new();
+    let mut scan = |spec: MirSpecId, body: &Body, cont: bool| {
+        for b in body.blocks.iter() {
+            for i in &b.insts {
+                // 要素の選択を持つ M1 の形 (`assign m[1] = x;` の `Store s[c]`) は駆動の位置に数えない
+                // (M2-T14a が規則 (5) に移すまで、M1 の MIR を変えずに通すため)。
+                match i {
+                    Inst::Store { dst, .. } if cont && dst.sel.elem.is_none() => {
+                        out.insert((spec, dst.slot.as_u32()));
+                    }
+                    Inst::DriveDelayed { dst, .. } if dst.sel.elem.is_none() => {
+                        out.insert((spec, dst.slot.as_u32()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    };
+    for p in d.procs.iter() {
+        let cont = matches!(
+            p.kind,
+            ProcKind::ContAssign { .. } | ProcKind::PortConn { .. }
+        );
+        scan(p.spec, &p.body, cont);
+    }
+    for f in d.funcs.iter() {
+        scan(f.spec, &f.body, false);
+    }
+    out
+}
+
+/// `%v` に対応する引数の番号 (書式の引数の番号に `start` を足したもの。M2-T3a、R-3)。
+fn strength_positions(spec: &crate::fmt::FormatSpec, start: usize) -> Vec<usize> {
+    spec.items
+        .iter()
+        .filter_map(|it| match it {
+            FmtItem::Conv { spec, arg: Some(a) } if spec.conv == FmtConv::Strength => {
+                Some(*a as usize + start)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// 参照の相手の特殊化 (M1-T24)。
@@ -621,16 +703,8 @@ impl<'a> Verifier<'a> {
             }
         }
         for (i, s) in d.inst_slots.iter().enumerate() {
-            match d.signals.get(s.sig) {
-                None => self.derr(R, format!("inst_slots[{i}] signal out of range")),
-                Some(sig) if sig.storage.off != s.off => self.derr(
-                    S,
-                    format!(
-                        "inst_slots[{i}].off differs from signal{}.storage.off",
-                        s.sig.as_u32()
-                    ),
-                ),
-                _ => {}
+            if d.signals.get(s.sig).is_none() {
+                self.derr(R, format!("inst_slots[{i}] signal out of range"));
             }
         }
         for (i, r) in d.inst_refs.iter().enumerate() {
@@ -695,17 +769,66 @@ impl<'a> Verifier<'a> {
             {
                 continue;
             }
-            let view: Option<Vec<SlotView>> = d.inst_slots[sl.start as usize..sl.end as usize]
+            // 実体の `off` の写し。駆動の位置 (規則 (5)) で配列の信号なら、要素の先頭を指してよい
+            // (その局所番号は要素の型で見る。plan M2 §4.3、M2-T3a)。
+            let mut view: Vec<SlotView> = Vec::with_capacity(spec.n_slots as usize);
+            let mut bad_sig = false;
+            for (k, e) in d.inst_slots[sl.start as usize..sl.end as usize]
                 .iter()
-                .map(|e| {
-                    d.signals.get(e.sig).map(|s| SlotView {
-                        ty: s.ty,
-                        kind: s.kind,
-                        array: s.storage.array.clone(),
-                    })
-                })
-                .collect();
-            let Some(view) = view else { continue };
+                .enumerate()
+            {
+                let Some(s) = d.signals.get(e.sig) else {
+                    bad_sig = true;
+                    continue;
+                };
+                let drive = self.drive_slots.contains(&(inst.spec, k as u32));
+                match (&s.storage.array, drive) {
+                    (Some(arr), true) => {
+                        let ok = e.off.0 >= s.storage.off.0
+                            && arr.elem_words > 0
+                            && (e.off.0 - s.storage.off.0) % arr.elem_words == 0
+                            && arr.elem_count().is_some_and(|n| {
+                                u64::from((e.off.0 - s.storage.off.0) / arr.elem_words) < n
+                            });
+                        if !ok {
+                            self.derr(
+                                S,
+                                format!(
+                                    "inst{} slot {k}: driver position off is not an element of \
+                                     signal{}",
+                                    iid.as_u32(),
+                                    e.sig.as_u32()
+                                ),
+                            );
+                        }
+                        view.push(SlotView {
+                            ty: s.ty,
+                            kind: s.kind,
+                            array: None,
+                        });
+                    }
+                    _ => {
+                        if s.storage.off != e.off {
+                            self.derr(
+                                S,
+                                format!(
+                                    "inst_slots[{}].off differs from signal{}.storage.off",
+                                    sl.start as usize + k,
+                                    e.sig.as_u32()
+                                ),
+                            );
+                        }
+                        view.push(SlotView {
+                            ty: s.ty,
+                            kind: s.kind,
+                            array: s.storage.array.clone(),
+                        });
+                    }
+                }
+            }
+            if bad_sig {
+                continue;
+            }
             let mut mismatch = Vec::new();
             match &self.slot_views[inst.spec] {
                 None => self.slot_views[inst.spec] = Some(view),
@@ -778,6 +901,15 @@ impl<'a> Verifier<'a> {
                             S,
                             format!(
                                 "proc_insts[{}]: fork child must not be started at time 0",
+                                i.as_u32()
+                            ),
+                        );
+                    }
+                    if matches!(p.kind, ProcKind::Override { .. }) {
+                        self.derr(
+                            VerifyErrorKind::Override,
+                            format!(
+                                "proc_insts[{}]: override follower must not be started at time 0",
                                 i.as_u32()
                             ),
                         );
@@ -860,6 +992,9 @@ impl<'a> Verifier<'a> {
                 }
             }
         }
+        // M2-T3a: ネットの表と上書きの位置。
+        self.check_nets();
+        self.check_overrides();
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1120,6 +1255,28 @@ impl<'a> Verifier<'a> {
                         }
                     }
                     SysArgSlot::Empty => {}
+                    SysArgSlot::StrengthOf { place } => {
+                        if let Err((k, e)) = self.strength_place_ok(f.spec, &f.body, &place) {
+                            self.err_at(None, k, format!("func{}: SysArgs {e}", fid.as_u32()));
+                        }
+                    }
+                }
+            }
+            // `StrengthOf` は `%v` に対応する位置だけ (R-3)。
+            let vpos = fmt
+                .and_then(|fm| self.d.formats.get(fm))
+                .map(|sp| strength_positions(sp, 0))
+                .unwrap_or_default();
+            for (i, a) in args.iter().enumerate() {
+                if matches!(a, SysArgSlot::StrengthOf { .. }) && !vpos.contains(&i) {
+                    self.err_at(
+                        None,
+                        VerifyErrorKind::SysArgKind,
+                        format!(
+                            "func{}: SysArgs argument {i} is StrengthOf but not a %v argument",
+                            fid.as_u32()
+                        ),
+                    );
                 }
             }
             if !f.params.is_empty() || f.ret.is_some() {
@@ -1548,6 +1705,7 @@ impl<'a> Verifier<'a> {
         rule: &ArgRule,
         noop: bool,
         args: &[SysArg],
+        vpos: &[usize],
     ) -> Vec<Option<VType>> {
         use VerifyErrorKind as K;
         let mut tys = Vec::with_capacity(args.len());
@@ -1624,6 +1782,15 @@ impl<'a> Verifier<'a> {
                 SysArg::Empty => {
                     if !(noop || kind == Some(ArgKind::Formatted)) {
                         bad(self, "empty");
+                    }
+                    None
+                }
+                SysArg::StrengthOf { place } => {
+                    if !vpos.contains(&i) {
+                        bad(self, "StrengthOf (only a %v argument)");
+                    }
+                    if let Err((k, e)) = self.strength_place_ok(cx.spec, cx.body(), place) {
+                        self.err_at(Some(cx), k, format!("{name}: argument {i}: {e}"));
                     }
                     None
                 }
@@ -1753,6 +1920,7 @@ impl<'a> Verifier<'a> {
                 if cx.is_sysargs() {
                     self.check_sysargs_store(cx, dst.slot);
                 }
+                self.check_drive_store(cx, dst);
                 let dt = self.sig_ty(cx, dst, false);
                 let st = self.operand_ty(cx, src, false);
                 self.expect_shape(cx, "Store", st, dt);
@@ -1813,7 +1981,16 @@ impl<'a> Verifier<'a> {
                     return;
                 };
                 let noop = info.support == Support::NoOp;
-                self.check_sys_args(cx, info.name, &info.args, noop, sargs);
+                let vpos = match (fmt, info.args.format_start()) {
+                    (Some(f), Some(start)) => self
+                        .d
+                        .formats
+                        .get(*f)
+                        .map(|sp| strength_positions(sp, start))
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                self.check_sys_args(cx, info.name, &info.args, noop, sargs, &vpos);
                 self.check_sys_fmt(cx, *id, *fmt, sargs);
             }
             Inst::SysFunc { id, dst, args } => {
@@ -1829,7 +2006,7 @@ impl<'a> Verifier<'a> {
                     );
                     return;
                 };
-                let tys = self.check_sys_args(cx, info.name, &info.args, false, sargs);
+                let tys = self.check_sys_args(cx, info.name, &info.args, false, sargs, &[]);
                 let dt = self.place_ty(cx, dst);
                 let arg0 = tys.first().copied().flatten();
                 if tys.is_empty() || arg0.is_some() {
@@ -1878,6 +2055,33 @@ impl<'a> Verifier<'a> {
                         }
                     }
                 }
+            }
+            Inst::DriveDelayed { dst, src, delay } => self.check_drive_delayed(cx, dst, src, delay),
+            Inst::Force { site, src } => {
+                self.check_override_inst(cx, *site, Some(OverrideKind::Force), Some(src))
+            }
+            Inst::Release { site } => {
+                self.check_override_inst(cx, *site, Some(OverrideKind::Force), None)
+            }
+            Inst::ProcAssign { site, src } => {
+                self.check_override_inst(cx, *site, Some(OverrideKind::Assign), Some(src))
+            }
+            Inst::Deassign { site } => {
+                self.check_override_inst(cx, *site, Some(OverrideKind::Assign), None)
+            }
+            Inst::OverrideWrite { site, src } => {
+                if !matches!(cx.role, BodyRole::Proc(ProcKind::Override { site: s }) if s == *site)
+                {
+                    self.err_at(
+                        Some(cx),
+                        K::MisplacedOverrideWrite,
+                        format!(
+                            "OverrideWrite site{} outside the ProcKind::Override body of that site",
+                            site.as_u32()
+                        ),
+                    );
+                }
+                self.check_override_inst(cx, *site, None, Some(src));
             }
         }
     }

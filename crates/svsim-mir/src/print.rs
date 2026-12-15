@@ -20,9 +20,11 @@ use svsim_common::{Interner, Symbol};
 use crate::fmt::{FmtItem, FormatSpec};
 use crate::ir::{
     AutoPlace, BitSel, Body, CallTarget, Func, FuncKind, InitAction, Inst, InstTarget, MirDesign,
-    Operand, Place, Proc, ProcKind, ScopeRef, Sel, SigPlace, SmallArgs, StrRange, SysArg,
-    SysArgRange, SysArgSlot, Terminator,
+    Operand, OverrideSite, Place, Proc, ProcKind, ScopeRef, Sel, SigPlace, SmallArgs, StrRange,
+    SysArg, SysArgRange, SysArgSlot, Terminator,
 };
+use crate::net::{DelaySpec, GateOut, NetTable, ResMode, SlotFormat, StoreKind};
+use svsim_logic::strength::DriveStrength;
 
 /// 表示の文脈。
 struct P<'a> {
@@ -60,6 +62,10 @@ pub fn print_design(d: &MirDesign, names: Option<&Interner>) -> String {
             s.timescale.precision.to_unit_string(),
             s.root_scope.as_u32()
         );
+        // 上書きの位置 (M2-T3a。あるときだけ)。
+        for (k, site) in s.overrides.iter_enumerated() {
+            let _ = writeln!(o, "  override{} {}", k.as_u32(), override_text(site));
+        }
     }
     for (i, s) in d.scopes.iter_enumerated() {
         let name = s.name.map(|n| p.sym(n)).unwrap_or_else(|| "-".into());
@@ -118,6 +124,19 @@ pub fn print_design(d: &MirDesign, names: Option<&Interner>) -> String {
                 extra.push_str(&format!(":{}", decl_text(dc)));
             }
         }
+        // 書き込みの扱いとネットの情報 (M2-T3a。既定でないときだけ。M1 の表示を変えない)。
+        match s.store {
+            StoreKind::Plain => {}
+            StoreKind::DriverSlot(k) => extra.push_str(&format!(" store=slot{}", k.as_u32())),
+            StoreKind::Unit => extra.push_str(" store=unit"),
+            StoreKind::Overridable => extra.push_str(" store=overridable"),
+        }
+        if let Some(n) = &s.net {
+            extra.push_str(&format!(" net={}", n.kind.keyword()));
+            if n.segs.start != n.segs.end {
+                extra.push_str(&format!(" segs={}..{}", n.segs.start, n.segs.end));
+            }
+        }
         let _ = writeln!(
             p.out,
             "sig{} {name} {:?} {}{arr} @{} inst{}{extra}",
@@ -163,6 +182,9 @@ pub fn print_design(d: &MirDesign, names: Option<&Interner>) -> String {
                 )
             }
         };
+    }
+    if !d.nets.is_empty() {
+        print_nets(&mut p.out, d);
     }
     for (i, pi) in d.proc_insts.iter_enumerated() {
         let _ = writeln!(
@@ -237,6 +259,7 @@ fn print_proc(p: &mut P<'_>, i: u32, proc_: &Proc) {
         ProcKind::ContAssign { sens } => format!("assign sens{}", sens.as_u32()),
         ProcKind::PortConn { sens } => format!("portconn sens{}", sens.as_u32()),
         ProcKind::ForkChild { parent } => format!("forkchild parent={}", code_text(parent)),
+        ProcKind::Override { site } => format!("override site{}", site.as_u32()),
     };
     let _ = writeln!(
         p.out,
@@ -261,6 +284,9 @@ fn print_func(p: &mut P<'_>, i: u32, f: &Func) {
                     SysArgSlot::Str(r) => str_text(&f.body, r),
                     SysArgSlot::Scope(sc) => scope_ref_text(sc),
                     SysArgSlot::Empty => "<empty>".into(),
+                    SysArgSlot::StrengthOf { place } => {
+                        format!("strength {}", sig_text(&f.body, &place))
+                    }
                 })
                 .collect();
             format!(
@@ -427,6 +453,7 @@ fn sys_arg_text(b: &Body, a: &SysArg) -> String {
         SysArg::Empty => "<empty>".into(),
         SysArg::Out(p) => format!("out {}", place_text(b, p)),
         SysArg::Mem(s) => format!("mem s{}", s.as_u32()),
+        SysArg::StrengthOf { place } => format!("strength {}", sig_text(b, place)),
     }
 }
 
@@ -489,6 +516,25 @@ pub fn inst_text(b: &Body, inst: &Inst) -> String {
         ),
         Inst::Strobe { func } => format!("strobe func{}", func.as_u32()),
         Inst::Monitor { func } => format!("monitor func{}", func.as_u32()),
+        Inst::DriveDelayed { dst, src, delay } => format!(
+            "drive {} <- {} #({})",
+            sig_text(b, dst),
+            operand_text(b, src),
+            delay_ops_text(b, delay)
+        ),
+        Inst::Force { site, src } => {
+            format!("force site{} <- {}", site.as_u32(), operand_text(b, src))
+        }
+        Inst::Release { site } => format!("release site{}", site.as_u32()),
+        Inst::ProcAssign { site, src } => {
+            format!("passign site{} <- {}", site.as_u32(), operand_text(b, src))
+        }
+        Inst::Deassign { site } => format!("deassign site{}", site.as_u32()),
+        Inst::OverrideWrite { site, src } => format!(
+            "overridewrite site{} <- {}",
+            site.as_u32(),
+            operand_text(b, src)
+        ),
     }
 }
 
@@ -581,4 +627,286 @@ pub fn term_text(b: &Body, t: &Terminator) -> String {
         }
         Terminator::Halt => "halt".into(),
     }
+}
+
+/// `DriveDelayed` の遅延 (`[rise, fall, turnoff]`。`None` は `-`、末尾の `-` は省く)。
+fn delay_ops_text(b: &Body, d: &[Option<Operand>; 3]) -> String {
+    let mut v: Vec<String> = d
+        .iter()
+        .map(|o| o.map(|o| operand_text(b, &o)).unwrap_or_else(|| "-".into()))
+        .collect();
+    while v.len() > 1 && v.last().is_some_and(|x| x == "-") {
+        v.pop();
+    }
+    v.join(", ")
+}
+
+/// 遅延の定数 (`#(rise, fall[, turnoff])`)。
+fn delay_text(d: &DelaySpec) -> String {
+    match d.turnoff {
+        Some(t) => format!("#({}, {}, {t})", d.rise, d.fall),
+        None => format!("#({}, {})", d.rise, d.fall),
+    }
+}
+
+/// 駆動強度 (`(St0,Pu1)`)。
+fn strength_text(s: DriveStrength) -> String {
+    format!("({}0,{}1)", s.s0.abbrev(), s.s1.abbrev())
+}
+
+fn elem_text(e: Option<u64>) -> String {
+    e.map(|e| format!("[#{e}]")).unwrap_or_default()
+}
+
+/// 上書きの位置 1 個 (`Force targets=[s0, s1[0 +: 4]] body=proc3 sens=sens2`)。
+fn override_text(site: &OverrideSite) -> String {
+    let targets: Vec<String> = site
+        .targets
+        .iter()
+        .map(|t| {
+            let mut out = format!("s{}", t.slot.as_u32());
+            if let Some(r) = t.sel.elem {
+                let idx: Vec<String> = match r.get(&site.args) {
+                    Some(ops) => ops
+                        .iter()
+                        .map(|o| match o {
+                            Operand::Const(c) => format!("c{}", c.as_u32()),
+                            _ => "<non-const>".into(),
+                        })
+                        .collect(),
+                    None => vec!["<bad range>".into()],
+                };
+                let _ = write!(out, "[{}]", idx.join("]["));
+            }
+            match t.sel.bits {
+                BitSel::All => {}
+                BitSel::Const { lo, width } => {
+                    let _ = write!(out, "[{lo} +: {width}]");
+                }
+                BitSel::Dyn { lo, width } => {
+                    let _ = write!(out, "[t{} +: {width}]", lo.as_u32());
+                }
+            }
+            out
+        })
+        .collect();
+    format!(
+        "{:?} targets=[{}] body={} sens={}",
+        site.kind,
+        targets.join(", "),
+        site.body
+            .map(|p| format!("proc{}", p.as_u32()))
+            .unwrap_or_else(|| "-".into()),
+        site.sens
+            .map(|x| format!("sens{}", x.as_u32()))
+            .unwrap_or_else(|| "-".into())
+    )
+}
+
+/// ネットの表 (M2-T3a)。単位・枠・信号の範囲・ゲート・網・感度の表の順。
+fn print_nets(o: &mut String, d: &MirDesign) {
+    let n: &NetTable = &d.nets;
+    for (u, unit) in n.units.iter_enumerated() {
+        let mode = match unit.mode {
+            ResMode::Res4 { s } => format!("res4({})", s.abbrev()),
+            ResMode::Strength => "strength".into(),
+        };
+        let members: Vec<String> = n
+            .members
+            .get(unit.members.start as usize..unit.members.end as usize)
+            .map(|ms| {
+                ms.iter()
+                    .map(|m| format!("sig{}{}@{}", m.sig.as_u32(), elem_text(m.elem), m.bit_lo))
+                    .collect()
+            })
+            .unwrap_or_else(|| vec!["<bad range>".into()]);
+        let taps: Vec<String> = n
+            .taps
+            .get(unit.taps.start as usize..unit.taps.end as usize)
+            .map(|ts| {
+                ts.iter()
+                    .map(|t| format!("slot{}@{}", t.slot.as_u32(), t.slot_bit_lo))
+                    .collect()
+            })
+            .unwrap_or_else(|| vec!["<bad range>".into()]);
+        let mut extra = String::new();
+        if let Some(off) = unit.strength_off {
+            let _ = write!(extra, " splane=@{}", off.0);
+        }
+        if let Some(dl) = &unit.delay {
+            let _ = write!(extra, " delay={}", delay_text(dl));
+        }
+        if let Some(dc) = unit.decay {
+            let _ = write!(extra, " decay={dc}");
+        }
+        if let Some(c) = unit.comp {
+            let _ = write!(extra, " comp{}", c.as_u32());
+        }
+        let _ = writeln!(
+            o,
+            "unit{} {} {mode} width={} members=[{}] taps=[{}]{extra}",
+            u.as_u32(),
+            unit.kind.name(),
+            unit.width,
+            members.join(", "),
+            taps.join(", ")
+        );
+    }
+    for (k, sl) in n.slots.iter_enumerated() {
+        let fmt = match sl.format {
+            SlotFormat::Value4 => "value4",
+            SlotFormat::Strength => "strength",
+        };
+        let mut extra = String::new();
+        if let Some(off) = sl.strength_off {
+            let _ = write!(extra, " splane=@{}", off.0);
+        }
+        if let Some(dr) = sl.driver {
+            let _ = write!(extra, " driver{}", dr.as_u32());
+        }
+        if let Some(c) = sl.constant {
+            let _ = write!(extra, " const=c{}", c.as_u32());
+        }
+        let _ = writeln!(
+            o,
+            "slot{} sig{} -> sig{}{} {fmt} {}{extra}",
+            k.as_u32(),
+            sl.sig.as_u32(),
+            sl.target.as_u32(),
+            elem_text(sl.elem),
+            strength_text(sl.strength)
+        );
+    }
+    for (sid, s) in d.signals.iter_enumerated() {
+        let Some(net) = &s.net else { continue };
+        for g in n.segs_of(&net.segs) {
+            let _ = writeln!(
+                o,
+                "seg sig{}{} [{} +: {}] = unit{}[{} +: {}]",
+                sid.as_u32(),
+                elem_text(g.elem),
+                g.sig_bit_lo,
+                g.width,
+                g.unit.as_u32(),
+                g.unit_bit_lo,
+                g.width
+            );
+        }
+    }
+    for (g, gi) in n.gates.iter_enumerated() {
+        let pins: Vec<String> = n
+            .gate_pins
+            .get(gi.pins.start as usize..gi.pins.end as usize)
+            .map(|ps| {
+                ps.iter()
+                    .map(|pin| {
+                        let mut t = format!(
+                            "sig{}{}[{}]",
+                            pin.sig.as_u32(),
+                            elem_text(pin.elem),
+                            pin.bit
+                        );
+                        match pin.out {
+                            None => {}
+                            Some(GateOut::Direct) => t.push_str(" out=direct"),
+                            Some(GateOut::Slot(k)) => {
+                                let _ = write!(t, " out=slot{}", k.as_u32());
+                            }
+                        }
+                        if pin.reads_strength {
+                            t.push_str(" strength");
+                        }
+                        t
+                    })
+                    .collect()
+            })
+            .unwrap_or_else(|| vec!["<bad range>".into()]);
+        let _ = writeln!(
+            o,
+            "gate{} {} {}{} inst{} pins=[{}]",
+            g.as_u32(),
+            gi.kind.name(),
+            strength_text(gi.strength),
+            gi.delay
+                .map(|dl| format!(" {}", delay_text(&dl)))
+                .unwrap_or_default(),
+            gi.inst.as_u32(),
+            pins.join(", ")
+        );
+    }
+    for (c, comp) in n.comps.iter_enumerated() {
+        let nodes: Vec<String> = n
+            .comp_nodes
+            .get(comp.nodes.start as usize..comp.nodes.end as usize)
+            .map(|ns| {
+                ns.iter()
+                    .map(|x| format!("unit{}.{}", x.unit.as_u32(), x.bit))
+                    .collect()
+            })
+            .unwrap_or_else(|| vec!["<bad range>".into()]);
+        let sws: Vec<String> = n
+            .switches
+            .get(comp.switches.start as usize..comp.switches.end as usize)
+            .map(|ss| {
+                ss.iter()
+                    .map(|w| {
+                        let ctl = w
+                            .ctl
+                            .map(|c| {
+                                format!(
+                                    " ctl=sig{}{}[{}]",
+                                    c.sig.as_u32(),
+                                    elem_text(c.elem),
+                                    c.bit
+                                )
+                            })
+                            .unwrap_or_default();
+                        format!(
+                            "{} n{} n{}{ctl} inst{}",
+                            w.kind.name(),
+                            w.a,
+                            w.b,
+                            w.inst.as_u32()
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_else(|| vec!["<bad range>".into()]);
+        let _ = writeln!(
+            o,
+            "comp{} nodes=[{}] switches=[{}]",
+            c.as_u32(),
+            nodes.join(", "),
+            sws.join("; ")
+        );
+    }
+    let csr = |o: &mut String, name: &str, starts: &[u32], items: &[String]| {
+        for w in 0..starts.len().saturating_sub(1) {
+            let (a, b) = (starts[w] as usize, starts[w + 1] as usize);
+            if a < b && b <= items.len() {
+                let _ = writeln!(o, "{name} sig{w} [{}]", items[a..b].join(", "));
+            }
+        }
+    };
+    let gs: Vec<String> = n
+        .gate_sens
+        .items
+        .iter()
+        .map(|g| format!("gate{}", g.as_u32()))
+        .collect();
+    csr(o, "gate_sens", &n.gate_sens.starts, &gs);
+    let gss: Vec<String> = n
+        .gate_strength_sens
+        .items
+        .iter()
+        .map(|g| format!("gate{}", g.as_u32()))
+        .collect();
+    csr(o, "gate_strength_sens", &n.gate_strength_sens.starts, &gss);
+    let cs: Vec<String> = n
+        .comp_sens
+        .items
+        .iter()
+        .map(|c| format!("comp{}", c.as_u32()))
+        .collect();
+    csr(o, "comp_sens", &n.comp_sens.starts, &cs);
 }

@@ -347,6 +347,7 @@ fn proc_insts_order_and_static_sens() {
                 ProcKind::Initial => "init",
                 ProcKind::Always => "always",
                 ProcKind::ForkChild { .. } => "fork",
+                ProcKind::Override { .. } => "override",
             };
             (g.e().insts[pi.inst].hier_name.clone(), k)
         })

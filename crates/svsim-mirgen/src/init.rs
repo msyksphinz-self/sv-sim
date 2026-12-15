@@ -24,8 +24,13 @@ pub fn fill_of(kind: SignalKind, ty: VType, has_driver: bool) -> Option<InitFill
         return None;
     }
     match kind {
-        SignalKind::Net if !has_driver => Some(InitFill::Z),
-        SignalKind::Net | SignalKind::Var | SignalKind::SubrStatic => Some(InitFill::X),
+        SignalKind::Net | SignalKind::Hidden if !has_driver => Some(InitFill::Z),
+        // ドライバの枠はプロセス・ゲートのドライバなら X (plan M2 §4.12。定数のドライバは M2-T14a)。
+        SignalKind::Net
+        | SignalKind::Hidden
+        | SignalKind::Var
+        | SignalKind::SubrStatic
+        | SignalKind::DriverSlot => Some(InitFill::X),
         SignalKind::Event => None,
     }
 }

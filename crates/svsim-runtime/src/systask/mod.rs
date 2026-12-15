@@ -777,6 +777,19 @@ fn eval_and_emit<B: Backend + ?Sized>(
             ),
         });
     };
+    // M2-T3a: `%v` の強度付きの引数 (`SysArgSlot::StrengthOf`) の書式化は M2-T16a で実装する
+    // (それまで mirgen は作らない)。黙って誤った値を出さないよう明示的なエラーにする。
+    if args
+        .iter()
+        .any(|a| matches!(a, SysArgSlot::StrengthOf { .. }))
+    {
+        return Err(RuntimeError::Other {
+            code: crate::codes::RT0009,
+            message: "%v with a strength argument (SysArgSlot::StrengthOf) is not implemented yet \
+                      (M2-T16a)"
+                .into(),
+        });
+    }
     let frame = cx.alloc_frame(&func.body.frame, FrameRef::NONE)?;
     cx.frames_mut().init_autos(frame, &func.body.autos);
     let outcome = match backend.run_func(f, inst, frame, cx) {
@@ -836,6 +849,8 @@ fn eval_and_emit<B: Backend + ?Sized>(
                 scope: sc.scope,
             },
             SysArgSlot::Empty => SysArgValue::Empty,
+            // 上で明示的なエラーにした (M2-T16a で実装)。
+            SysArgSlot::StrengthOf { .. } => SysArgValue::Empty,
         })
         .collect();
     display(cx, *sys, inst, func.scope, *fmt, &argv)?;

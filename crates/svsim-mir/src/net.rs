@@ -1,0 +1,813 @@
+//! ネットの表 (plan M2 §4.1〜§4.3、§4.6、§4.7、§4.9〜§4.11。M2-T3a)。
+//!
+//! 多重ドライバや特殊な種別のネット (のビット範囲・要素) は**解決単位** ([`NetUnit`]) にまとめ、
+//! 各ドライバは自分専用の**ドライバの枠** ([`DriverSlot`]。対象のネットと同じ形の隠れた信号) に書く。
+//! 枠が変わったら runtime が書かれたビットの単位を解き、結果を単位のメンバ (ネットの格納) に書く。
+//! 読む側は M1 と同じくネットの格納を 4 値で読む。
+//!
+//! # インスタンスごとの表と特殊化ごとの表 (R-8)
+//! [`NetTable`] は**インスタンスごとの実体**の表だけを持つ: `units` / `members` / `taps` / `slots` /
+//! `sig_segs` / `gates` / `gate_pins` / `comps` / `switches` / `comp_nodes` (と、それらから引く感度の表
+//! `gate_sens` / `gate_strength_sens` / `comp_sens`)。特殊化で共有する本体の命令から指す表
+//! (上書きの位置 [`crate::ir::OverrideSite`]、M2b の disable の領域) はここに置かず、
+//! `SpecInfo.overrides` (と M2b の `Body.regions`) に置く。
+//!
+//! # 粒度 (R-7)
+//! 単位はネット (ポートコラプスの後の実体) の**ビット範囲ごと**、unpacked 配列のネットは**要素ごと**
+//! (要素の中はさらにビット範囲ごと)。単位で管理しない範囲は M1 と同じくドライバが直接書く。
+//! 信号のどのビット範囲が単位で管理されるかは [`SigSeg`] (信号ごとに [`NetSigInfo::segs`] の範囲) で表す。
+//!
+//! # 単位とメンバ・タップの形 (検証器が確かめる)
+//! - メンバ ([`UnitMember`]) は**それぞれが単位の全ビット** `[0, width)` を覆う: 単位のビット `i` は
+//!   各メンバの信号 (の要素) のビット `bit_lo + i`。静的な別名 (§4.5 の 2) で別々の信号の一部どうしを
+//!   つなぐ場合、mirgen は全メンバが単位の全幅を覆うように単位を分ける。
+//! - タップ ([`UnitTap`]) の枠は対象のネットの影なので、タップ `(slot, slot_bit_lo)` には
+//!   `(slots[slot].target, slots[slot].elem, slot_bit_lo)` のメンバが必ずある
+//!   (枠のビット `b` = 対象のビット `b`)。runtime は「枠 → 対象の信号の `sig_segs` → 単位」で
+//!   書かれたビットの単位を引ける。
+//! - スイッチ網に入った単位 (`comp: Some(c)`) は、**全ビット**が網 `c` の節点 ([`CompNode`]) になる
+//!   (網は連結でなくてよい。単位の一部のビットだけが別の連結成分に属する場合、mirgen はそれらを 1 つの網に
+//!   まとめる)。
+
+use std::marker::PhantomData;
+use std::ops::Range;
+
+use svsim_common::source::Span;
+use svsim_common::{Idx, IndexVec, WordOffset};
+use svsim_logic::strength::{DriveStrength, GateFn, Strength, WiredKind};
+
+use crate::ids::{CompId, ConstRef, DriverId, DrvSlotId, GateId, InstId, SignalId, UnitId};
+
+// ---------------------------------------------------------------------------------------------
+// 信号の側の情報
+// ---------------------------------------------------------------------------------------------
+
+/// 信号の書き込みの扱い (plan M2 §4.1。信号ごと = インスタンスごと)。
+///
+/// M5 の JIT がインラインで書けるのは [`StoreKind::Plain`] の信号だけで、それ以外は runtime の
+/// `store` を呼ぶ。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum StoreKind {
+    /// 特別な扱いなし (M1 と同じ)。
+    #[default]
+    Plain,
+    /// ドライバの枠 ([`crate::ir::SignalKind::DriverSlot`] の信号)。書いたら runtime が、書いたビットの
+    /// 単位を解く (§4.4 の 1)。
+    DriverSlot(DrvSlotId),
+    /// 単位で管理するビット範囲 ([`NetSigInfo::segs`] が空でない) を持つ信号。単位のビットを書くのは
+    /// runtime の解決だけ (本体の `Store` が書くのは、単位で管理しない直接のビットだけ)。
+    Unit,
+    /// `force`/`assign` の対象 (§5.1)。単位のビット範囲を持ってもよい (`force` の対象のネットは
+    /// §4.2 の 6 で単位になる)。runtime は本体の `Store`・NBA の反映・解決の結果の書き込みのたびに
+    /// 上書きの状態を確かめる。
+    Overridable,
+}
+
+/// ネットの種別 (§6.6、§6.7、Table 6-1)。M1 の `SignalKind::Net` の信号の宣言の種別。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum NetKind {
+    /// `wire`
+    Wire,
+    /// `tri`
+    Tri,
+    /// `wand`
+    Wand,
+    /// `wor`
+    Wor,
+    /// `triand`
+    Triand,
+    /// `trior`
+    Trior,
+    /// `tri0`
+    Tri0,
+    /// `tri1`
+    Tri1,
+    /// `trireg`
+    Trireg,
+    /// `supply0`
+    Supply0,
+    /// `supply1`
+    Supply1,
+    /// `uwire` (§6.6.2 推定)
+    Uwire,
+}
+
+impl NetKind {
+    /// キーワードの綴り。
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            NetKind::Wire => "wire",
+            NetKind::Tri => "tri",
+            NetKind::Wand => "wand",
+            NetKind::Wor => "wor",
+            NetKind::Triand => "triand",
+            NetKind::Trior => "trior",
+            NetKind::Tri0 => "tri0",
+            NetKind::Tri1 => "tri1",
+            NetKind::Trireg => "trireg",
+            NetKind::Supply0 => "supply0",
+            NetKind::Supply1 => "supply1",
+            NetKind::Uwire => "uwire",
+        }
+    }
+}
+
+/// ネットの信号の情報 (plan M2 §4.1)。M1 の信号は `None` (= 単位で管理する範囲なし)。
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct NetSigInfo {
+    /// 宣言の種別 (§3.3)。単位の解決の種別は [`NetUnit::kind`] (ネット型の違う接続では構成員の種別から
+    /// 決まる。§4.5 の D-3)。
+    pub kind: NetKind,
+    /// [`NetTable::sig_segs`] の範囲 (単位で管理するビット範囲。無ければ空)。範囲の中は
+    /// `(elem, sig_bit_lo)` の昇順で重ならない。
+    pub segs: Range<u32>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// 解決単位
+// ---------------------------------------------------------------------------------------------
+
+/// 単位の解決の種別 (§3.3)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ResKind {
+    /// `wire`/`tri`/`uwire` (Table 6-2)。
+    Wire,
+    /// `wand`/`triand` (Table 6-3、§28.12.4)。
+    Wand,
+    /// `wor`/`trior` (Table 6-4)。
+    Wor,
+    /// `tri0`: 暗黙のドライバ `Pu0` (§28.15.1 推定、Table 6-5)。
+    Tri0,
+    /// `tri1`: 暗黙のドライバ `Pu1` (Table 6-6)。
+    Tri1,
+    /// `trireg` (§6.6.4 推定、§28.15.2 推定。plan M2 §4.7)。`charge` は電荷強度
+    /// (`small`/`medium`/`large`。既定は `medium`)。
+    Trireg {
+        /// 電荷強度。
+        charge: Strength,
+    },
+    /// `supply0`: 暗黙のドライバ `Su0` (§28.15.3 推定)。
+    Supply0,
+    /// `supply1`: 暗黙のドライバ `Su1`。
+    Supply1,
+}
+
+impl ResKind {
+    /// 組み合わせに使う配線の種類 (§3.2)。
+    pub const fn wired(self) -> WiredKind {
+        match self {
+            ResKind::Wand => WiredKind::Wand,
+            ResKind::Wor => WiredKind::Wor,
+            _ => WiredKind::Wire,
+        }
+    }
+
+    /// 表示用の名前。
+    pub fn name(self) -> String {
+        match self {
+            ResKind::Wire => "wire".into(),
+            ResKind::Wand => "wand".into(),
+            ResKind::Wor => "wor".into(),
+            ResKind::Tri0 => "tri0".into(),
+            ResKind::Tri1 => "tri1".into(),
+            ResKind::Trireg { charge } => format!("trireg({})", charge.abbrev()),
+            ResKind::Supply0 => "supply0".into(),
+            ResKind::Supply1 => "supply1".into(),
+        }
+    }
+}
+
+/// 単位の解き方 (§3.4)。決めるのは mirgen (M2-T14a)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ResMode {
+    /// 4 値のワード並列の解決 (`svsim_logic::ops::resolve`)。全ドライバの駆動強度が同じ `(s, s)` で、
+    /// 曖昧な出力 (bufif・MOS) のドライバ・スイッチ網・`supply*` を含まないとき。
+    ///
+    /// 単位のビットの強度 (`strength_of`、MOS の入力、`%v`) は「4 値 + `s`」(`from_logic(v, (s, s))`)。
+    /// `tri0`/`tri1` で z が 0/1 になったビットは `Pu0`/`Pu1`。**`trireg` で z (電荷保持) のビットは
+    /// 電荷強度** ([`ResKind::Trireg`] の `charge`) で読む (test-plan Q-7 のマネージャ回答: plan §4.7 を正とし
+    /// §3.4 の「4 値 + s」の例外とする)。
+    /// `tri0`/`tri1` は `s >= strong` のときだけ (検証器が確かめる)。
+    Res4 {
+        /// 全ドライバの共通の強度。
+        s: Strength,
+    },
+    /// 強度付きの解決 (`svsim_logic::strength::resolve_strength`)。単位ごとに強度の面
+    /// ([`NetUnit::strength_off`]) を持つ。
+    Strength,
+}
+
+/// 解決単位 (plan M2 §4.1)。
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct NetUnit {
+    /// 解決の種別。
+    pub kind: ResKind,
+    /// 解き方。
+    pub mode: ResMode,
+    /// 単位のビット数 (1 以上。配列のネットなら要素の幅以下)。
+    pub width: u32,
+    /// [`NetTable::members`] の範囲 (1 個以上)。各メンバが単位の全ビットを覆う (モジュールの doc)。
+    pub members: Range<u32>,
+    /// [`NetTable::taps`] の範囲 (寄与するドライバの枠。`(slot, slot_bit_lo)` の昇順)。空でもよい
+    /// (`tri0`/`supply*` の暗黙のドライバだけ、または未駆動の `inout` の別名)。
+    pub taps: Range<u32>,
+    /// [`ResMode::Strength`] の強度の面 (アリーナ、1 ビット 1 バイトの `SVal` を 1 ワードに 8 個。
+    /// `width.div_ceil(8)` ワード)。`Strength` なら必ず `Some`、`Res4` なら `None`。
+    pub strength_off: Option<WordOffset>,
+    /// ネットの遅延 (§4.11、刻み)。
+    pub delay: Option<DelaySpec>,
+    /// `trireg` の減衰時間 (刻み。§4.7)。`Trireg` の単位だけ。
+    pub decay: Option<u64>,
+    /// スイッチ網に入っていれば、その網 (§4.9)。`Strength` の単位だけ。
+    pub comp: Option<CompId>,
+    /// 位置 (ネットの宣言)。
+    pub span: Span,
+}
+
+/// 単位のメンバ: 単位のビット `[0, width)` = 信号 `sig` (の要素 `elem`) のビット
+/// `[bit_lo, bit_lo + width)`。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct UnitMember {
+    /// 信号 (ネットの格納)。
+    pub sig: SignalId,
+    /// unpacked 配列のネットなら要素の通し番号 ([`crate::layout::ArrayLayout::elem_offset_linear`])。
+    pub elem: Option<u64>,
+    /// 先頭のビット。
+    pub bit_lo: u32,
+}
+
+/// 単位に寄与するドライバの枠: 枠のビット `[slot_bit_lo, slot_bit_lo + width)` が単位のビット
+/// `[0, width)` に寄与する。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct UnitTap {
+    /// 枠。
+    pub slot: DrvSlotId,
+    /// 枠の中の先頭のビット。
+    pub slot_bit_lo: u32,
+}
+
+/// 信号のビット範囲 → 単位 (R-7 (c))。信号のビット `[sig_bit_lo, sig_bit_lo + width)` (要素 `elem`) が
+/// 単位のビット `[unit_bit_lo, unit_bit_lo + width)`。単位で管理する範囲だけを持つ。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SigSeg {
+    /// 単位。
+    pub unit: UnitId,
+    /// unpacked 配列のネットなら要素の通し番号。
+    pub elem: Option<u64>,
+    /// 信号の中の先頭のビット。
+    pub sig_bit_lo: u32,
+    /// 単位の中の先頭のビット。
+    pub unit_bit_lo: u32,
+    /// 幅 (1 以上)。
+    pub width: u32,
+}
+
+// ---------------------------------------------------------------------------------------------
+// ドライバの枠
+// ---------------------------------------------------------------------------------------------
+
+/// ドライバの枠の値の形 (plan M2 §4.1)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SlotFormat {
+    /// 4 値 + 静的な強度 ([`DriverSlot::strength`])。強度付きの値は `from_logic(v, strength)`。
+    /// 連続代入・ポート接続・n 入力ゲートと buf/not の出力。
+    Value4,
+    /// 1 ビット 1 バイトの `SVal` ([`DriverSlot::strength_off`] の面)。曖昧な値を出すゲート
+    /// (bufif/notif/MOS/cmos) と pull (§4.6)。枠の信号 ([`DriverSlot::sig`]) の 4 値の面には `to_logic` の
+    /// 値を置く (表示・デバッグ用。解決は強度の面だけを読む)。
+    Strength,
+}
+
+/// ドライバの枠 (plan M2 §4.1)。**対象 (スカラ・packed のネットはネット全体、配列のネットは駆動する
+/// 要素 1 個) の影**。初期値は X (プロセス・ゲートのドライバ) か定数 (§4.12) で、ドライバが書かない
+/// ビットは Z。
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct DriverSlot {
+    /// 格納 ([`crate::ir::SignalKind::DriverSlot`] の信号。対象のネットの要素と同じ型、配列でない。
+    /// `store` は `StoreKind::DriverSlot(この番号)`)。
+    pub sig: SignalId,
+    /// 駆動するネット。
+    pub target: SignalId,
+    /// 配列のネットなら、駆動する要素の通し番号 (R-7)。
+    pub elem: Option<u64>,
+    /// 値の形。
+    pub format: SlotFormat,
+    /// 駆動強度 (`Value4` の静的な強度。`Strength` の枠では由来の記録だけ)。`(highz0, highz1)` は不正。
+    pub strength: DriveStrength,
+    /// [`SlotFormat::Strength`] の強度の面 (アリーナ、1 ビット 1 バイト、枠の幅の `div_ceil(8)` ワード)。
+    /// `Strength` なら必ず `Some`、`Value4` なら `None`。
+    ///
+    /// plan M2 §4.1 の `DriverSlot` に無い欄 (M2-T3a で追加): bufif の制御 x の出力 `StL` 等は
+    /// 「4 値 + 静的な強度」で表せないため。
+    pub strength_off: Option<WordOffset>,
+    /// 由来 (M4 の `why` 用)。
+    pub driver: Option<DriverId>,
+    /// 定数のドライバ (`pullup`/`pulldown`、§4.6) の値 (枠の信号と同じ型)。強度付きの値は
+    /// `from_logic(定数, strength)`。
+    pub constant: Option<ConstRef>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// ゲート
+// ---------------------------------------------------------------------------------------------
+
+/// ゲートの種類 (§28.4〜§28.7、§28.9)。`pullup`/`pulldown` は定数のドライバ (§4.6)、`tran` 系は網の辺
+/// (§4.9) なので、ここには無い。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum GateKind {
+    /// n 入力ゲート (`and`/`nand`/`or`/`nor`/`xor`/`xnor`。§28.4)。出力 1 個、入力 1 個以上。
+    Nary(GateFn),
+    /// `buf`/`not` (`inv`。§28.5)。出力 1 個以上、入力 1 個。
+    Buf {
+        /// `not` なら真。
+        inv: bool,
+    },
+    /// `bufif0/1`/`notif0/1` (§28.6)。出力 1 個、入力 2 個 (データ、制御)。
+    Bufif {
+        /// `notif` なら真。
+        inv: bool,
+        /// 制御が 1 で有効 (`bufif1`/`notif1`) なら真。
+        ctl_high: bool,
+    },
+    /// `nmos`/`pmos`/`rnmos`/`rpmos` (§28.7)。出力 1 個、入力 2 個 (データ、制御)。データは強度付きで読む。
+    Mos {
+        /// `nmos`/`rnmos` なら真。
+        ctl_high: bool,
+        /// `r` 付きなら真 (§28.14)。
+        resistive: bool,
+    },
+    /// `cmos`/`rcmos` (§28.9)。出力 1 個、入力 3 個 (データ、n 制御、p 制御)。データは強度付きで読む。
+    Cmos {
+        /// `rcmos` なら真。
+        resistive: bool,
+    },
+}
+
+impl GateKind {
+    /// 出力が z/L/H になりうる (曖昧な値を出す) ゲートか (bufif/notif/MOS/cmos)。出力は
+    /// [`SlotFormat::Strength`] の枠に書く (§4.2 の 3、§4.10)。
+    pub const fn ambiguous_output(self) -> bool {
+        matches!(
+            self,
+            GateKind::Bufif { .. } | GateKind::Mos { .. } | GateKind::Cmos { .. }
+        )
+    }
+
+    /// 入力のうち強度付きで読むものの番号 (入力の中の番号。MOS/cmos のデータ = 0)。
+    pub const fn strength_input(self) -> Option<usize> {
+        match self {
+            GateKind::Mos { .. } | GateKind::Cmos { .. } => Some(0),
+            _ => None,
+        }
+    }
+
+    /// 表示用の名前 (キーワード)。
+    pub fn name(self) -> &'static str {
+        match self {
+            GateKind::Nary(f) => match f {
+                GateFn::And => "and",
+                GateFn::Nand => "nand",
+                GateFn::Or => "or",
+                GateFn::Nor => "nor",
+                GateFn::Xor => "xor",
+                GateFn::Xnor => "xnor",
+            },
+            GateKind::Buf { inv: false } => "buf",
+            GateKind::Buf { inv: true } => "not",
+            GateKind::Bufif {
+                inv: false,
+                ctl_high: true,
+            } => "bufif1",
+            GateKind::Bufif {
+                inv: false,
+                ctl_high: false,
+            } => "bufif0",
+            GateKind::Bufif {
+                inv: true,
+                ctl_high: true,
+            } => "notif1",
+            GateKind::Bufif {
+                inv: true,
+                ctl_high: false,
+            } => "notif0",
+            GateKind::Mos {
+                ctl_high: true,
+                resistive: false,
+            } => "nmos",
+            GateKind::Mos {
+                ctl_high: false,
+                resistive: false,
+            } => "pmos",
+            GateKind::Mos {
+                ctl_high: true,
+                resistive: true,
+            } => "rnmos",
+            GateKind::Mos {
+                ctl_high: false,
+                resistive: true,
+            } => "rpmos",
+            GateKind::Cmos { resistive: false } => "cmos",
+            GateKind::Cmos { resistive: true } => "rcmos",
+        }
+    }
+}
+
+/// ゲートの実体 (インスタンスごと。MIR の本体を作らない。plan M2 §4.10)。
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct GateInfo {
+    /// 種類。
+    pub kind: GateKind,
+    /// [`NetTable::gate_pins`] の範囲 (出力 → 入力の順。出力は先頭に 1 個以上)。
+    pub pins: Range<u32>,
+    /// 駆動強度 (§28.3.2 推定。既定 `(strong0, strong1)`)。
+    pub strength: DriveStrength,
+    /// 遅延 (§28.16、刻み。定数だけ)。
+    pub delay: Option<DelaySpec>,
+    /// ゲートを宣言したインスタンス。
+    pub inst: InstId,
+    /// 位置。
+    pub span: Span,
+}
+
+/// ゲートの端子 1 個 (スカラのネットかネットのビット 1 個)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct GatePin {
+    /// 信号 (入力が式のときは mirgen が作る隠れたネット `SignalKind::Hidden`)。
+    pub sig: SignalId,
+    /// 配列のネットなら要素の通し番号。
+    pub elem: Option<u64>,
+    /// ビット。
+    pub bit: u32,
+    /// 出力の端子なら書き込み先 (入力は `None`)。
+    pub out: Option<GateOut>,
+    /// 強度付きで読む入力 (MOS/cmos のデータ入力。R-2)。強度の面だけの変化でもゲートを起こす
+    /// ([`NetTable::gate_strength_sens`])。
+    pub reads_strength: bool,
+}
+
+/// ゲートの出力の書き込み先。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum GateOut {
+    /// ネットに直接書く (§4.2 を満たさない出力。n 入力ゲートと buf/not だけ)。
+    Direct,
+    /// ドライバの枠に書く。
+    Slot(DrvSlotId),
+}
+
+// ---------------------------------------------------------------------------------------------
+// スイッチ網
+// ---------------------------------------------------------------------------------------------
+
+/// スイッチの種類 (§28.8)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SwitchKind {
+    /// `tran`/`rtran` (常にオン)。
+    Tran {
+        /// `rtran` なら真 (§28.14)。
+        resistive: bool,
+    },
+    /// `tranif0/1`/`rtranif0/1`。
+    Tranif {
+        /// 制御が 1 でオン (`tranif1`) なら真。
+        ctl_high: bool,
+        /// `r` 付きなら真。
+        resistive: bool,
+    },
+}
+
+impl SwitchKind {
+    /// 表示用の名前 (キーワード)。
+    pub const fn name(self) -> &'static str {
+        match self {
+            SwitchKind::Tran { resistive: false } => "tran",
+            SwitchKind::Tran { resistive: true } => "rtran",
+            SwitchKind::Tranif {
+                ctl_high: true,
+                resistive: false,
+            } => "tranif1",
+            SwitchKind::Tranif {
+                ctl_high: false,
+                resistive: false,
+            } => "tranif0",
+            SwitchKind::Tranif {
+                ctl_high: true,
+                resistive: true,
+            } => "rtranif1",
+            SwitchKind::Tranif {
+                ctl_high: false,
+                resistive: true,
+            } => "rtranif0",
+        }
+    }
+}
+
+/// スイッチ網 (辺でつながった節点の集まり。plan M2 §4.9)。
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Component {
+    /// [`NetTable::comp_nodes`] の範囲 (`(unit, bit)` の昇順、重複なし)。
+    pub nodes: Range<u32>,
+    /// [`NetTable::switches`] の範囲。
+    pub switches: Range<u32>,
+}
+
+/// 網の節点 = 単位のビット。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct CompNode {
+    /// 単位 (`ResMode::Strength`、`comp` がこの網)。
+    pub unit: UnitId,
+    /// 単位の中のビット。
+    pub bit: u32,
+}
+
+/// スイッチの制御の入力 (信号のビット 1 個)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SwitchCtl {
+    /// 信号。
+    pub sig: SignalId,
+    /// 配列のネットなら要素の通し番号。
+    pub elem: Option<u64>,
+    /// ビット。
+    pub bit: u32,
+}
+
+/// スイッチ 1 個 (網の辺。スカラの端子 2 つ)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SwitchInfo {
+    /// 種類。
+    pub kind: SwitchKind,
+    /// 端子 a (網の中の節点の番号 = `Component.nodes.start` からの相対)。
+    pub a: u32,
+    /// 端子 b (同上。`a == b` の自己ループも可)。
+    pub b: u32,
+    /// 制御 (`Tranif` だけ `Some`)。
+    pub ctl: Option<SwitchCtl>,
+    /// スイッチを宣言したインスタンス。
+    pub inst: InstId,
+    /// 位置。
+    pub span: Span,
+}
+
+// ---------------------------------------------------------------------------------------------
+// 遅延
+// ---------------------------------------------------------------------------------------------
+
+/// 遅延 `#d`、`#(rise, fall)`、`#(rise, fall, turnoff)` (§28.16、§10.3.3 推定。plan M2 §4.11)。
+/// 値は刻み (全体の精度) に変換済みで、min:typ:max は選択済み (§11.11)。
+///
+/// `#d` は `rise = fall = d`、`turnoff = None`。どの値を使うかは runtime の
+/// `select_delay_scalar` (Table 28-9) / `select_delay_vector` (§10.3.3) が決める (M2-T10)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct DelaySpec {
+    /// 1 への遷移。
+    pub rise: u64,
+    /// 0 への遷移。
+    pub fall: u64,
+    /// z への遷移 (無ければ `min(rise, fall)`)。
+    pub turnoff: Option<u64>,
+}
+
+impl DelaySpec {
+    /// `#d` (全遷移で同じ遅延)。
+    pub const fn uniform(d: u64) -> DelaySpec {
+        DelaySpec {
+            rise: d,
+            fall: d,
+            turnoff: None,
+        }
+    }
+
+    /// 全部の値が 0 (遅延なしと同じ。m-9 (a))。
+    pub const fn is_zero(&self) -> bool {
+        self.rise == 0 && self.fall == 0 && matches!(self.turnoff, None | Some(0))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// CSR の表
+// ---------------------------------------------------------------------------------------------
+
+/// 鍵 `K` → 値 `V` の列 (CSR 形式。各列は値の昇順で重複なし)。M1 の [`crate::ir::StaticSensTable`] と
+/// 同じ形。空の表は `starts` も空でよい (どの鍵も空の列)。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CsrTable<K, V> {
+    /// `starts[k]..starts[k+1]` が鍵 `k` の範囲 (長さ = 鍵の数 + 1、または空)。
+    pub starts: Vec<u32>,
+    /// 値。
+    pub items: Vec<V>,
+    _key: PhantomData<fn() -> K>,
+}
+
+impl<K, V> Default for CsrTable<K, V> {
+    fn default() -> Self {
+        CsrTable {
+            starts: Vec::new(),
+            items: Vec::new(),
+            _key: PhantomData,
+        }
+    }
+}
+
+impl<K: Idx, V: Copy + Ord> CsrTable<K, V> {
+    /// `starts` と `items` から作る (検査はしない。検証器が確かめる)。
+    pub fn from_raw(starts: Vec<u32>, items: Vec<V>) -> Self {
+        CsrTable {
+            starts,
+            items,
+            _key: PhantomData,
+        }
+    }
+
+    /// 鍵ごとのリストから作る (各リストは並べ替えて重複を除く)。
+    pub fn from_lists(lists: &IndexVec<K, Vec<V>>) -> Self {
+        let mut starts = Vec::with_capacity(lists.len() + 1);
+        let mut items = Vec::new();
+        starts.push(0);
+        for l in lists.iter() {
+            let mut l = l.clone();
+            l.sort_unstable();
+            l.dedup();
+            items.extend_from_slice(&l);
+            starts.push(items.len() as u32);
+        }
+        Self::from_raw(starts, items)
+    }
+
+    /// 鍵 `k` の値の列 (昇順)。表に無ければ空。
+    pub fn get(&self, k: K) -> &[V] {
+        let i = k.index();
+        if i + 1 >= self.starts.len() {
+            return &[];
+        }
+        &self.items[self.starts[i] as usize..self.starts[i + 1] as usize]
+    }
+
+    /// 値が 1 つも無いか。
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 表
+// ---------------------------------------------------------------------------------------------
+
+/// ネットの表 (plan M2 §4.1)。
+///
+/// **インスタンスごとの実体の表は `units` / `members` / `taps` / `slots` / `sig_segs` / `gates` /
+/// `gate_pins` / `comps` / `switches` / `comp_nodes` だけ** (と、それらから引く感度の表 `gate_sens` /
+/// `gate_strength_sens` / `comp_sens`) (R-8)。特殊化で共有する本体の命令から指す表 (上書きの位置
+/// `SpecInfo.overrides`、M2b の disable の領域 `Body.regions`) はここに置かない。
+///
+/// 単位の無い設計 (M1 の設計すべて) では全部空。
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct NetTable {
+    /// 解決単位。
+    pub units: IndexVec<UnitId, NetUnit>,
+    /// メンバ ([`NetUnit::members`] が範囲を指す)。
+    pub members: Vec<UnitMember>,
+    /// タップ ([`NetUnit::taps`] が範囲を指す)。
+    pub taps: Vec<UnitTap>,
+    /// ドライバの枠。
+    pub slots: IndexVec<DrvSlotId, DriverSlot>,
+    /// 信号 → (単位, ビット範囲・要素) ([`NetSigInfo::segs`] が範囲を指す)。単位で管理する範囲だけ。
+    pub sig_segs: Vec<SigSeg>,
+    /// ゲート。
+    pub gates: IndexVec<GateId, GateInfo>,
+    /// ゲートの端子 ([`GateInfo::pins`] が範囲を指す)。
+    pub gate_pins: Vec<GatePin>,
+    /// 入力の信号 → ゲート (`GateId` 順)。入力の端子の信号から作る。
+    pub gate_sens: CsrTable<SignalId, GateId>,
+    /// 強度を読む入力 (MOS/cmos のデータ。`reads_strength`) の信号 → ゲート (R-2)。
+    pub gate_strength_sens: CsrTable<SignalId, GateId>,
+    /// スイッチ網。
+    pub comps: IndexVec<CompId, Component>,
+    /// スイッチ ([`Component::switches`] が範囲を指す)。
+    pub switches: Vec<SwitchInfo>,
+    /// 網の節点 ([`Component::nodes`] が範囲を指す)。
+    pub comp_nodes: Vec<CompNode>,
+    /// スイッチの制御の信号 → 網 (`CompId` 順)。
+    pub comp_sens: CsrTable<SignalId, CompId>,
+}
+
+impl NetTable {
+    /// 単位もゲートも網も無いか (M1 の設計)。
+    pub fn is_empty(&self) -> bool {
+        self.units.is_empty()
+            && self.slots.is_empty()
+            && self.sig_segs.is_empty()
+            && self.gates.is_empty()
+            && self.comps.is_empty()
+            && self.members.is_empty()
+            && self.taps.is_empty()
+            && self.gate_pins.is_empty()
+            && self.switches.is_empty()
+            && self.comp_nodes.is_empty()
+            && self.gate_sens.is_empty()
+            && self.gate_strength_sens.is_empty()
+            && self.comp_sens.is_empty()
+    }
+
+    /// 単位のメンバ。
+    ///
+    /// # Panics
+    /// 範囲外のとき (検証器を通った MIR では起きない)。
+    pub fn unit_members(&self, u: UnitId) -> &[UnitMember] {
+        let r = &self.units[u].members;
+        &self.members[r.start as usize..r.end as usize]
+    }
+
+    /// 単位のタップ。
+    ///
+    /// # Panics
+    /// 範囲外のとき。
+    pub fn unit_taps(&self, u: UnitId) -> &[UnitTap] {
+        let r = &self.units[u].taps;
+        &self.taps[r.start as usize..r.end as usize]
+    }
+
+    /// ゲートの端子 (出力 → 入力の順)。
+    ///
+    /// # Panics
+    /// 範囲外のとき。
+    pub fn pins(&self, g: GateId) -> &[GatePin] {
+        let r = &self.gates[g].pins;
+        &self.gate_pins[r.start as usize..r.end as usize]
+    }
+
+    /// 網の節点。
+    ///
+    /// # Panics
+    /// 範囲外のとき。
+    pub fn comp_nodes_of(&self, c: CompId) -> &[CompNode] {
+        let r = &self.comps[c].nodes;
+        &self.comp_nodes[r.start as usize..r.end as usize]
+    }
+
+    /// 網のスイッチ。
+    ///
+    /// # Panics
+    /// 範囲外のとき。
+    pub fn comp_switches(&self, c: CompId) -> &[SwitchInfo] {
+        let r = &self.comps[c].switches;
+        &self.switches[r.start as usize..r.end as usize]
+    }
+
+    /// 信号の単位で管理する範囲 (`net.segs`)。範囲外なら空。
+    pub fn segs_of(&self, segs: &Range<u32>) -> &[SigSeg] {
+        self.sig_segs
+            .get(segs.start as usize..segs.end as usize)
+            .unwrap_or(&[])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csr_table_lists() {
+        let mut l: IndexVec<SignalId, Vec<GateId>> = IndexVec::new();
+        l.push(vec![GateId::new(2), GateId::new(0), GateId::new(2)]);
+        l.push(vec![]);
+        let t = CsrTable::from_lists(&l);
+        assert_eq!(t.get(SignalId::new(0)), &[GateId::new(0), GateId::new(2)]);
+        assert!(t.get(SignalId::new(1)).is_empty());
+        assert!(t.get(SignalId::new(9)).is_empty());
+        let e: CsrTable<SignalId, GateId> = CsrTable::default();
+        assert!(e.is_empty() && e.get(SignalId::new(0)).is_empty());
+    }
+
+    #[test]
+    fn res_kind_and_gate_kind_helpers() {
+        assert_eq!(ResKind::Wand.wired(), WiredKind::Wand);
+        assert_eq!(ResKind::Tri1.wired(), WiredKind::Wire);
+        assert_eq!(
+            ResKind::Trireg {
+                charge: Strength::Medium
+            }
+            .name(),
+            "trireg(Me)"
+        );
+        assert!(
+            GateKind::Bufif {
+                inv: false,
+                ctl_high: true
+            }
+            .ambiguous_output()
+        );
+        assert!(!GateKind::Nary(GateFn::And).ambiguous_output());
+        assert_eq!(GateKind::Cmos { resistive: true }.strength_input(), Some(0));
+        assert_eq!(GateKind::Buf { inv: true }.name(), "not");
+        assert_eq!(
+            SwitchKind::Tranif {
+                ctl_high: false,
+                resistive: true
+            }
+            .name(),
+            "rtranif0"
+        );
+        assert!(DelaySpec::uniform(0).is_zero());
+        assert!(!DelaySpec::uniform(3).is_zero());
+        assert!(NetTable::default().is_empty());
+    }
+}

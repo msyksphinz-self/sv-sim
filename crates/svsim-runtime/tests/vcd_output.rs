@@ -344,6 +344,7 @@ impl Tb {
                     precision: TimeExp::NS,
                 },
                 root_scope: root,
+                overrides: IndexVec::new(),
             });
             inst_spec.push(sp);
         }
@@ -403,6 +404,8 @@ impl Tb {
                     .collect(),
                 drivers: vec![],
                 decl: s.decl,
+                store: StoreKind::Plain,
+                net: None,
             });
         }
         // インスタンス (局所番号は全信号の恒等)。
@@ -525,6 +528,7 @@ impl Tb {
             init,
             time_precision: TimeExp::NS,
             debug: DebugInfo::default(),
+            nets: NetTable::default(),
         };
         if let Err(e) = verify::verify(&design) {
             panic!("MIR verification failed: {e:?}");

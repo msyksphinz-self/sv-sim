@@ -6,6 +6,7 @@
 //! - [`ids`] — ID 型 (plan.md §5.1。M1-T1)
 //! - [`vtype`] — 値の型 [`VType`] (plan.md §4.3、Q-3。M1-T1)
 //! - [`ir`]、[`layout`]、[`fmt`]、[`systask`]、[`verify`](mod@verify)、[`print`](mod@print) — M1-T14a
+//! - [`net`] — ネットの表 (解決単位・ドライバの枠・ゲート・スイッチ網。`docs/milestones/M2/plan.md` §4。M2-T3a)
 
 #![forbid(unsafe_code)]
 
@@ -13,6 +14,7 @@ pub mod fmt;
 pub mod ids;
 pub mod ir;
 pub mod layout;
+pub mod net;
 pub mod print;
 pub mod systask;
 pub mod verify;
@@ -23,21 +25,27 @@ pub use fmt::{
     FormatSpec, ParsedFormat, parse_format, unescape,
 };
 pub use ids::{
-    AutoId, BlockId, ConstRef, DriverId, FmtId, FuncId, InstId, InstRefId, LocalSigId, MirScopeId,
-    MirSpecId, ProcId, ProcInstId, SensId, SignalId, TempId,
+    AutoId, BlockId, CompId, ConstRef, DriverId, DrvSlotId, FmtId, FuncId, GateId, InstId,
+    InstRefId, LocalSigId, MirScopeId, MirSpecId, OverrideSiteId, ProcId, ProcInstId, SensId,
+    SignalId, TempId, UnitId,
 };
 pub use ir::{
     ArgRange, AutoInfo, AutoPlace, BitSel, Block, Body, CallTarget, CaseKind, CodeRef, DebugInfo,
     DriverInfo, DriverKind, EdgeFilter, Func, FuncKind, InitAction, InitFill, Inst, InstInfo,
-    InstLoc, InstTarget, Lifetime, MirDesign, MirOp, Operand, ParamDir, ParamInfo, ParamPlace,
-    Place, Proc, ProcInst, ProcKind, ReduceOp, ScopeInfo, ScopeKind, ScopeRef, Sel, SensItem,
-    SensList, SigPlace, SigRef, SignalAlias, SignalInfo, SignalKind, SlotEntry, SmallArgs,
-    SpecInfo, StaticSensTable, Storage, StrRange, SysArg, SysArgRange, SysArgSlot, TempInfo,
-    Terminator, TimeExp, Timescale, VarDecl, VcdVarType,
+    InstLoc, InstTarget, Lifetime, MirDesign, MirOp, Operand, OverrideKind, OverrideSite, ParamDir,
+    ParamInfo, ParamPlace, Place, Proc, ProcInst, ProcKind, ReduceOp, ScopeInfo, ScopeKind,
+    ScopeRef, Sel, SensItem, SensList, SigPlace, SigRef, SignalAlias, SignalInfo, SignalKind,
+    SlotEntry, SmallArgs, SpecInfo, StaticSensTable, Storage, StrRange, SysArg, SysArgRange,
+    SysArgSlot, TempInfo, Terminator, TimeExp, Timescale, VarDecl, VcdVarType,
 };
 pub use layout::{
     ArrayLayout, ConstEntry, ConstPool, ElemPacking, FRAME_HEADER_WORDS, FrameBuilder,
     FrameClasses, FrameLayout, LayoutError,
+};
+pub use net::{
+    CompNode, Component, CsrTable, DelaySpec, DriverSlot, GateInfo, GateKind, GateOut, GatePin,
+    NetKind, NetSigInfo, NetTable, NetUnit, ResKind, ResMode, SigSeg, SlotFormat, StoreKind,
+    SwitchCtl, SwitchInfo, SwitchKind, UnitMember, UnitTap,
 };
 pub use print::print_design;
 pub use systask::{

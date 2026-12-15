@@ -107,6 +107,8 @@ impl Tb {
                 aliases: vec![],
                 drivers: vec![],
                 decl: None,
+                store: StoreKind::Plain,
+                net: None,
             });
         }
         let inst_slots: Vec<SlotEntry> = signals
@@ -167,6 +169,7 @@ impl Tb {
                 precision: self.precision,
             },
             root_scope: MirScopeId::new(0),
+            overrides: IndexVec::new(),
         });
         let mut scopes = IndexVec::new();
         scopes.push(ScopeInfo {
@@ -221,6 +224,7 @@ impl Tb {
             init,
             time_precision: self.precision,
             debug: DebugInfo::default(),
+            nets: NetTable::default(),
         };
         (d, self.names)
     }

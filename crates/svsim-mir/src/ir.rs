@@ -27,9 +27,10 @@ use svsim_common::{ArenaLayout, IndexVec, Symbol, WordOffset};
 use crate::fmt::FormatSpec;
 use crate::ids::{
     AutoId, BlockId, ConstRef, DriverId, FmtId, FuncId, InstId, InstRefId, LocalSigId, MirScopeId,
-    MirSpecId, ProcId, ProcInstId, SensId, SignalId, TempId,
+    MirSpecId, OverrideSiteId, ProcId, ProcInstId, SensId, SignalId, TempId,
 };
 use crate::layout::{ArrayLayout, ConstPool, FrameLayout};
+use crate::net::{NetSigInfo, NetTable, StoreKind};
 use crate::systask::{SysFuncId, SysTaskId};
 use crate::vtype::VType;
 
@@ -126,6 +127,9 @@ pub struct MirDesign {
     pub time_precision: TimeExp,
     /// 命令 → ソースの位置。
     pub debug: DebugInfo,
+    /// ネットの表 (解決単位・ドライバの枠・ゲート・スイッチ網。インスタンスごとの実体。plan M2 §4.1、
+    /// M2-T3a)。単位を作らない設計 (M1 の設計すべて) では空。
+    pub nets: NetTable,
 }
 
 impl MirDesign {
@@ -191,6 +195,46 @@ pub struct SpecInfo {
     pub timescale: Timescale,
     /// 最上位のスコープ (モジュール自身。`%m` ではインスタンスの階層名になる)。
     pub root_scope: MirScopeId,
+    /// 上書き (`force`/`assign`) の位置 (plan M2 §5.1、R-8)。**特殊化ごと**の表で、本体の命令
+    /// ([`Inst::Force`] 等) はこの番号で指す。runtime の状態の鍵は `(InstId, OverrideSiteId)`。
+    pub overrides: IndexVec<OverrideSiteId, OverrideSite>,
+}
+
+/// 上書きの種類 (§10.6)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum OverrideKind {
+    /// `force`/`release` (§10.6.2 推定)。対象は変数全体、ネット、ネットの定数のビット・部分選択、
+    /// ネットの配列の定数の要素、それらの連結。
+    Force,
+    /// 手続きの `assign`/`deassign` (§10.6.1 推定)。対象は変数全体とその連結 (選択は不可)。
+    Assign,
+}
+
+/// 上書きの位置 1 個 (plan M2 §5.1、R-8)。`force`/`assign` の文ごと (と、`release`/`deassign` の文ごと)
+/// に 1 個。特殊化ごとの表 [`SpecInfo::overrides`] に置く。
+///
+/// - `targets` は局所番号 + 定数の選択だけ (動的な添字は無い。`Sel.elem` の添字は `args` の範囲を指し、
+///   [`Operand::Const`] だけ)。連結の左辺は先頭が最上位。対象の信号は各インスタンスの `inst_slots` で
+///   引いたもので、`StoreKind::Overridable` (mirgen が付ける)。
+/// - `release`/`deassign` の文の位置は `body: None`・`sens: None` で、`targets` が解除する対象。
+/// - `force`/`assign` の右辺が信号を読まない (定数だけ) なら `body: None`・`sens: None` (m-18)。
+///   読むなら `body` は [`ProcKind::Override`] の本体 (entry: `WaitEvent(sens)` → 右辺を評価 →
+///   [`Inst::OverrideWrite`] → entry へ) で、`sens` は右辺の感度。
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverrideSite {
+    /// 種類。
+    pub kind: OverrideKind,
+    /// 対象 (連結の要素の順。先頭が最上位)。
+    pub targets: Vec<SigPlace>,
+    /// `targets` の `Sel.elem` が指す添字の列 (定数だけ)。plan M2 §5.1 の `OverrideSite` に無い欄
+    /// (M2-T3a で追加): 位置は本体の外にあり [`Body::args`] を使えないため。
+    pub args: Vec<Operand>,
+    /// 右辺の追従の本体 ([`ProcKind::Override`])。
+    pub body: Option<ProcId>,
+    /// 追従の本体が待つ右辺の感度 (`body` と同時に `Some`)。
+    pub sens: Option<SensId>,
+    /// 位置。
+    pub span: Span,
 }
 
 /// インスタンスの情報。
@@ -237,6 +281,12 @@ pub enum SignalKind {
     Event,
     /// static なサブルーチンの引数・戻り値・局所変数 (§5.3)。
     SubrStatic,
+    /// ドライバの枠 (plan M2 §4.1。対象のネットの要素と同じ型の隠れた信号)。`store` は
+    /// [`StoreKind::DriverSlot`]。VCD には出さない (M2-T14b)。
+    DriverSlot,
+    /// 隠れたネット (ゲートの入力の式などを受ける合成ネット。plan M2 §4.10)。ネットとして扱い、
+    /// VCD には出さない (M2-T14b)。
+    Hidden,
 }
 
 /// 実体の信号の情報。
@@ -263,6 +313,10 @@ pub struct SignalInfo {
     /// 宣言の情報 (VCD の `$var` の種類と範囲。§21.7.2.1、M1-T24)。`None` なら VCD は種類を
     /// [`SignalKind`] と型から推測し、範囲を出さない (手で組んだ MIR 用)。
     pub decl: Option<VarDecl>,
+    /// 書き込みの扱い (plan M2 §4.1。M1 の信号は [`StoreKind::Plain`])。
+    pub store: StoreKind,
+    /// ネットの情報 (種別と単位で管理する範囲。plan M2 §4.1)。M1 の信号は `None`。
+    pub net: Option<NetSigInfo>,
 }
 
 /// ポートコラプスで統合した子の側の名前 (plan.md §5.6)。VCD は子のスコープにこの名前で出す。
@@ -572,6 +626,13 @@ pub enum ProcKind {
         /// 親 (この子を `Fork` で起動する本体)。
         parent: CodeRef,
     },
+    /// `force`/`assign` の右辺の追従 (plan M2 §5.1)。`Inst::Force`/`Inst::ProcAssign` が切り離したスレッドと
+    /// して起動する (時刻 0 には起動しない)。entry: `WaitEvent(site.sens)` → 右辺を評価 →
+    /// [`Inst::OverrideWrite`] → entry へ。
+    Override {
+        /// 上書きの位置 (この本体の特殊化の [`SpecInfo::overrides`] の番号)。
+        site: OverrideSiteId,
+    },
 }
 
 /// サブルーチンの寿命 (§13.3.1, §13.4.2)。
@@ -690,6 +751,14 @@ pub enum SysArgSlot {
     Scope(ScopeRef),
     /// 空の引数 (`$strobe(a,,b)`。§21.2.1)。
     Empty,
+    /// 強度付きで読む場所 (`%v` の引数。§21.2.1.5 推定、plan M2 §3.7・§7、R-3)。ネットの名前・定数の選択
+    /// (階層名を含む)。書式の `%v` に対応する位置にだけ置く (検証器が確かめる)。`$monitor` の比較には
+    /// 含めない (4 値の値を比べる。Q-2、V-116)。`Sel.elem` の添字は合成関数の本体の [`Body::args`] の
+    /// [`Operand::Const`] だけ。
+    StrengthOf {
+        /// 場所 (合成関数の特殊化の局所番号)。
+        place: SigPlace,
+    },
 }
 
 impl SysArgSlot {
@@ -876,6 +945,14 @@ pub enum SysArg {
     Out(Place),
     /// メモリ (unpacked 配列の信号) 全体 (`$readmemh`/`$readmemb` の第 2 引数。§21.4)。runtime が要素を書く。
     Mem(LocalSigId),
+    /// 強度付きで読む場所 (`%v` の引数。§21.2.1.5 推定、plan M2 §3.7・§7、R-3)。ネットの名前・定数の選択
+    /// (階層名を含む)。書式の `%v` に対応する位置にだけ置く (検証器が確かめる)。添字は
+    /// [`Operand::Const`] だけ、ビットの選択は静的。runtime には
+    /// `SysArgValue::Strength { sig, elem, bit_lo, width }` で渡す (M2-T16a)。
+    StrengthOf {
+        /// 場所。
+        place: SigPlace,
+    },
 }
 
 /// スコープの引数 (M1-T24): インスタンス `inst` (本体を実行しているインスタンスからの相対) の中の、
@@ -1269,6 +1346,53 @@ pub enum Inst {
     Monitor {
         /// 合成関数 ([`FuncKind::SysArgs`])。
         func: FuncId,
+    },
+    /// 遅延付きの駆動 (連続代入の遅延 `assign #d w = e;`。§10.3.3 推定、plan M2 §4.11・§5.4)。
+    /// `ContAssign`/`PortConn` の本体だけに置く。`dst` は局所番号の規則 (5) の駆動の位置で、配列の要素の
+    /// 選択を持たない (§4.3。配列のネットの要素はスロットの実体 `SlotEntry.off` が要素の先頭を指す)。
+    /// 遅延の値はスコープの時間の単位の値 (整数か実数) で、interp が M1 の `Delay` と同じ換算をして
+    /// runtime の `drive_delayed` に渡す (m-9)。`delay` は `[rise, fall, turnoff]` で、`#d` は
+    /// `[Some(d), None, None]`、`#(r, f)` は `[Some(r), Some(f), None]`。
+    DriveDelayed {
+        /// 書き込み先 (規則 (5) の局所番号)。
+        dst: SigPlace,
+        /// 値 (`dst` と同じ形)。
+        src: Operand,
+        /// 遅延 `[rise, fall, turnoff]`。
+        delay: [Option<Operand>; 3],
+    },
+    /// `force` (§10.6.2 推定、plan M2 §5.1)。右辺はこの場で評価済み (`src`。幅は対象の幅の和)。すぐに効き、
+    /// 位置に追従の本体があれば切り離して起動する。
+    Force {
+        /// 上書きの位置 ([`OverrideKind::Force`])。
+        site: OverrideSiteId,
+        /// 値。
+        src: Operand,
+    },
+    /// `release` (§10.6.2 推定)。
+    Release {
+        /// 上書きの位置 ([`OverrideKind::Force`]。対象が解除するビット)。
+        site: OverrideSiteId,
+    },
+    /// 手続きの `assign` (§10.6.1 推定)。
+    ProcAssign {
+        /// 上書きの位置 ([`OverrideKind::Assign`])。
+        site: OverrideSiteId,
+        /// 値。
+        src: Operand,
+    },
+    /// `deassign` (§10.6.1 推定)。
+    Deassign {
+        /// 上書きの位置 ([`OverrideKind::Assign`])。
+        site: OverrideSiteId,
+    },
+    /// 追従の本体 ([`ProcKind::Override`]) が右辺の新しい値を対象に書く。その本体の中だけに置き、
+    /// `site` は本体の `site` と同じ。
+    OverrideWrite {
+        /// 上書きの位置。
+        site: OverrideSiteId,
+        /// 値。
+        src: Operand,
     },
 }
 

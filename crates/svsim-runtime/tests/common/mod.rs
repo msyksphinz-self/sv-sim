@@ -140,6 +140,8 @@ pub fn build(spec: &Spec) -> MirDesign {
             aliases: vec![],
             drivers: vec![],
             decl: None,
+            store: StoreKind::Plain,
+            net: None,
         });
     }
     let inst_slots: Vec<SlotEntry> = signals
@@ -242,6 +244,7 @@ pub fn build(spec: &Spec) -> MirDesign {
             precision: TimeExp::NS,
         },
         root_scope: MirScopeId::new(0),
+        overrides: IndexVec::new(),
     });
     let mut scopes = IndexVec::new();
     scopes.push(ScopeInfo {
@@ -293,6 +296,7 @@ pub fn build(spec: &Spec) -> MirDesign {
         init,
         time_precision: TimeExp::NS,
         debug: DebugInfo::default(),
+        nets: NetTable::default(),
     }
 }
 
