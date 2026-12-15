@@ -1,0 +1,5 @@
+# M2-T7。強度の解決の効果を値 (%b) で見る設計 (必須項目 (1)・(7) の補足)。
+# known_diff の候補: oc の最後の行 (StL + Pu1、付録 A-2) は x (V-81)。他の行は強い方が勝つ規則 (§28.12.1) だけで決まる。
+top = "top"
+description = "strength resolution visible as values: supply/strong/pull/weak drivers on one net, equal-strength conflicts, strength-specified pullup/pulldown, asymmetric (pull0, strong1) drives, open-collector (strong0, highz1) nand wired-AND with pullup, per-bit vector resolution"
+covers = ["m2a-strength", "strength-resolution", "drive-strength-assign", "drive-strength-gate", "pullup", "pulldown", "open-drain"]

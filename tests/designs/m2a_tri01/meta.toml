@@ -1,0 +1,6 @@
+# M2-T7。M2a 必須項目 (4) tri0/tri1 と未駆動。
+# known_diff の候補: 最後の行の t0w / t1w (tri0/tri1 に weak のドライバ)。sv-sim の暫定 (plan §3.3、V-83) は
+# pull が勝つ (t0w=0、t1w=1)。Icarus が weak の値を通すと t0w=1、t1w=0 になり、その場合は known_diff = ["V-83"]。
+top = "top"
+description = "tri0/tri1 nets: undriven, driven by assign and bufif1, partially driven vectors, undriven tri0 into an input port, tri1 driven by an undriven wire, weak/pull/strong drivers on tri0/tri1"
+covers = ["m2a-req-4", "tri0", "tri1", "undriven-net", "bufif1", "net-part-assign", "pull-strength"]

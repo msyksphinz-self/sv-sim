@@ -1,0 +1,7 @@
+# M2-T7。M2a 必須項目 (3) wand/wor/triand/trior。
+# known_diff の候補 (Icarus の出力が届いてから判断): 最後の行の ws_a / ws_o (強度の違うドライバの wand/wor)。
+# sv-sim の暫定 (plan §3.2、V-82) は強い方が勝つ (ws_a=1、ws_o=0)。Icarus が強度を見ずに AND/OR すると ws_a=0、ws_o=1 になり、
+# その場合は known_diff = ["V-82"]。
+top = "top"
+description = "wired logic: wand/wor/triand/trior/wire/tri with two drivers over all 16 {0,1,x,z} pairs, three-driver vectors, gate-driven wor/wand, wand/wor drivers of different strengths"
+covers = ["m2a-req-3", "wand", "wor", "triand", "trior", "multi-driver-wire", "wired-logic-strength"]

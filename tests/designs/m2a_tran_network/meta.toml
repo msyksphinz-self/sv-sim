@@ -1,0 +1,6 @@
+# M2-T7。M2a 必須項目 (8) tran 網 (tran、tranif0/1、rtran、rtranif0/1 の連鎖)。値は %b だけ (制御は 0/1 だけ)。
+# known_diff の候補: rtran の減衰が値に出る行 ((2) の rtran:1x、rtran_pull:1x、W5、W12、(3) の rtranif0 の 1x) は
+# Table 28-8 の減衰に依る (V-86)。Icarus が違えば known_diff = ["V-86"]。
+top = "top"
+description = "bidirectional switch networks with %b: tran/rtran chain, resistive reduction visible as values (rtran vs tran against pull/weak drivers, W-4/W-5/W-12), tranif0/tranif1/rtranif0/rtranif1 with control 0/1, direction reversal, pass-transistor mux"
+covers = ["m2a-req-8", "tran", "rtran", "tranif0", "tranif1", "rtranif0", "rtranif1", "resistive-switch", "pullup", "pulldown"]

@@ -1,0 +1,6 @@
+# M2-T7。bufif0/bufif1/notif0/notif1 の真理値表、2 つの bufif の衝突、駆動強度の違う bufif、bufif のマルチプレクサ。
+# known_diff の候補: 制御 x/z の行と最後の mux の行は L/H (Table 28-5)。sv-sim の暫定は %b で x (V-79)。
+# Icarus が L/H を別の文字で表示すれば known_diff = ["V-79"]。2 つの bufif の衝突 (V-110) は値 x。
+top = "top"
+description = "three-state gates: bufif0/bufif1/notif0/notif1 over all 16 data/control pairs of 0/1/x/z, two bufif1 driving one net, weak vs strong bufif1, bufif0/bufif1 2:1 mux including an x select"
+covers = ["m2a-bufif", "bufif0", "bufif1", "notif0", "notif1", "bus-contention", "drive-strength-gate"]

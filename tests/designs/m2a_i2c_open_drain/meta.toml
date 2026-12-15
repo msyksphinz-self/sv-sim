@@ -1,0 +1,5 @@
+# M2-T7。M2a 必須項目 (1) open-drain バス (I2C 風)。VCD を比べる。
+top = "top"
+description = "I2C-like open-drain bus: four (strong0, highz1) drivers plus pullup on SDA, START/STOP detection, address ACK/NACK, two-master arbitration, third-driver collision and release; VCD dump"
+vcd = "dump.vcd"
+covers = ["m2a-req-1", "open-drain", "drive-strength-assign", "pullup", "strength-resolution", "inout-port", "vcd"]

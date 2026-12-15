@@ -1,0 +1,5 @@
+# M2-T7。M2a 必須項目 (13) force/release (ネット・変数・階層名)。
+# known_diff の候補: 変数の release 後の値 (E: 値を保つ、V: 値を保つ) は V-91、右辺への追従 (J/K/L) は V-93。
+top = "top"
+description = "force/release on nets (driver changes while forced, release returns to the driver), variables (procedural and nonblocking writes ignored, release keeps the value), vector nets, variable right-hand sides followed, x/z forced values, hierarchical names in two instances, a gate output net"
+covers = ["m2a-req-13", "force-release", "force-net", "force-variable", "force-hierarchical", "force-follow-rhs"]

@@ -1,0 +1,5 @@
+# M2-T7。M2a 必須項目 (2) 双方向バス (inout を 2 段の階層で通す、assign の 'bz と bufif1、読み戻し)。VCD を比べる。
+top = "top"
+description = "bidirectional data bus: CPU writes through eight bufif1 gates, memory answers with assign ? : 8'bz through a two-level inout hierarchy, mid-level readback, bus fight with a status register, bufif1 with z data; VCD dump"
+vcd = "dump.vcd"
+covers = ["m2a-req-2", "inout-port", "inout-two-level", "bufif1", "tri-state-assign", "bus-contention", "vcd"]

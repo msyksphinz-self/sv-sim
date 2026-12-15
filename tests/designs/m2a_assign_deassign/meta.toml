@@ -1,0 +1,5 @@
+# M2-T7。M2a 必須項目 (14) assign/deassign。
+# known_diff の候補: assign 中の force の release で assign の値に戻る (F 行) は V-91。
+top = "top"
+description = "procedural continuous assign/deassign: procedural writes ignored and RHS followed while assigned, force overrides and release returns to the assign value, deassign keeps the value, re-assign, double deassign, concatenation LHS, D flip-flop with asynchronous clear/preset"
+covers = ["m2a-req-14", "assign-deassign", "force-over-assign", "assign-concat-lhs", "dff-async-clear-preset"]

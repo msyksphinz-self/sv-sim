@@ -1,0 +1,6 @@
+# M2-T7。M2a 必須項目 (15) `unconnected_drive pull1 (と pull0、`nounconnected_drive)。値は %b だけ。
+# known_diff の候補: 最後の行の未接続の inout (u1.z、u3.z)。sv-sim の暫定 (plan §4.6、V-109) は対象外で z。
+# Icarus が inout も pull すると 1 になり、その場合は known_diff = ["V-109"]。
+top = "top"
+description = "`unconnected_drive pull1/pull0 and `nounconnected_drive: unconnected inputs (omitted named, explicit .a(), empty positional) read the pull value, connected inputs and modules outside the directives are unaffected, unconnected inout"
+covers = ["m2a-req-15", "unconnected-drive", "port-unconnected", "port-positional", "port-named"]

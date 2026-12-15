@@ -1,0 +1,7 @@
+# M2-T7。M2a 必須項目 (5) supply0/supply1。
+# known_diff の候補: 最後の行の s0x / s1x (supply のネットへの strong の連続代入)。sv-sim の暫定 (plan §3.3、V-111) は
+# supply が勝つ (s0x=0、s1x=1)。Icarus が違えば known_diff = ["V-111"]。
+# c1 の s=x の行: supply の x ([Su0, Su1]) と strong の x の組み合わせで x (どちらの解釈でも x)。
+top = "top"
+description = "supply0/supply1 nets as gate/expression/port/bufif1 inputs, scalar and vector, supply-strength continuous assigns beating strong and pull drivers, strong assigns onto supply nets"
+covers = ["m2a-req-5", "supply0", "supply1", "drive-strength-assign", "strength-resolution"]

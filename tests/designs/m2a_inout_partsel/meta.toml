@@ -1,0 +1,5 @@
+# M2-T7。M2a 必須項目 (16) inout の部分選択の接続 (.sda(bus[0])、.io(bus[7:4]))。
+# 子の pullup の強度が inout のビット選択の接続を通って親に届く (inout は U-5 に依らず別名、plan §4.5 の 2)。
+top = "top"
+description = "inout ports connected to parent bit-selects and part-selects: child pullup plus open-drain drivers on both sides of .sda(bus[0]), child-only pullup, two-level hierarchy, part-select bus with drivers on both sides and contention; readback by parent, child output and hierarchical name"
+covers = ["m2a-req-16", "inout-port", "inout-bit-select", "inout-part-select", "inout-two-level", "pullup", "open-drain"]

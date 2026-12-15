@@ -1,0 +1,6 @@
+# M2-T7。M2a 必須項目 (16) の補足: inout ポートに親のネットの連結 (部分選択と並べ替えを含む) をつなぐ。
+# known_diff の候補: Icarus が inout の連結の接続に未対応 (SORRY) なら known_diff = ["ICARUS:SORRY"] にし、
+# expected.svsim.txt を top.v のコメントで確かめる。
+top = "top"
+description = "inout ports connected to concatenations of parent nets ({a, bb} and a reordered {bb2[1:0], c, bb2[3:2]}): child and parent drivers, contention, release, a child pullup on one vector bit seen through the concatenation"
+covers = ["m2a-req-16", "inout-port", "inout-concat", "inout-part-select", "pullup"]

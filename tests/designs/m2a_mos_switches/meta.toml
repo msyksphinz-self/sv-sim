@@ -1,0 +1,6 @@
+# M2-T7。M2a 必須項目 (9) MOS スイッチ (nmos/pmos/cmos、pull で駆動したデータ入力、強度だけの変化)。値は %b。
+# known_diff の候補: (2) の o2/o4 は rnmos/rpmos の減衰 (Table 28-8) に依る (V-86)。(1) の d=x/z の行と (3) の a=x の行は
+# MOS の 4 値の真理値表 (Table 28-6 の L/H は %b で x、V-79)。Icarus が違えば該当の V-ID で known_diff にする。
+top = "top"
+description = "MOS switches: nmos/pmos/cmos/rnmos/rpmos/rcmos truth tables over data 0/1/x/z, pull-driven data input whose strength-only change flips the output value (R-2), CMOS inverter and NAND built from supply-powered switches"
+covers = ["m2a-req-9", "nmos", "pmos", "cmos", "rnmos", "rpmos", "rcmos", "resistive-switch", "strength-only-change", "supply0", "supply1"]

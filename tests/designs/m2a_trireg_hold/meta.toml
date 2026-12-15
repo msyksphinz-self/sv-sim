@@ -1,0 +1,6 @@
+# M2-T7。M2a 必須項目 (6) trireg の電荷保持 (減衰なし)。値は %b だけ。
+# known_diff の候補: Icarus の trireg の対応は弱い可能性がある (test-plan §8.1 の 5)。保持の値 (直前の値) や
+# 初期値 x が Icarus で違えば、内容を見て known_diff = ["V-84"] か ["ICARUS:TRIREG"] にする。
+top = "top"
+description = "trireg charge storage without decay: driven value, hold after all drivers release, initial x, holding x, small/medium/large charge strengths, per-bit hold in a vector trireg, two drivers, gate reading the held value"
+covers = ["m2a-req-6", "trireg", "charge-storage", "bufif1"]
