@@ -106,6 +106,8 @@
 //!
 //! 層 2 のカーネルは [`ops`] の下に演算の分野ごとに置く。層 3 の便利メソッドは、各演算モジュールの
 //! 中の `impl LogicVec { … }` ブロックに書く。
+//!
+//! 強度付きの値 (§28.11〜§28.15、M2) は [`strength`]、4 値だけのネットの解決 (§6.6) は [`ops::resolve`]。
 
 #![forbid(unsafe_code)]
 
@@ -123,6 +125,7 @@ pub mod fmt;
 pub mod literal;
 pub mod ops;
 pub mod real;
+pub mod strength;
 pub mod string;
 
 pub use layout::{MAX_WIDTH, top_mask, words_for};

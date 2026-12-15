@@ -21,6 +21,7 @@ pub mod logical;
 pub mod math;
 pub mod reduce;
 pub mod resize;
+pub mod resolve;
 pub mod select;
 pub mod shift;
 
