@@ -97,6 +97,8 @@
 | M2-T1 | 強度付きの値・Res4 (波1) | implementer | done |
 | M2-T2 | 強度とスイッチ網の参照モデル (波2、別個体) | implementer | done |
 | M2-T3a | MIR の定義 (M2a) (波2) | implementer | doing |
+| M2-T7 | M2a の設計集 (波2、別個体) | implementer | doing |
+| M2-T8 | elab のドライバ表 v2 (波3) | implementer | doing |
 | M2-T4 | ivtest の Compare 段階と基準計測 B0 (波1) | implementer | review |
 | M2-T5 | sema の M2a 部分 (波1、M2-T5-fix 済み) | implementer | done |
 
