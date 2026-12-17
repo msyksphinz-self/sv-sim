@@ -97,10 +97,10 @@
 | M2-T1 | 強度付きの値・Res4 (波1) | implementer | done |
 | M2-T2 | 強度とスイッチ網の参照モデル (波2、別個体) | implementer | done |
 | M2-T3a | MIR の定義 (M2a) (波2) | implementer | review |
-| M2-T10 | runtime のネット解決の土台 (波3) — 一時停止 (worktree m2-t10 に途中成果) | implementer | paused |
-| M2-T20 | M2 の VCS 確認用テスト集 (波3) — 一時停止 (worktree m2-t20 に途中成果) | implementer | paused |
+| M2-T10 | runtime のネット解決の土台 (波3) | implementer | doing |
+| M2-T20 | M2 の VCS 確認用テスト集 (波3) | implementer | doing |
 | M2-T7 | M2a の設計集 21 本 (波2、別個体) — Icarus の期待出力は CI の往復待ち (要プッシュ) | implementer | review |
-| M2-T8 | elab のドライバ表 v2 (波3) — 一時停止 (worktree m2-t8 に途中成果) | implementer | paused |
+| M2-T8 | elab のドライバ表 v2 (波3) | implementer | doing |
 | M2-T4 | ivtest の Compare 段階と基準計測 B0 (波1) | implementer | review |
 | M2-T5 | sema の M2a 部分 (波1、M2-T5-fix 済み) | implementer | done |
 
@@ -286,6 +286,7 @@
 | 2026-12-15 | M2-T7 | M2a の設計集 21 本 (必須 16 項目すべて) を取り込み。Icarus の期待出力はプッシュ後に icarus-designs で作る。sv-sim はまだ実行できないので、meta.toml に `svsim_pending = "M2a"` を新設して付け (マネージャ)、差分テストは PENDING と表示して失敗にしない。決定性・性能・頑健性・elab/mirgen/sema の設計集テストは対応待ちの設計を飛ばす。Icarus が SORRY になりうるもの: m2a_force_partial、m2a_inout_concat、m2a_trireg_hold | マネージャ |
 | 2026-12-15 | M2-T3a | 取り込み (テスト 1943 合格)。計画の API への追加を了承: `DriverSlot.strength_off` (bufif の制御 x の StL 等を表す強度の面)、`OverrideSite.args` (ネット配列の要素への force の添字)。TC8 の 6 (枠の信号を書けるのは駆動の位置だけ) の Store の検査は、M1 の連続代入が規則 (1) の局所番号を使うため一部緩めた → **T14a で連続代入を規則 (5) に移したら `verify_net.rs` の `check_drive_store` の条件を外して無条件にする** (T14a への申し送り)。`release`/`deassign` の文も上書きの位置を 1 個持つ | マネージャ |
 | 2026-12-15 | 一時停止 | ユーザの指示で作業を止める。T8/T10/T20 はレート制限 (解除 13:30) で止まったまま、途中成果は worktree に残す。定時ジョブ (毎日の再開・締め・終了、毎時の自動再開) はすべて削除。再開はユーザの指示を待つ (再開時は各エージェントに SendMessage で続きを依頼し、必要なら定時ジョブを作り直す) | ユーザ |
+| 2026-12-17 | 再開 | ユーザの指示で再開。M2-T8/T10/T20 に続きを依頼、定時ジョブ (再開・締め・終了・毎時の自動再開) を作り直した | ユーザ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
