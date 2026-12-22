@@ -1,0 +1,7 @@
+# M2-T11b-icarus。パスゲートのマルチプレクサ (V-131)。選択が x の行は、スイッチごとに独立とみなす暫定の定義に依る。旧定義と新定義の値は同じ。
+# 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
+top = "top"
+description = "pass-gate multiplexers: 2:1 with complementary transmission gates including an unknown select (equal and different inputs), and a 4:1 tranif1 tree"
+covers = ["m2a-req-8", "tranif0", "tranif1", "pass-transistor-mux", "format-v"]
+# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
+svsim_pending = "M2a"

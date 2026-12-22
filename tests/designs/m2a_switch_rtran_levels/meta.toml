@@ -1,0 +1,7 @@
+# M2-T11b-icarus。rtran の多段の減衰 (plan §4.9.1、§28.14)。(2) と (3) は、負けた値が次の減衰で勝った値と同じ強さに並ぶ形で、旧定義では x になる。(3) は trireg の B-1f (V-129) と同じ形を駆動の強さだけで作ったもの。
+# 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
+top = "top"
+description = "strength reduction through several rtran stages: full reduction ladder, a losing value that would tie again after the next reduction, a small-strength plateau between two drivers, and rtran loops that must not keep an old value"
+covers = ["m2a-req-8", "tran", "rtran", "resistive-switch", "drive-strength", "format-v"]
+# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
+svsim_pending = "M2a"

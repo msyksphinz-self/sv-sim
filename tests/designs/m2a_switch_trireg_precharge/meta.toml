@@ -1,0 +1,7 @@
+# M2-T11b-icarus。プリチャージのビット線の trireg 版 (plan-review の E-9)。Icarus 12 は trireg に未対応 (m2a_trireg_hold) なので、コンパイルエラーになる見込み。その場合は m2a_trireg_hold と同じ扱い (known_diff = ICARUS:TRIREG) にする。
+# 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
+top = "top"
+description = "precharged bit line stored on a trireg (medium) with a trireg (small) internal node: hold, charge sharing, discharge through two series tranif1"
+covers = ["m2a-req-8", "trireg", "charge-storage", "tranif0", "tranif1", "supply0", "supply1", "format-v"]
+# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
+svsim_pending = "M2a"

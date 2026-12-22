@@ -1,0 +1,7 @@
+# M2-T11b-icarus。伝送ゲートのラッチ (plan-review の E-6)。旧定義と新定義の値は同じ (電源を通らない)。
+# 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
+top = "top"
+description = "transmission-gate latches: a clocked feedback loop with complementary enables, and an always-on weak (pull) feedback; capture, hold while data changes, unknown enable and recovery"
+covers = ["m2a-req-8", "tranif0", "tranif1", "drive-strength", "latch", "format-v"]
+# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
+svsim_pending = "M2a"

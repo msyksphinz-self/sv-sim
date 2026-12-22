@@ -1,0 +1,7 @@
+# M2-T11b-icarus。wand/wor の節点を含む網 (plan §4.9.7 の下 3 行、W-20〜W-22、E-2。V-130)。Icarus の wand/wor は強度を見ない (V-82) ので、本体の設計と分けた。同じ強さどうしだけを使う。
+# 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
+top = "top"
+description = "tran networks containing wand/wor nodes: the losing side of a wired tie must not pass through, mixed wand and wor, a wire conflict seen by a wand, and a wand-only network compared with a single wand"
+covers = ["m2a-req-8", "tran", "rtran", "wand", "wor", "format-v"]
+# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
+svsim_pending = "M2a"

@@ -1,0 +1,7 @@
+# M2-T11b-icarus。SRAM セル 2 個 (弱いインバータ + アクセストランジスタ。plan-review の E-7)。旧定義では x が残る。
+# 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
+top = "top"
+description = "two 6T SRAM cells on one bit-line pair: weak inverters from rtranif, tranif1 access transistors, precharge and equalize; power-up x, write, hold, precharge, read, overwrite"
+covers = ["m2a-req-8", "tranif0", "tranif1", "rtranif0", "rtranif1", "supply0", "supply1", "sram", "format-v"]
+# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
+svsim_pending = "M2a"

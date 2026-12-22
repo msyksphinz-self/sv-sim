@@ -1,0 +1,7 @@
+# M2-T11b-icarus。プリチャージのビット線。trireg を使わず、pull の強さの保持回路で値を保つ (Icarus で動かすため)。trireg 版は m2a_switch_trireg_precharge。
+# 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
+top = "top"
+description = "precharged bit line with a pull-strength bus keeper instead of a trireg: precharge, hold by the keeper, conditional discharge through two series tranif1, hold low, precharge again"
+covers = ["m2a-req-8", "tranif0", "tranif1", "supply0", "supply1", "drive-strength", "format-v"]
+# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
+svsim_pending = "M2a"

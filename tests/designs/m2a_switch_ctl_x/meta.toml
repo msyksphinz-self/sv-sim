@@ -1,0 +1,7 @@
+# M2-T11b-icarus。制御 x のスイッチ (plan §4.9.7 の W-3、W-9、W-10、W-23、W-24。V-87、V-131)。旧定義 (v1.8 の総当たり) と新定義の値は同じ。
+# 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
+top = "top"
+description = "tranif networks on ordinary wires with an unknown control: isolated value, two unknown switches in series and in parallel, and a stronger value that hides the unknown part"
+covers = ["m2a-req-8", "tranif0", "tranif1", "rtranif1", "ambiguous-strength", "format-v"]
+# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
+svsim_pending = "M2a"

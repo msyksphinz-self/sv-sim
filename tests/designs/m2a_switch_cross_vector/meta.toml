@@ -1,0 +1,7 @@
+# M2-T11b-icarus。たすき掛けのインバータ、ベクタの書き方 (plan-review の R9-1)。Icarus がビット選択の端子に弱い可能性があるので、スカラと分けた。
+# 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
+top = "top"
+description = "cross-coupled tranif inverters sharing the rails, written with the two bits of one vector: start from x, write with a supply-strength driver, hold, then an equal-strength write that leaves x; plus a three-stage inverter chain on the bits of one vector"
+covers = ["m2a-req-8", "tranif0", "tranif1", "supply0", "supply1", "bufif1", "bit-select"]
+# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
+svsim_pending = "M2a"

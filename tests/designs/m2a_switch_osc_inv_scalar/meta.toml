@@ -1,0 +1,8 @@
+# M2-T11b-icarus。たすき掛けのインバータを q = qb から放す (スカラの書き方。plan-review の R9-1、E-5)。0 遅延で発振して止まらない可能性がある。
+# 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
+top = "top"
+description = "cross-coupled tranif inverters (two scalar wires) released from q = qb = 0: only whether the pair settles to opposite values is shown; may oscillate in zero time"
+covers = ["m2a-req-8", "tranif0", "tranif1", "supply0", "supply1", "zero-delay-feedback"]
+timeout_sec = 20
+# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
+svsim_pending = "M2a"

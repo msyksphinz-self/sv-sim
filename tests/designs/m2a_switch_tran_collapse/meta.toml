@@ -1,0 +1,7 @@
+# M2-T11b-icarus。tran だけの網は、縮めた 1 本のネットと同じ値になるはず (plan-review の E-1。計画の定義に依らない基準)。旧定義と新定義の値は同じ。
+# 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
+top = "top"
+description = "tran-only networks (a ring and a line, no supply) compared against a single net with the same three drivers, for all 64 combinations of 0/1/x/z driver values"
+covers = ["m2a-req-8", "tran", "tranif1", "drive-strength", "format-v"]
+# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
+svsim_pending = "M2a"
