@@ -1,7 +1,7 @@
-# VCS 確認用テスト集 (M1-T8、M1-T32 で追加)
+# VCS 確認用テスト集 (M1-T8、M1-T32・M2-T20 で追加)
 
 IEEE 1800 で決まっていない挙動や、実装によって分かれる挙動を、業務環境の VCS で実行して確かめるためのテスト集です (M0 の決定 U-7)。
-対象は M0 の V-1〜V-18 (M0 test-plan 付録 A の A-1〜A-18) と、M1 で追加した V-19〜V-41、M1 の作業中に決定事項ログに増えた V-42〜V-60 と番号の無かった候補 (V-61〜V-78 を振った) です (`docs/milestones/M0/plan.md` §11、`docs/milestones/M1/plan.md` §11・§12)。M1-T32 で足した分の説明は §2.3 にまとめています。
+対象は M0 の V-1〜V-18 (M0 test-plan 付録 A の A-1〜A-18) と、M1 で追加した V-19〜V-41、M1 の作業中に決定事項ログに増えた V-42〜V-60 と番号の無かった候補 (V-61〜V-78 を振った) です (`docs/milestones/M0/plan.md` §11、`docs/milestones/M1/plan.md` §11・§12)。M1-T32 で足した分の説明は §2.3 にまとめています。M2-T20 で、ネットと強度などの V-79〜V-121 (M2a の分) を足しました (§2.4)。
 
 各項目は「VCS で実行した値 (`got`)」と「sv-sim の暫定の値 (`svsim`)」を 1 行に並べ、一致すれば `MATCH`、違えば `DIFF` を出します。
 ログをそのまま返してもらえば、どの項目が違うかがログだけで分かります。
@@ -19,7 +19,7 @@ sh run_vcs.sh                 # 出力は vcs_logs/ に入る
 # → vcs_logs/summary.txt を返してください
 ```
 
-- 1 回の実行で全項目 (コンパイル 64 回、simv の単独実行 2 回) が流れ、`vcs_logs/summary.txt` に必要な行が全部まとまります。M1-T32 でコンパイルが 41 回増えました (1 実行 1 項目の `ce*` が 36 回、VCD が 2 回、ライブラリが 3 回。§2.3)。
+- 1 回の実行で全項目 (コンパイル 115 回、simv の単独実行 2 回) が流れ、`vcs_logs/summary.txt` に必要な行が全部まとまります。M1-T32 でコンパイルが 41 回増えました (1 実行 1 項目の `ce*` が 36 回、VCD が 2 回、ライブラリが 3 回。§2.3)。M2-T20 で 51 回増えました (`net`・`net_sv` と、1 実行 1 ケースの `ce80a`〜`ce121d` が 49 回。§2.4)。
 - 普段のオプションを使う場合は環境変数で渡します (U-7。ユーザに確認中の事項です)。
   ```sh
   VCS_OPTS="-full64 +v2k" sh run_vcs.sh
@@ -45,6 +45,7 @@ sh run_vcs.sh                 # 出力は vcs_logs/ に入る
 | `v` | `vcs -full64 vcs_check_v.v -R -l v.log` | Verilog モード |
 | `v_sv` | `vcs -full64 -sverilog vcs_check_v.v -R -l v_sv.log` | 同じファイルを SV モードで |
 | `sv` | `vcs -full64 -sverilog vcs_check_sv.sv -R -l sv.log` | SV が要る項目 |
+| `net` / `net_sv` | `vcs -full64 vcs_check_net.v -R -l net.log` / `vcs -full64 -sverilog vcs_check_net.v -R -l net_sv.log` | V-79〜V-118 のうちネット・強度・遅延・`force` (§2.4) |
 | `warn` | `vcs -full64 +lint=all vcs_check_warn.v -R -l warn.log` | V-18, V-11 の警告 (コンパイルログを見る) |
 | `warn_w10` | `vcs -full64 +lint=all +define+VCSCHK_W10 vcs_check_warn.v -R -l warn_w10.log` | V-10 (定数式の `$clog2(x)`) |
 | `stop_null` | `vcs -full64 vcs_check_stop.v -R -l stop_null.log < /dev/null ; echo "exit=$?"` | V-24 (方法 1) |
@@ -64,6 +65,7 @@ sh run_vcs.sh                 # 出力は vcs_logs/ に入る
 | `fl_hash` | `vcs -full64 +define+F39_MODE_HASH -f vcs_check_filelist/list_hash.f -R -l fl_hash.log` | V-39 (`#` の行) |
 | `fl_env1` / `fl_env2` | `VCSCHK_F39ENV=$PWD/vcs_check_filelist/env vcs -full64 +define+F39_MODE_ENV1 -f vcs_check_filelist/list_env1.f -R -l fl_env1.log` (env2 は `ENV2`、`list_env2.f`) | V-39 (`$VAR`・`${VAR}`) |
 | `ce<case>` (35 回) | `vcs -full64 [-sverilog] +define+VCSCHK_CE<CASE> vcs_check_ce.v -R -l ce<case>.log` (`<CASE>` は実行名の `ce` の後ろを大文字にしたもの。例: `ce47a` → `VCSCHK_CE47A`、`ce43_sv` → `-sverilog` + `VCSCHK_CE43`) | V-43〜V-78 (§2.3 の表) |
+| `ce80a`〜`ce121d` (49 回) | 上と同じ形。`ce91`・`ce112a`・`ce112b`・`ce119b` は `-sverilog`、`ce107min`・`ce107nmin` は `+mindelays`、`ce107typ`・`ce107ntyp` は `+typdelays`、`ce107max`・`ce107nmax` は `+maxdelays` を付ける (例: `vcs -full64 +mindelays +define+VCSCHK_CE107MIN vcs_check_ce.v -R -l ce107min.log`) | V-80〜V-121 (§2.4 の表) |
 | `ce74` | `vcs -full64 +define+VCSCHK_CE74 vcs_check_ce.v -R +v74=0xff -l ce74.log` | V-74 (plusarg は `-R` の後ろ = simv に渡す) |
 | `vcd` / `vcd_sv` | `vcs -full64 vcs_check_vcd.v -R +vcdfile=vcd.vcd -l vcd.log` / `vcs -full64 -sverilog +define+VCSCHK_VCD_SV vcs_check_vcd.v -R +vcdfile=vcd_sv.vcd -l vcd_sv.log` | V-49 / V-76 (VCD のヘッダを見る) |
 | `lib58` | `vcs -full64 +define+VCSCHK_L58 -v vcs_check_lib/l58lib.v vcs_check_lib/lib_top.v -R -l lib58.log` | V-58 |
@@ -138,12 +140,66 @@ M1 の作業中に決定事項ログ (`docs/STATUS.md`) と ivtest の調査 (`d
 - `vcd`・`vcd_sv` は `VCSCHK` の行で値を比べません。`summary.txt` に VCD のヘッダ (`$enddefinitions` まで) を写すので、`$scope`・`$var` の行を provisional.txt の d49a・d76a と目で比べます (識別コードと `$var` の並び順は比べなくてよい)。
 - `ce*` の多くは「コンパイルが通るか」が結果です。通らなかった場合は `VCSCHK` の行が出ないので、ログのエラー (`Error-[...]`) が結果になります。
 
+### 2.4 M2-T20 で足した項目 (V-79〜V-121 のうち M2a の分)
+M2 (ネットと inout) の計画 (`docs/milestones/M2/plan.md` §11) の確認項目です。V-94〜V-98、V-103〜V-106、V-108 は M2b の項目で、後で足します (M2-T22)。
+
+1. **`vcs_check_net.v` (新規、実行 `net`・`net_sv`)**: Verilog-2005 の範囲で、どのツールでも通るはずのもの。強度の項目は 1 行に 1 つの問いで、`got` は `%v` の文字列です。
+2. **`vcs_check_ce.v` に追加** (実行 `ce80a`〜`ce121d`、49 回): コンパイルが通らない可能性のあるもの (`trireg`、ネットの遅延、型の違う `inout` の接続など)。1 ケースずつ別にコンパイルするので、1 つがエラーでも他の項目に影響しません。
+
+新しいオプションは `+mindelays`・`+typdelays`・`+maxdelays` (`ce107*`) だけです。
+
+**先に結果が欲しい項目**: 強度の組み合わせとスイッチの V-81、V-82、V-85、V-86、V-87、V-110、V-113、V-114 です (sv-sim の実装 M2-T11 の前にあると助かります)。`net`、`ce85`、`ce86` の 3 回で全部出ます。
+```sh
+vcs -full64 vcs_check_net.v -R -l net.log
+vcs -full64 +define+VCSCHK_CE85 vcs_check_ce.v -R -l ce85.log
+vcs -full64 +define+VCSCHK_CE86 vcs_check_ce.v -R -l ce86.log
+```
+
+`%v` の読み方 (暫定): `St1` のような 2 文字 + 値が普通の強度、`StL`/`StH` は「St0 か z」/「St1 か z」、`65X` のような数字 2 つは強度の範囲の両端 (7 = supply、6 = strong、5 = pull、4 = large、3 = weak、2 = medium、1 = small) です。最後の 1 文字が値を表します。
+
+| V-ID | 実行 (項目) | 何を見るか | sv-sim の暫定 |
+|---|---|---|---|
+| V-79 | `net` (n79a–c) | 曖昧な強度 L/H の `%b`、式の中の値、連続代入で写した先の強度 | `x`、x、StX |
+| V-80 | `net` (n80a–j)、`ce80a`、`ce80b` | `%v` の書式 (曖昧でない強度、x、駆動なし、L/H、両端の強さが違う範囲、ベクタ、部分選択、`$display` での表示、変数、式) | 範囲は数字 2 つ + 値 (`65X`、`650`、`361`)、ベクタは MSB から空白区切り、変数と式は strong |
+| V-81 | `net` (n81a–g) | 曖昧な強度を含む組み合わせ 7 通り (StL + StH、それに pullup、PuL + WeH、StL + We1、StH + We0、StX + Pu1、StL + Su1) | 「取りうる値の集合」の定義 |
+| V-82 | `net` (n82a–d) | `wand`/`wor` の強度の違うドライバ、同じ強度の逆の値 | 強い方、同じ強度は AND/OR |
+| V-83 | `net` (n83a–b) | `tri0` + We1、`tri1` + We0 | pull が勝つ |
+| V-84 | `ce84a`、`c`、`d`、`f`、`h`、`j` | `trireg`: 保持の値と強度 (a, b)、`small`/`large` (c)、減衰の時刻と強度 (d, e)、x で駆動した後の保持 (f)、制御 x の `bufif1` で駆動 (h)、その後の保持 (i)、一度も駆動しない (j) | 1、Me1 / Sm1 La1 / 50、MeX / MeX / 62X / MeX / MeX |
+| V-85 | `ce85` | 1 を持つ `large` と 0 を持つ `small` を `tranif1` でつなぐ | 大きい容量が勝つ |
+| V-86 | `net` (n86a–d)、`ce86` | `rtran` を通るごとの強度 (supply、strong から 5 段、large)、`tran` を通った supply、St0 と pullup の衝突 | supply → pull、strong → pull → weak → medium → small → small、large → medium、`tran` は supply → strong、PuX |
+| V-87 | `net` (n87a–d) | 制御が x・z の `tranif1` と x の `rtranif1` の両側 | HiZ までの範囲 (`56X`、`PuH`)。駆動側は St1 のまま |
+| V-88a–g | `ce88a1`〜`ce88f2` | ネット型の違う `inout` の接続 (12 通り。表は `vcs_check_ce.v` の V-88 の注釈)。`got` は「親の値 子の値」。V-88g は警告の有無 (コンパイルのログ) | 支配する型、無ければ親の型 + 警告 |
+| V-88 | `ce88w1`、`ce88w2` | 幅の違う `inout` の接続 | 下位の揃うビットだけつなぐ |
+| V-89 | `ce89` | 幅の広い入力ポートを通った pull の強度、余りの上位ビット | Pu1、`zzzz` |
+| V-90 | `net` (n90a–c) | 子のポートの名前への `force` が親から見えるか (入力、`inout`、`release` の後) | 見える (`0`、`0`、`1`) |
+| V-91 | `net` (n91a–b)、`ce91` (`-sverilog`) | 変数の `release` の後の値 (単独、`assign` 中、出力ポートで駆動) | 値を保つ、`assign` の値、ドライバの値 |
+| V-92 | `ce92` | ネットの部分選択の `force`、その間のドライバの変化、`release` | `ac`、`3c`、`3a` |
+| V-93 | `net` (n93a–d) | `force` の右辺の変化への追従 (変数、ネット)、すぐ次の文で見えるか (変数、ネット) | 追従する、見える |
+| V-99 | `net` (n99a–h) | 遅延より短いパルス、ベクタの遅延の選び方 (6 通り)、遅延 0 の連続代入 | 消える、`#(4,5,3)` で 5・4・3・4・5・4、遅延なしと同じ |
+| V-100 | `ce100` | ネットの遅延 3 と連続代入の遅延 2 | 足して 5 |
+| V-101 | `net` (n101a–c) | ゲートの x への遷移の遅延 (2 値、3 値の指定)、z の入力 | 最小の遅延、x とみなす |
+| V-102 | `net` (n102a–b) | 入力が変わらないゲートの出力 (時刻 0 の `#0` の後、10 ns) | 時刻 0 に評価される |
+| V-107 | `ce107min`/`typ`/`max`、`ce107nmin`/`ntyp`/`nmax` | `(2:4:6)` に対する遅延の選択のオプション (ゲートと手続き、ネット) | 全部に効く |
+| V-109 | `ce109` (e109a–e) | `` `unconnected_drive pull1`` の下で定義したモジュールの未接続のポート (入力の値と強度、`inout`、出力)、外で定義して中でインスタンス化した場合 (e109e、NOEXP) | 入力だけ Pu1、他は z |
+| V-110 | `net` (n110a–e) | 有効な 2 つの `bufif1` の衝突、それに pullup、1 つと pullup | x / StX、x / StX、St0 |
+| V-111 | `ce111` | `supply0` のネットへの 1 の連続代入 | 0 / Su0 |
+| V-112 | `ce112a`、`ce112b` (`-sverilog`) | `uwire` のドライバが 1 つ (比較用)、2 つ | 通る、エラー |
+| V-113 | `net` (n113a–b) | PuL + Pu1 の値と強度 | x / PuX |
+| V-114 | `net` (n114a–c) | StL + Pu0 + WeH の値と強度、ドライバを逆の順に書いた場合の強度 | 0 / 650、順に依らない |
+| V-115 | `net` (n115a–b) | 予約中と同じ値を再評価したときの出力の時刻 (連続代入、`or` ゲート) | 5 (予約を動かさない) |
+| V-116 | `net` (n116a–b)、`ce116` | 強度だけの変化で `@(n)`・`$monitor("%v")` が起きるか、`%v` の表示は変わるか | 起きない、変わる |
+| V-117 | `net` (n117a–c)、`ce117d` | ビット選択につないだ入力・出力ポートを通った pull の強度、子の中で入力ポートを駆動した値が親に見えるか | 強度を保つ、見える |
+| V-118 | `net` (n118a–b) | 時刻 0 に `tri1`・pullup のネットで `@(posedge)` が起きるか | 起きない |
+| V-119 | `ce119a`、`ce119b` (`-sverilog`)、`ce119c` | ゲートの出力に `reg`・`logic`、`tran` の端子に `reg` | エラー |
+| V-120 | `ce120a`、`ce120b` | 2 ビットのネットをゲートの入力・出力の端子に | 最下位のビットを使い、警告 |
+| V-121 | `ce121a`〜`ce121d` | 関数の中の `force`・`release`・`assign`・`deassign` | エラー |
+
 ## 3. 返してほしいもの
 `run_vcs.sh` を使った場合は **`vcs_logs/summary.txt` 1 つ**です。中身は次のとおりです。手で流した場合は、同じものを集めてください。
 - VCS の版: `vcs -ID` の出力のうち `version` を含む行だけ (ホスト名などは不要)。
 - 各実行の終了コードと、ログの `VCSCHK` と `VCSRAW` で始まる行全部。
 - コンパイルの警告とエラー (`Error-[...]`、`Warning-[...]`、`Lint-[...]` とその後の数行)。特に `warn.log` の警告が **どの行に出たか** (下の 5.1 のタグとの対応)。
-- `stop_*`、`nots_*`、`kw*`、`inc`、`fl_*`、`ce*`、`lib*`、`vcd*` の各ログの最後の十数行。
+- `net*`、`stop_*`、`nots_*`、`kw*`、`inc`、`fl_*`、`ce*`、`lib*`、`vcd*` の各ログの最後の十数行。
 - `vcd`・`vcd_sv` の VCD のヘッダ (`summary.txt` に入ります)。
 - `$stop` をどちらの方法で実行したか、入力待ちで止まったか。
 - 普段使っているオプションと違うものを付けた・外した場合は、その内容。
@@ -173,8 +229,9 @@ VCSCHK-END total=<項目数> diff=<DIFF の数> noexp=<NOEXP の数> raw=<RAW �
 |---|---|
 | `README.md` | この説明 |
 | `run_vcs.sh` | 全部を流してログを集めるスクリプト (POSIX sh) |
-| `provisional.txt` | sv-sim の暫定の結果 (全 199 項目、機械可読。M1-T32 で 75 項目を追加) |
+| `provisional.txt` | sv-sim の暫定の結果 (全 352 項目、機械可読。M1-T32 で 75 項目、M2-T20 で 153 項目を追加) |
 | `vcs_check_v.v` | Verilog-2005 の範囲の項目 (sv-sim は M1b から実行) |
+| `vcs_check_net.v` | ネット・強度・遅延・`force` (V-79〜V-118 の M2a の分。Verilog-2005) |
 | `vcs_check_sv.sv` | SV が要る項目 (`int`、`bit`、`logic`、`string`、`==?`。sv-sim は M3 から) |
 | `vcs_check_warn.v` | コンパイル時の警告 (V-18、V-11、V-10) |
 | `vcs_check_stop.v`、`stop.tcl` | `$stop` (V-24) |
@@ -184,7 +241,7 @@ VCSCHK-END total=<項目数> diff=<DIFF の数> noexp=<NOEXP の数> raw=<RAW �
 | `vcs_check_inc/`、`v36a.vh` | `include` の探索順 (V-36)。`v36a.vh` はカレントディレクトリ側の同名ヘッダなのでここに置いています |
 | `vcs_check_filelist/`、`f39_where.v`、`f39inc/` | filelist (V-39)。`f39_where.v` と `f39inc/` はカレントディレクトリ側の同名ファイルです。**直接 vcs に渡さないでください** |
 | `vcs_check_data/` | `$readmemh` のデータ (V-35) |
-| `vcs_check_ce.v` | 1 実行 1 項目 (V-43〜V-78 のうちコンパイルの可否を見るもの等。`+define+VCSCHK_CE<case>`) |
+| `vcs_check_ce.v` | 1 実行 1 ケース (V-43〜V-121 のうちコンパイルの可否を見るもの、通らない可能性のあるもの等。`+define+VCSCHK_CE<case>`) |
 | `vcs_check_vcd.v` | VCD の `$var` (V-49、V-76) |
 | `vcs_check_lib/` | `-v`/`-y` の探索 (V-58、V-59)。`lib_top.v` だけが入力で、`l58lib.v`・`l59v.v`・`l59y/` は `-v`/`-y` で渡すライブラリです |
 
@@ -238,9 +295,10 @@ VCSCHK-END total=<項目数> diff=<DIFF の数> noexp=<NOEXP の数> raw=<RAW �
 | V-40 | v40a | タスクの output の実引数の動的な添字 (§13.3)。呼び出し時の添字 |
 | V-41 | v41a | `@(posedge a[i])` で `i` だけが変わる場合 (§9.4.2)。起きる |
 | V-42〜V-78 | (§2.3 の表) | M1-T32 で追加。V-11 の v11d と V-20 の v20d も §2.3 |
+| V-79〜V-121 | (§2.4 の表) | M2-T20 で追加 (M2a の分) |
 
 ## 6. sv-sim の側での使い方
-- `vcs_check_v.v` を M1b で、`vcs_check_sv.sv` を M3 で sv-sim で実行し、`DIFF` が 0 (= `provisional.txt` と一致) であることを確かめます (M1 plan §11.1、B-10)。照合は `crates/svsim-cli/tests/vcs_check.rs` で、M1-T32 から `ce*`・`vcd`・`lib*` も流し、`CHK` の行の `svsim=` が provisional.txt と同じことも確かめます。sv-sim で流さない実行は `sv`・`kw_sv*`・`kw37_2`・`stop_simv`・`stop_ucli` と、`ce64` (generate は M2)・`vcd_sv` (SV の名前の無いブロックの宣言は M3) です。`vcs_check_warn.v` などの `WARN`/`COMPILE` の項目は、sv-sim の診断と `provisional.txt` を比べます。
+- `vcs_check_v.v` を M1b で、`vcs_check_sv.sv` を M3 で sv-sim で実行し、`DIFF` が 0 (= `provisional.txt` と一致) であることを確かめます (M1 plan §11.1、B-10)。照合は `crates/svsim-cli/tests/vcs_check.rs` で、M1-T32 から `ce*`・`vcd`・`lib*` も流し、`CHK` の行の `svsim=` が provisional.txt と同じことも確かめます。sv-sim で流さない実行は `sv`・`kw_sv*`・`kw37_2`・`stop_simv`・`stop_ucli` と、`ce64` (generate は M2)・`vcd_sv` (SV の名前の無いブロックの宣言は M3) です。M2-T20 の実行 (`net`・`net_sv`・`ce80a`〜`ce121d`) は、M2a の実装 (ネットの解決など) が入ってから sv-sim で流します。`vcs_check_warn.v` などの `WARN`/`COMPILE` の項目は、sv-sim の診断と `provisional.txt` を比べます。
 - VCS の結果が届いたら、`DIFF` の項目ごとに、マネージャが「暫定を VCS に合わせるか、`--compat=vcs` に回すか」を判断します (M0 の方針)。`NOEXP` の項目は、そのときに暫定を決めて `provisional.txt` と各ファイルの `svsim=` を更新します。
 - `provisional.txt` を変えたときは、対応するテストファイルの `vc_check(...)` の最後の引数も同じ値に直してください (2 か所が同じであることが前提です)。
 
@@ -252,6 +310,7 @@ VCSCHK-END total=<項目数> diff=<DIFF の数> noexp=<NOEXP の数> raw=<RAW �
 - **V-7 (v07c)**: `%-5d` (左詰め)。M0 §3.9 の規則 7 で「規格にあるか未確認」のまま。
 - **V-26 (v26h)**: 実数を `%d` (自動幅) で表示したときの幅。計画は「整数に丸める」までで、幅を決めていない。
 - **V-34 (v34d–f)**: 真ん中の X のバイト (0 とみなした後に 0 のバイトを `%s` でどう出すか)、1 ビットだけ X のバイト (ビット単位で 0 にするか、バイト全体を 0 にするか)、`%c` に 16 ビットの値を渡したとき (下位 8 ビットか)。
+- **V-109 (e109e)**: 指令の外で定義し、中でインスタンス化したモジュールの未接続の入力 (§7.2)。
 - **V-10 (c10a, w10v)**: 定数式の `$clog2(8'bx)`。計画は「診断」とだけあり、エラーか警告か、値をどうするかは決まっていない。
 
 ### 7.2 計画から導いたが、規格の本文と照合していない暫定
@@ -272,7 +331,12 @@ VCSCHK-END total=<項目数> diff=<DIFF の数> noexp=<NOEXP の数> raw=<RAW �
 - **V-67**: `wire real` も `-sverilog` でだけ流します (1364 の文法には無いため)。
 - **V-76 (d76a)**: 名前の無いブロックの変数を外側のスコープのどこに並べるかは決めていません (provisional.txt では `w4` の後に置いた)。sv-sim の側では流していないので、並びは M3 で実装するときに決めます。
 - **V-75 (v75a)**: §20.4.1 は「引数が無ければ呼んだモジュール」と読めますが、sv-sim は `%m` と同じ (呼んだスコープ、ここではタスク `v75a` まで) の名前を出します。この違いも VCS で見ます。
-- `vcs_check_ce.v`・`vcs_check_vcd.v`・`vcs_check_lib/` は、CI の Icarus のジョブ (`scripts/difftest/icarus-vcs-check.sh`) ではまだ流していません (M1-T32 の範囲外。構文は sv-sim でだけ確かめました)。
+- **V-88 (`ce88*`)**: 計画は支配関係の細部を記憶としている (M2 plan §4.5)。V-88g は「支配関係の無い組 (`ce88b1`・`b2`・`c1`・`c2`) で警告が出るか」を、ログで見る項目とした。
+- **V-109 (e109e)**: 指令が効くのがモジュールの定義の位置かインスタンス化の位置かは計画から読み切れない。e109a〜d は定義が指令の下にある形 (M2 test-plan TC39 と同じ) で、外で定義して中でインスタンス化した形は NOEXP。
+- **V-112**: `uwire` を `-sverilog` なしで知らない版があり得るので、`-sverilog` で流す。`ce112a` (ドライバ 1 つ) も通らなければ、`ce112b` のエラーは多重ドライバのものではない。
+- **V-118 (n118a、n118b)**: 時刻 0 の事象と `always` の開始の順に依存しうる。`none` は「`always` が事象を見なかった」という意味。
+- **V-119 (e119b)**: sv-sim は `logic` が M3 からなので、M2 の間は別の理由 (`UN0001`) でエラーになる。
+- **M2-T20 の構文**: VCS でも Icarus でも手元では確かめていない (sv-sim の `parse` だけ)。Icarus は CI の `icarus-vcs-check` で流す。Icarus が対応していない構文 (`trireg` など) のケースは、そこでコンパイルエラーになりうる。
 - 条番号はすべて記憶によるもので、規格の本文と照合していません。
 
 ### 7.3 VCS のオプションについての未確認事項 (U-7)

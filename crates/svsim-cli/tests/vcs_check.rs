@@ -25,6 +25,8 @@
 //! M1-T32 で足した実行: `ce*` (`vcs_check_ce.v` の 1 実行 1 項目。V-43〜V-78)、`vcd` (V-49)、
 //! `lib58`・`lib59a`・`lib59b` (`-v`/`-y`。V-58、V-59)。`ce74` は plusarg (`+v74=0xff`) を渡す。
 //!
+//! M2-T20 で足したネット・強度の実行 ([`NOT_RUN_M2A`]) は、sv-sim の M2a ができるまで流さない。
+//!
 //! [`PENDING`] は暫定と違うことが分かっている項目 (マネージャに報告済み。直すのは各担当)。
 
 mod common;
@@ -234,6 +236,63 @@ const NOT_RUN: &[&str] = &[
     "vcd_sv",
 ];
 
+/// M2a のネット・強度の実行 (M2-T20 で追加)。sv-sim の M2a (M2-T8〜T16a) が入るまで実行できない
+/// (`UN0302`/`UN0499`) ので流さない。**M2-T19a で `RUNS` に移し、この一覧を消す** (`ce119b` は SV の
+/// `logic` を使うので `NOT_RUN` へ)。
+const NOT_RUN_M2A: &[&str] = &[
+    "ce100",
+    "ce107max",
+    "ce107min",
+    "ce107nmax",
+    "ce107nmin",
+    "ce107ntyp",
+    "ce107typ",
+    "ce109",
+    "ce111",
+    "ce112a",
+    "ce112b",
+    "ce116",
+    "ce117d",
+    "ce119a",
+    "ce119b",
+    "ce119c",
+    "ce120a",
+    "ce120b",
+    "ce121a",
+    "ce121b",
+    "ce121c",
+    "ce121d",
+    "ce80a",
+    "ce80b",
+    "ce84a",
+    "ce84c",
+    "ce84d",
+    "ce84f",
+    "ce84h",
+    "ce84j",
+    "ce85",
+    "ce86",
+    "ce88a1",
+    "ce88a2",
+    "ce88b1",
+    "ce88b2",
+    "ce88c1",
+    "ce88c2",
+    "ce88d1",
+    "ce88d2",
+    "ce88e1",
+    "ce88e2",
+    "ce88f1",
+    "ce88f2",
+    "ce88w1",
+    "ce88w2",
+    "ce89",
+    "ce91",
+    "ce92",
+    "net",
+    "net_sv",
+];
+
 /// `vcs_check_warn.v` で `// <tag>` の付いた行の番号 (1 始まり)。
 fn tag_line(dir: &Path, file: &str, tag: &str) -> usize {
     let text = std::fs::read_to_string(dir.join(file)).unwrap();
@@ -422,7 +481,9 @@ fn vcs_check_verilog_runs_match_provisional() {
     for it in &items {
         for r in &it.runs {
             assert!(
-                RUNS.iter().any(|(n, _)| n == r) || NOT_RUN.contains(&r.as_str()),
+                RUNS.iter().any(|(n, _)| n == r)
+                    || NOT_RUN.contains(&r.as_str())
+                    || NOT_RUN_M2A.contains(&r.as_str()),
                 "{}: unknown run {r}",
                 it.id
             );
@@ -493,6 +554,7 @@ fn vcs_check_verilog_runs_match_provisional() {
         report,
         "not run (SV data types / generate / VCS-only): {NOT_RUN:?}"
     );
+    let _ = writeln!(report, "not run until M2a: {NOT_RUN_M2A:?}");
     println!("{report}");
     for (id, _) in PENDING {
         assert!(

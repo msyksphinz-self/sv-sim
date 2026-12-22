@@ -1,5 +1,5 @@
 // vcs_check_ce.v -- one-case-per-run items of the VCS check set (M1-T32:
-// V-43 and later; M1 plan 12).
+// V-43 and later, M1 plan 12; M2-T20: V-80 and later, M2 plan 11).
 //
 // Each case is a separate compile, chosen with +define+VCSCHK_CE<case>,
 // because the point of most cases is whether the construct compiles at
@@ -25,6 +25,22 @@
 //   ce71: V-71 implicit net in a port expression   ce72: V-72 inst #3
 //   ce73: V-73 argument named like a parameter   ce74: V-74 +v74=0xff
 //   ce77a..ce77d: V-77 1800-only syntax in .v   ce78: V-78 `pragma protect
+// M2-T20 (V-80 and later, M2 plan 11; README 2.4):
+//   ce80a, ce80b: V-80 %v of a variable / an expression
+//   ce84a, c, d, f, h, j: V-84 trireg   ce85: V-85 charge sharing
+//   ce86: V-86 large charge through rtran
+//   ce88a1..ce88f2: V-88a..V-88g inout with dissimilar net types
+//   ce88w1, ce88w2: V-88 inout with different widths
+//   ce89: V-89 pull through a wider input port
+//   ce91 (-sverilog): V-91 release of a variable driven by a port
+//   ce92: V-92 force of a part-select   ce100: V-100 net delay + assign delay
+//   ce107min/typ/max, ce107nmin/ntyp/nmax (+mindelays, ...): V-107
+//   ce109: V-109 `unconnected_drive   ce111: V-111 assign to supply0
+//   ce112a, ce112b (-sverilog): V-112 uwire   ce116: V-116 $monitor("%v")
+//   ce117d: V-117 input port driven in the child
+//   ce119a, ce119b (-sverilog), ce119c: V-119 variable on a gate output
+//   ce120a, ce120b: V-120 gate terminal wider than 1 bit
+//   ce121a..ce121d: V-121 force/release/assign/deassign in a function
 // Cases whose provisional result is a compile error print
 // "svsim=(compile error)" and DIFF when they do compile (like k37c).
 // Clause numbers are IEEE 1800-2023 from memory (not verified).
@@ -915,6 +931,894 @@ module vcs_check_ce;
   endtask
 `endif
 
+`ifdef VCSCHK_CE80A
+  // ==================================================================
+  // V-80 %v with a variable (not a net)  21.2.1.5 / M2 3.7, 7.
+  //      Provisional: the value with strong strength; z is HiZ.
+  // ==================================================================
+  reg ce80_1, ce80_x, ce80_z;
+
+  task ce_case;
+    begin
+      ce80_1 = 1'b1;
+      ce80_x = 1'bx;
+      ce80_z = 1'bz;
+      $sformat(got, "%v %v %v", ce80_1, ce80_x, ce80_z);
+      vc_check("e80a", "V-80", got, "St1 StX HiZ");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE80B
+  // ==================================================================
+  // V-80 %v with an expression (& of two pull nets)  21.2.1.5 / M2 3.7,
+  //      7.  Provisional: the value with strong strength.
+  // ==================================================================
+  reg ce80_d;
+  wire ce80_a, ce80_b;
+  assign (pull0, pull1) ce80_a = ce80_d;
+  assign (pull0, pull1) ce80_b = ce80_d;
+
+  task ce_case;
+    begin
+      ce80_d = 1'b1;
+      #1;
+      $sformat(got, "%v", ce80_a & ce80_b);
+      vc_check("e80b", "V-80", got, "St1");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE84A
+  // ==================================================================
+  // V-84 trireg (default size) after its driver (St1) is turned off
+  //      6.6.4, 28.15.2 / M2 4.7.  a: value   b: strength
+  // ==================================================================
+  trireg ce84_t;
+  reg ce84_d, ce84_e;
+  bufif1 g84 (ce84_t, ce84_d, ce84_e);
+
+  task ce_case;
+    begin
+      ce84_d = 1'b1;
+      ce84_e = 1'b1;
+      #1;
+      ce84_e = 1'b0;
+      #1;
+      $sformat(got, "%b", ce84_t);
+      vc_check("e84a", "V-84", got, "1");
+      $sformat(got, "%v", ce84_t);
+      vc_check("e84b", "V-84", got, "Me1");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE84C
+  // ==================================================================
+  // V-84 the held strength of trireg (small) and trireg (large)
+  //      6.6.4, 28.15.2 / M2 4.7.
+  // ==================================================================
+  trireg (small) ce84_s;
+  trireg (large) ce84_l;
+  reg ce84_d, ce84_e;
+  bufif1 g84s (ce84_s, ce84_d, ce84_e);
+  bufif1 g84l (ce84_l, ce84_d, ce84_e);
+
+  task ce_case;
+    begin
+      ce84_d = 1'b1;
+      ce84_e = 1'b1;
+      #1;
+      ce84_e = 1'b0;
+      #1;
+      $sformat(got, "%v %v", ce84_s, ce84_l);
+      vc_check("e84c", "V-84", got, "Sm1 La1");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE84D
+  // ==================================================================
+  // V-84 charge decay, trireg #(0, 0, 50)  28.16.2 / M2 4.7.
+  //      d: time from turning the driver off to the change to x
+  //      e: strength after the decay
+  // ==================================================================
+  trireg #(0, 0, 50) ce84_t;
+  reg ce84_d, ce84_e;
+  integer ce84_chg, ce84_t0;
+  bufif1 g84 (ce84_t, ce84_d, ce84_e);
+  always @(ce84_t) ce84_chg = $time;
+
+  task ce_case;
+    begin
+      ce84_d = 1'b1;
+      ce84_e = 1'b1;
+      #10;
+      ce84_chg = -1;
+      ce84_t0 = $time;
+      ce84_e = 1'b0;
+      #100;
+      if (ce84_chg < 0) got = "none";
+      else $sformat(got, "%0d", ce84_chg - ce84_t0);
+      vc_check("e84d", "V-84", got, "50");
+      $sformat(got, "%v", ce84_t);
+      vc_check("e84e", "V-84", got, "MeX");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE84F
+  // ==================================================================
+  // V-84 trireg that was driven to x when its driver is turned off
+  //      (strength)  6.6.4 / M2 4.7.
+  // ==================================================================
+  trireg ce84_t;
+  reg ce84_d, ce84_e;
+  bufif1 g84 (ce84_t, ce84_d, ce84_e);
+
+  task ce_case;
+    begin
+      ce84_d = 1'bx;
+      ce84_e = 1'b1;
+      #1;
+      ce84_e = 1'b0;
+      #1;
+      $sformat(got, "%v", ce84_t);
+      vc_check("e84f", "V-84", got, "MeX");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE84H
+  // ==================================================================
+  // V-84 trireg holding 1 (Me1) and then driven by a bufif1 with data 0
+  //      and control x  6.6.4, 28.12 / M2 4.7 (m-3).
+  //      h: strength while the control is x   ([St0, Me1])
+  //      i: strength after the control goes to 0 (the charge became x)
+  // ==================================================================
+  trireg ce84_t;
+  reg ce84_d, ce84_e;
+  bufif1 g84 (ce84_t, ce84_d, ce84_e);
+
+  task ce_case;
+    begin
+      ce84_d = 1'b1;
+      ce84_e = 1'b1;
+      #1;
+      ce84_e = 1'b0;
+      #1;
+      ce84_d = 1'b0;
+      #1;
+      ce84_e = 1'bx;
+      #1;
+      $sformat(got, "%v", ce84_t);
+      vc_check("e84h", "V-84", got, "62X");
+      ce84_e = 1'b0;
+      #1;
+      $sformat(got, "%v", ce84_t);
+      vc_check("e84i", "V-84", got, "MeX");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE84J
+  // ==================================================================
+  // V-84 trireg that was never driven (strength)  6.6.4 / M2 4.7.
+  // ==================================================================
+  trireg ce84_t;
+
+  task ce_case;
+    begin
+      $sformat(got, "%v", ce84_t);
+      vc_check("e84j", "V-84", got, "MeX");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE85
+  // ==================================================================
+  // V-85 charge sharing: trireg (large) holding 1 and trireg (small)
+  //      holding 0, joined by turning a tranif1 on  6.6.4.1, 28.8 /
+  //      M2 4.9.   a: values   b: strengths   (large small)
+  // ==================================================================
+  trireg (large) ce85_l;
+  trireg (small) ce85_s;
+  reg ce85_dl, ce85_ds, ce85_e, ce85_c;
+  bufif1 g85l (ce85_l, ce85_dl, ce85_e);
+  bufif1 g85s (ce85_s, ce85_ds, ce85_e);
+  tranif1 g85t (ce85_l, ce85_s, ce85_c);
+
+  task ce_case;
+    begin
+      ce85_c = 1'b0;
+      ce85_dl = 1'b1;
+      ce85_ds = 1'b0;
+      ce85_e = 1'b1;
+      #1;
+      ce85_e = 1'b0;
+      #1;
+      ce85_c = 1'b1;
+      #1;
+      $sformat(got, "%b %b", ce85_l, ce85_s);
+      vc_check("e85a", "V-85", got, "1 1");
+      $sformat(got, "%v %v", ce85_l, ce85_s);
+      vc_check("e85b", "V-85", got, "La1 La1");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE86
+  // ==================================================================
+  // V-86 a large charge through one rtran into a trireg (small) that
+  //      holds the same value  28.14 Table 28-8 / M2 3.5, 4.9.
+  //      Strength on the small side (large becomes medium).
+  // ==================================================================
+  trireg (large) ce86_l;
+  trireg (small) ce86_s;
+  reg ce86_d, ce86_e;
+  bufif1 g86l (ce86_l, ce86_d, ce86_e);
+  rtran g86t (ce86_l, ce86_s);
+
+  task ce_case;
+    begin
+      ce86_d = 1'b1;
+      ce86_e = 1'b1;
+      #1;
+      ce86_e = 1'b0;
+      #1;
+      $sformat(got, "%v", ce86_s);
+      vc_check("e86a", "V-86", got, "Me1");
+    end
+  endtask
+`endif
+
+  // ==================================================================
+  // V-88 inout ports that join two different net types  23.3.3.7 /
+  //      M2 4.5 (D-3).  One compile per pair and direction; each prints
+  //      the value in the parent and in the child.
+  //      The parent and the child each have a strong bufif1 on the net
+  //      (data CE88_PD/CE88_CD, enable CE88_PE/CE88_CE).  V-88d turns
+  //      its driver off before the values are read (CE88_HOLD).
+  //        run    parent   child    drivers         dominating type
+  //        88a1   wire     wand     1 and 0         wand
+  //        88a2   wand     wire     1 and 0         wand
+  //        88b1   wand     wor      1 and 0         none: parent (wand)
+  //        88b2   wor      wand     1 and 0         none: parent (wor)
+  //        88c1   tri0     tri1     none            none: parent (tri0)
+  //        88c2   tri1     tri0     none            none: parent (tri1)
+  //        88d1   trireg   wire     child 1, off    trireg
+  //        88d2   wire     trireg   parent 1, off   trireg
+  //        88e1   wand     supply0  parent 1        supply0
+  //        88e2   supply0  wand     child 1         supply0
+  //        88f1   wire     tri0     none            tri0
+  //        88f2   tri0     wire     none            tri0
+  //      V-88g: 88b1, 88b2, 88c1 and 88c2 have no dominating type, so the
+  //      compile log should have a warning (provisional).
+  // ==================================================================
+`ifdef VCSCHK_CE88A1
+`define CE88_OUT wire
+`define CE88_IN wand
+`define CE88_CLASH
+`define CE88_ID "e88a1"
+`define CE88_VID "V-88a"
+`define CE88_EXP "0 0"
+`endif
+`ifdef VCSCHK_CE88A2
+`define CE88_OUT wand
+`define CE88_IN wire
+`define CE88_CLASH
+`define CE88_ID "e88a2"
+`define CE88_VID "V-88a"
+`define CE88_EXP "0 0"
+`endif
+`ifdef VCSCHK_CE88B1
+`define CE88_OUT wand
+`define CE88_IN wor
+`define CE88_CLASH
+`define CE88_ID "e88b1"
+`define CE88_VID "V-88b"
+`define CE88_EXP "0 0"
+`endif
+`ifdef VCSCHK_CE88B2
+`define CE88_OUT wor
+`define CE88_IN wand
+`define CE88_CLASH
+`define CE88_ID "e88b2"
+`define CE88_VID "V-88b"
+`define CE88_EXP "1 1"
+`endif
+`ifdef VCSCHK_CE88C1
+`define CE88_OUT tri0
+`define CE88_IN tri1
+`define CE88_ID "e88c1"
+`define CE88_VID "V-88c"
+`define CE88_EXP "0 0"
+`endif
+`ifdef VCSCHK_CE88C2
+`define CE88_OUT tri1
+`define CE88_IN tri0
+`define CE88_ID "e88c2"
+`define CE88_VID "V-88c"
+`define CE88_EXP "1 1"
+`endif
+`ifdef VCSCHK_CE88D1
+`define CE88_OUT trireg
+`define CE88_IN wire
+`define CE88_CHILD1
+`define CE88_HOLD
+`define CE88_ID "e88d1"
+`define CE88_VID "V-88d"
+`define CE88_EXP "1 1"
+`endif
+`ifdef VCSCHK_CE88D2
+`define CE88_OUT wire
+`define CE88_IN trireg
+`define CE88_PARENT1
+`define CE88_HOLD
+`define CE88_ID "e88d2"
+`define CE88_VID "V-88d"
+`define CE88_EXP "1 1"
+`endif
+`ifdef VCSCHK_CE88E1
+`define CE88_OUT wand
+`define CE88_IN supply0
+`define CE88_PARENT1
+`define CE88_ID "e88e1"
+`define CE88_VID "V-88e"
+`define CE88_EXP "0 0"
+`endif
+`ifdef VCSCHK_CE88E2
+`define CE88_OUT supply0
+`define CE88_IN wand
+`define CE88_CHILD1
+`define CE88_ID "e88e2"
+`define CE88_VID "V-88e"
+`define CE88_EXP "0 0"
+`endif
+`ifdef VCSCHK_CE88F1
+`define CE88_OUT wire
+`define CE88_IN tri0
+`define CE88_ID "e88f1"
+`define CE88_VID "V-88f"
+`define CE88_EXP "0 0"
+`endif
+`ifdef VCSCHK_CE88F2
+`define CE88_OUT tri0
+`define CE88_IN wire
+`define CE88_ID "e88f2"
+`define CE88_VID "V-88f"
+`define CE88_EXP "0 0"
+`endif
+
+`ifdef CE88_ID
+  `CE88_OUT ce88_n;
+  reg ce88_pd, ce88_pe, ce88_cd, ce88_ce;
+  bufif1 g88 (ce88_n, ce88_pd, ce88_pe);
+  vcs_check_ce_m88 u88 (.p(ce88_n), .d(ce88_cd), .e(ce88_ce));
+
+  task ce_case;
+    begin
+      ce88_pd = 1'b1;
+      ce88_pe = 1'b0;
+      ce88_cd = 1'b1;
+      ce88_ce = 1'b0;
+`ifdef CE88_CLASH
+      ce88_pe = 1'b1;
+      ce88_cd = 1'b0;
+      ce88_ce = 1'b1;
+`endif
+`ifdef CE88_PARENT1
+      ce88_pe = 1'b1;
+`endif
+`ifdef CE88_CHILD1
+      ce88_ce = 1'b1;
+`endif
+      #1;
+`ifdef CE88_HOLD
+      ce88_pe = 1'b0;
+      ce88_ce = 1'b0;
+      #1;
+`endif
+      $sformat(got, "%b %b", ce88_n, u88.p);
+      vc_check(`CE88_ID, `CE88_VID, got, `CE88_EXP);
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE88W1
+  // ==================================================================
+  // V-88 an 8-bit inout port on a 4-bit net; the child drives a5
+  //      23.3.3 / M2 4.5.  Prints the parent net and the child port.
+  //      Provisional: the low 4 bits are joined, the rest is not.
+  // ==================================================================
+  wire [3:0] ce88_n;
+  reg [7:0] ce88_d;
+  vcs_check_ce_m88w1 u88 (.p(ce88_n), .d(ce88_d));
+
+  task ce_case;
+    begin
+      ce88_d = 8'ha5;
+      #1;
+      $sformat(got, "%h %h", ce88_n, u88.p);
+      vc_check("e88w1", "V-88", got, "5 a5");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE88W2
+  // ==================================================================
+  // V-88 a 4-bit inout port on an 8-bit net; the child drives 5
+  //      23.3.3 / M2 4.5.  Prints the parent net and the child port.
+  //      Provisional: the low 4 bits are joined, the rest is not.
+  // ==================================================================
+  wire [7:0] ce88_n;
+  reg [3:0] ce88_d;
+  vcs_check_ce_m88w2 u88 (.p(ce88_n), .d(ce88_d));
+
+  task ce_case;
+    begin
+      ce88_d = 4'h5;
+      #1;
+      $sformat(got, "%h %h", ce88_n, u88.p);
+      vc_check("e88w2", "V-88", got, "z5 5");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE89
+  // ==================================================================
+  // V-89 an 8-bit input port on a 4-bit net driven with pull strength
+  //      23.3.3 / M2 4.5 (U-5: the port is an alias of the net).
+  //      a: strength of bit 0 in the child   b: bits 7:4 in the child
+  // ==================================================================
+  wire [3:0] ce89_n;
+  reg [3:0] ce89_d;
+  assign (pull0, pull1) ce89_n = ce89_d;
+  vcs_check_ce_m89 u89 (.i(ce89_n));
+
+  task ce_case;
+    begin
+      ce89_d = 4'b0001;
+      #1;
+      $sformat(got, "%v", u89.i[0]);
+      vc_check("e89a", "V-89", got, "Pu1");
+      $sformat(got, "%b", u89.i[7:4]);
+      vc_check("e89b", "V-89", got, "zzzz");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE91
+  // ==================================================================
+  // V-91 a variable driven by an output port: force 0, then release while
+  //      the port drives 1  10.6.2, 6.5 / M2 5.1 (m-21).  Run with
+  //      -sverilog.  Provisional: back to the driven value.
+  // ==================================================================
+  reg ce91_v;
+  reg ce91_d;
+  vcs_check_ce_m91 u91 (.o(ce91_v), .d(ce91_d));
+
+  task ce_case;
+    begin
+      ce91_d = 1'b1;
+      #1;
+      force ce91_v = 1'b0;
+      #1;
+      release ce91_v;
+      #1;
+      $sformat(got, "%b", ce91_v);
+      vc_check("e91c", "V-91", got, "1");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE92
+  // ==================================================================
+  // V-92 force of a part-select of a net  10.6.2 / M2 5.1.
+  //      a: force w[3:0] = c while w is driven with a5
+  //      b: the driver changes to 3a while w[3:0] is forced
+  //      c: after release w[3:0]
+  // ==================================================================
+  wire [7:0] ce92_w;
+  reg [7:0] ce92_d;
+  assign ce92_w = ce92_d;
+
+  task ce_case;
+    begin
+      ce92_d = 8'ha5;
+      #1;
+      force ce92_w[3:0] = 4'hc;
+      #1;
+      $sformat(got, "%h", ce92_w);
+      vc_check("e92a", "V-92", got, "ac");
+      ce92_d = 8'h3a;
+      #1;
+      $sformat(got, "%h", ce92_w);
+      vc_check("e92b", "V-92", got, "3c");
+      release ce92_w[3:0];
+      #1;
+      $sformat(got, "%h", ce92_w);
+      vc_check("e92c", "V-92", got, "3a");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE100
+  // ==================================================================
+  // V-100 a net delay (3) and the delay of its continuous assignment (2)
+  //      6.7, 10.3.3 / M2 4.11.  Time from the input change to the change
+  //      of the net.  Provisional: the sum.
+  // ==================================================================
+  wire #3 ce100_w;
+  reg ce100_a;
+  integer ce100_chg, ce100_t0;
+  assign #2 ce100_w = ce100_a;
+  always @(ce100_w) ce100_chg = $time;
+
+  task ce_case;
+    begin
+      ce100_a = 1'b0;
+      #20;
+      ce100_chg = -1;
+      ce100_t0 = $time;
+      ce100_a = 1'b1;
+      #20;
+      if (ce100_chg < 0) got = "none";
+      else $sformat(got, "%0d", ce100_chg - ce100_t0);
+      vc_check("e100a", "V-100", got, "5");
+    end
+  endtask
+`endif
+
+  // ==================================================================
+  // V-107 +mindelays / +typdelays / +maxdelays and (2:4:6)  11.11 /
+  //      M2 4.11.  Time from the input change to the output change.
+  //      ce107min/typ/max: a gate, and a procedural delay
+  //      ce107nmin/ntyp/nmax: a net delay
+  // ==================================================================
+`ifdef VCSCHK_CE107MIN
+`define CE107_GP
+`define CE107_ID1 "e107a"
+`define CE107_ID2 "e107b"
+`define CE107_EXP "2"
+`endif
+`ifdef VCSCHK_CE107TYP
+`define CE107_GP
+`define CE107_ID1 "e107c"
+`define CE107_ID2 "e107d"
+`define CE107_EXP "4"
+`endif
+`ifdef VCSCHK_CE107MAX
+`define CE107_GP
+`define CE107_ID1 "e107e"
+`define CE107_ID2 "e107f"
+`define CE107_EXP "6"
+`endif
+`ifdef VCSCHK_CE107NMIN
+`define CE107_N
+`define CE107_ID1 "e107g"
+`define CE107_EXP "2"
+`endif
+`ifdef VCSCHK_CE107NTYP
+`define CE107_N
+`define CE107_ID1 "e107h"
+`define CE107_EXP "4"
+`endif
+`ifdef VCSCHK_CE107NMAX
+`define CE107_N
+`define CE107_ID1 "e107i"
+`define CE107_EXP "6"
+`endif
+
+`ifdef CE107_EXP
+  reg ce107_a;
+  integer ce107_chg, ce107_t0;
+`ifdef CE107_GP
+  wire ce107_y;
+  buf #(2:4:6) g107 (ce107_y, ce107_a);
+`endif
+`ifdef CE107_N
+  wire #(2:4:6) ce107_y;
+  assign ce107_y = ce107_a;
+`endif
+  always @(ce107_y) ce107_chg = $time;
+
+  task ce_case;
+    begin
+      ce107_a = 1'b0;
+      #20;
+      ce107_chg = -1;
+      ce107_t0 = $time;
+      ce107_a = 1'b1;
+      #20;
+      if (ce107_chg < 0) got = "none";
+      else $sformat(got, "%0d", ce107_chg - ce107_t0);
+      vc_check(`CE107_ID1, "V-107", got, `CE107_EXP);
+`ifdef CE107_GP
+      ce107_t0 = $time;
+      #(2:4:6) ce107_chg = $time;
+      $sformat(got, "%0d", ce107_chg - ce107_t0);
+      vc_check(`CE107_ID2, "V-107", got, `CE107_EXP);
+`endif
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE109
+  // ==================================================================
+  // V-109 `unconnected_drive pull1  22.9 / M2 4.6.  The child module is
+  //      defined under the directive; none of its ports is connected.
+  //      a: input port, value     b: input port, strength
+  //      c: inout port, value     d: output port without a driver, value
+  //      e: input port of a module defined outside the directive but
+  //         instantiated inside it (recorded only: the plan does not say
+  //         which place counts)
+  // ==================================================================
+  vcs_check_ce_m109 u109 (.i(), .io(), .o());
+  vcs_check_ce_m109w u109w ();
+
+  task ce_case;
+    begin
+      $sformat(got, "%b", u109.i);
+      vc_check("e109a", "V-109", got, "1");
+      $sformat(got, "%v", u109.i);
+      vc_check("e109b", "V-109", got, "Pu1");
+      $sformat(got, "%b", u109.io);
+      vc_check("e109c", "V-109", got, "z");
+      $sformat(got, "%b", u109.o);
+      vc_check("e109d", "V-109", got, "z");
+      $sformat(got, "%b", u109w.u.i);
+      vc_noexp_chk("e109e", "V-109", got);
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE111
+  // ==================================================================
+  // V-111 a continuous assignment of 1 to a supply0 net  6.6.6, 28.15.3 /
+  //      M2 3.3.   a: value   b: strength
+  // ==================================================================
+  supply0 ce111_n;
+  reg ce111_d;
+  assign ce111_n = ce111_d;
+
+  task ce_case;
+    begin
+      ce111_d = 1'b1;
+      #1;
+      $sformat(got, "%b", ce111_n);
+      vc_check("e111a", "V-111", got, "0");
+      $sformat(got, "%v", ce111_n);
+      vc_check("e111b", "V-111", got, "Su0");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE112A
+  // ==================================================================
+  // V-112 a uwire net with one driver (control for ce112b: shows that the
+  //      keyword itself is accepted)  6.6.2 / M2 4.8.  With -sverilog.
+  // ==================================================================
+  uwire ce112_u;
+  reg ce112_d;
+  assign ce112_u = ce112_d;
+
+  task ce_case;
+    begin
+      ce112_d = 1'b1;
+      #1;
+      $sformat(got, "%b", ce112_u);
+      vc_check("e112a", "V-112", got, "1");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE112B
+  // ==================================================================
+  // V-112 a uwire net with two drivers  6.6.2 / M2 4.8.  With -sverilog.
+  //      Provisional: an elaboration error.  (The log shows the stage.)
+  // ==================================================================
+  uwire ce112_u;
+  reg ce112_d;
+  assign ce112_u = ce112_d;
+  assign ce112_u = ce112_d;
+
+  task ce_case;
+    begin
+      ce112_d = 1'b1;
+      #1;
+      $sformat(got, "%b", ce112_u);
+      vc_check("e112b", "V-112", got, "(compile error)");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE116
+  // ==================================================================
+  // V-116 $monitor("%v") when only the strength changes (We1 -> St1)
+  //      21.2.3 / M2 4.4, 7 (Q-2).  Provisional: only the first line.
+  //      (@(n): vcs_check_net.v, n116a)
+  // ==================================================================
+  wire ce116_n;
+  reg ce116_d, ce116_e;
+  assign (weak0, weak1) ce116_n = ce116_d;
+  bufif1 g116 (ce116_n, ce116_d, ce116_e);
+
+  task ce_case;
+    begin
+      ce116_d = 1'b1;
+      ce116_e = 1'b0;
+      #1;
+      $monitor("VCSRAW e116a %v", ce116_n);
+      #1;
+      ce116_e = 1'b1;
+      #1;
+      $monitoroff;
+      vc_raw_chk("e116a", "V-116", "We1");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE117D
+  // ==================================================================
+  // V-117 an input port driven inside the child (port coercion); the port
+  //      is connected to a bit-select that has no other driver  23.3.3 /
+  //      M2 4.5 (U-5).  Provisional: the parent sees the value.
+  // ==================================================================
+  wire [3:0] ce117_b;
+  reg ce117_d;
+  vcs_check_ce_m117 u117 (.i(ce117_b[0]), .d(ce117_d));
+
+  task ce_case;
+    begin
+      ce117_d = 1'b0;
+      #1;
+      $sformat(got, "%b", ce117_b[0]);
+      vc_check("e117d", "V-117", got, "0");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE119A
+  // ==================================================================
+  // V-119 a reg on the output terminal of a gate  28.5 / M2 4.10.
+  //      Provisional: error (SM0029).
+  // ==================================================================
+  reg ce119_y, ce119_d;
+  buf g119 (ce119_y, ce119_d);
+
+  task ce_case;
+    begin
+      ce119_d = 1'b1;
+      #1;
+      $sformat(got, "%b", ce119_y);
+      vc_check("e119a", "V-119", got, "(compile error)");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE119B
+  // ==================================================================
+  // V-119 a logic variable on the output terminal of a gate  28.5, 6.5 /
+  //      M2 4.10.  Run with -sverilog.  Provisional: error (SM0029).
+  // ==================================================================
+  logic ce119_y;
+  reg ce119_d;
+  buf g119 (ce119_y, ce119_d);
+
+  task ce_case;
+    begin
+      ce119_d = 1'b1;
+      #1;
+      $sformat(got, "%b", ce119_y);
+      vc_check("e119b", "V-119", got, "(compile error)");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE119C
+  // ==================================================================
+  // V-119 a reg on a terminal of tran  28.8 / M2 4.10.
+  //      Provisional: error (SM0029).
+  // ==================================================================
+  reg ce119_y;
+  wire ce119_w;
+  tran g119 (ce119_y, ce119_w);
+
+  task ce_case;
+    begin
+      ce119_y = 1'b1;
+      #1;
+      $sformat(got, "%b", ce119_w);
+      vc_check("e119c", "V-119", got, "(compile error)");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE120A
+  // ==================================================================
+  // V-120 a 2-bit net (2'b10) on the input terminal of a gate  28.3 /
+  //      M2 4.10.  Provisional: bit 0 is used, with a warning (SM0127).
+  // ==================================================================
+  wire [1:0] ce120_a;
+  reg [1:0] ce120_d;
+  wire ce120_y;
+  assign ce120_a = ce120_d;
+  buf g120 (ce120_y, ce120_a);
+
+  task ce_case;
+    begin
+      ce120_d = 2'b10;
+      #1;
+      $sformat(got, "%b", ce120_y);
+      vc_check("e120a", "V-120", got, "0");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE120B
+  // ==================================================================
+  // V-120 a 2-bit net on the output terminal of a gate  28.3 / M2 4.10.
+  //      Provisional: bit 0 is driven, with a warning (SM0127).
+  // ==================================================================
+  wire [1:0] ce120_y;
+  reg ce120_d;
+  buf g120 (ce120_y, ce120_d);
+
+  task ce_case;
+    begin
+      ce120_d = 1'b1;
+      #1;
+      $sformat(got, "%b", ce120_y);
+      vc_check("e120b", "V-120", got, "z1");
+    end
+  endtask
+`endif
+
+  // ==================================================================
+  // V-121 force (a), release (b), assign (c) and deassign (d) inside a
+  //      function  13.4.4, 10.6 (1364-2005 10.4.4) / M2 5.1.
+  //      Provisional: error (SM0034).
+  // ==================================================================
+`ifdef VCSCHK_CE121A
+`define CE121_ID "e121a"
+`define CE121_STMT force ce121_v = 4'h7
+`endif
+`ifdef VCSCHK_CE121B
+`define CE121_ID "e121b"
+`define CE121_STMT release ce121_v
+`endif
+`ifdef VCSCHK_CE121C
+`define CE121_ID "e121c"
+`define CE121_STMT assign ce121_v = 4'h7
+`endif
+`ifdef VCSCHK_CE121D
+`define CE121_ID "e121d"
+`define CE121_STMT deassign ce121_v
+`endif
+
+`ifdef CE121_ID
+  reg [3:0] ce121_v, ce121_r;
+
+  function [3:0] ce121_f;
+    input [3:0] a;
+    begin
+      `CE121_STMT;
+      ce121_f = a;
+    end
+  endfunction
+
+  task ce_case;
+    begin
+      ce121_v = 4'h1;
+      ce121_r = ce121_f(4'h3);
+      #1;
+      $sformat(got, "%h %h", ce121_r, ce121_v);
+      vc_check(`CE121_ID, "V-121", got, "(compile error)");
+    end
+  endtask
+`endif
+
   initial begin
     vc_begin("vcs_check_ce.v");
     #10;
@@ -1001,5 +1905,78 @@ endmodule
 `ifdef VCSCHK_CE77D
 module vcs_check_ce_m77d (input [3:0] i = 4'h4, output [3:0] o);
   assign o = i;
+endmodule
+`endif
+
+`ifdef CE88_ID
+module vcs_check_ce_m88 (p, d, e);
+  inout p;
+  input d, e;
+  `CE88_IN p;
+  bufif1 g (p, d, e);
+endmodule
+`endif
+
+`ifdef VCSCHK_CE88W1
+module vcs_check_ce_m88w1 (p, d);
+  inout [7:0] p;
+  input [7:0] d;
+  assign p = d;
+endmodule
+`endif
+
+`ifdef VCSCHK_CE88W2
+module vcs_check_ce_m88w2 (p, d);
+  inout [3:0] p;
+  input [3:0] d;
+  assign p = d;
+endmodule
+`endif
+
+`ifdef VCSCHK_CE89
+module vcs_check_ce_m89 (i);
+  input [7:0] i;
+  wire [7:0] use_i;
+  assign use_i = i;
+endmodule
+`endif
+
+`ifdef VCSCHK_CE91
+module vcs_check_ce_m91 (o, d);
+  output o;
+  input d;
+  assign o = d;
+endmodule
+`endif
+
+`ifdef VCSCHK_CE109
+// Defined outside the directive (V-109 e).
+module vcs_check_ce_m109n (i);
+  input i;
+  wire use_i;
+  assign use_i = i;
+endmodule
+
+`unconnected_drive pull1
+module vcs_check_ce_m109 (i, io, o);
+  input i;
+  inout io;
+  output o;
+  wire use_i, use_io;
+  assign use_i = i;
+  assign use_io = io;
+endmodule
+
+module vcs_check_ce_m109w;
+  vcs_check_ce_m109n u (.i());
+endmodule
+`nounconnected_drive
+`endif
+
+`ifdef VCSCHK_CE117D
+module vcs_check_ce_m117 (i, d);
+  input i;
+  input d;
+  assign i = d;
 endmodule
 `endif

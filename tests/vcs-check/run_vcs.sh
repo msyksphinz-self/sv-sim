@@ -1,5 +1,6 @@
 #!/bin/sh
-# run_vcs.sh -- run the whole VCS check set and collect the logs (M1-T8).
+# run_vcs.sh -- run the whole VCS check set and collect the logs (M1-T8,
+# M1-T32, M2-T20).
 #
 # Usage:  sh run_vcs.sh [output-directory]        (default: vcs_logs)
 # Environment (all optional):
@@ -73,6 +74,10 @@ runsim() {
 run v          vcs_check_v.v -R
 run v_sv       -sverilog vcs_check_v.v -R
 run sv         -sverilog vcs_check_sv.sv -R
+
+# ---- nets and strengths (V-79 and later, M2-T20) ----
+run net        vcs_check_net.v -R
+run net_sv     -sverilog vcs_check_net.v -R
 
 # ---- compile-time warnings (V-18, V-11, V-10) ----
 run warn       +lint=all vcs_check_warn.v -R
@@ -154,6 +159,56 @@ ce ce77b   77B
 ce ce77c   77C
 ce ce77d   77D
 ce ce78    78
+# M2-T20 (V-80 and later, M2 plan 11)
+ce ce80a     80A
+ce ce80b     80B
+ce ce84a     84A
+ce ce84c     84C
+ce ce84d     84D
+ce ce84f     84F
+ce ce84h     84H
+ce ce84j     84J
+ce ce85      85
+ce ce86      86
+ce ce88a1    88A1
+ce ce88a2    88A2
+ce ce88b1    88B1
+ce ce88b2    88B2
+ce ce88c1    88C1
+ce ce88c2    88C2
+ce ce88d1    88D1
+ce ce88d2    88D2
+ce ce88e1    88E1
+ce ce88e2    88E2
+ce ce88f1    88F1
+ce ce88f2    88F2
+ce ce88w1    88W1
+ce ce88w2    88W2
+ce ce89      89
+ce ce91      91      -sverilog
+ce ce92      92
+ce ce100     100
+ce ce107min  107MIN  +mindelays
+ce ce107typ  107TYP  +typdelays
+ce ce107max  107MAX  +maxdelays
+ce ce107nmin 107NMIN +mindelays
+ce ce107ntyp 107NTYP +typdelays
+ce ce107nmax 107NMAX +maxdelays
+ce ce109     109
+ce ce111     111
+ce ce112a    112A    -sverilog
+ce ce112b    112B    -sverilog
+ce ce116     116
+ce ce117d    117D
+ce ce119a    119A
+ce ce119b    119B    -sverilog
+ce ce119c    119C
+ce ce120a    120A
+ce ce120b    120B
+ce ce121a    121A
+ce ce121b    121B
+ce ce121c    121C
+ce ce121d    121D
 # V-74: the plusarg goes to simv (after -R)
 run ce74       +define+VCSCHK_CE74 vcs_check_ce.v -R +v74=0xff
 
@@ -167,12 +222,17 @@ run lib59a     -v vcs_check_lib/l59v.v -y vcs_check_lib/l59y +libext+.v vcs_chec
 run lib59b     +define+VCSCHK_L59B -y vcs_check_lib/l59y +libext+.v -v vcs_check_lib/l59v.v vcs_check_lib/lib_top.v -R
 
 # ---- summary ----
-RUNS="v v_sv sv warn warn_w10 stop_null stop_simv stop_dbg stop_ucli
+RUNS="v v_sv sv net net_sv warn warn_w10 stop_null stop_simv stop_dbg stop_ucli
 nots_alone nots_mix kw_v kw_v_sv kw_sv kw_sv_ext kw_sv_sv kw37_1 kw37_2 kw37_3
 inc fl_f fl_F fl_hash fl_env1 fl_env2
 ce43 ce43_sv ce43r ce45 ce47a ce47b ce48 ce50 ce51 ce52 ce53a ce53b ce54 ce55
 ce60 ce61 ce62 ce64 ce65a ce65b ce66 ce67 ce68 ce69 ce70a ce70b ce70c ce71
 ce72 ce73 ce74 ce77a ce77b ce77c ce77d ce78
+ce80a ce80b ce84a ce84c ce84d ce84f ce84h ce84j ce85 ce86 ce88a1 ce88a2
+ce88b1 ce88b2 ce88c1 ce88c2 ce88d1 ce88d2 ce88e1 ce88e2 ce88f1 ce88f2 ce88w1
+ce88w2 ce89 ce91 ce92 ce100 ce107min ce107typ ce107max ce107nmin ce107ntyp
+ce107nmax ce109 ce111 ce112a ce112b ce116 ce117d ce119a ce119b ce119c ce120a
+ce120b ce121a ce121b ce121c ce121d
 vcd vcd_sv lib58 lib59a lib59b"
 
 {
@@ -199,7 +259,7 @@ vcd vcd_sv lib58 lib59a lib59b"
     echo "# diagnostics from $(basename "$dsrc") (Error/Warning/Lint, 4 lines of context):"
     grep -E -A4 '(Error|Warning|Lint)-\[' "$dsrc" 2>/dev/null | head -n 150
     case $name in
-      stop_*|nots_*|kw*|fl_*|inc|ce*|lib*|vcd*)
+      net*|stop_*|nots_*|kw*|fl_*|inc|ce*|lib*|vcd*)
         echo "# last 15 lines of $(basename "$src"):"
         tail -n 15 "$src" 2>/dev/null
         ;;

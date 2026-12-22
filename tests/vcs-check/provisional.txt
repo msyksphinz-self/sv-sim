@@ -19,7 +19,8 @@
 # written <hh>.  (No item uses them at present.)
 # Sources: docs/milestones/M0/plan.md 3.9, 11 (V-1..V-18),
 # docs/milestones/M0/test-plan.md appendix A, docs/milestones/M1/plan.md
-# 11, 12 (V-19..V-41; V-42..V-78 added by M1-T32).
+# 11, 12 (V-19..V-41; V-42..V-78 added by M1-T32), docs/milestones/M2/plan.md
+# 11 (V-79..V-121, the M2a items; added by M2-T20).
 # Kind VCD (M1-T32): the header of the VCD file written by the run
 # (vcs_check_vcd.v); <svsim> lists one entry per $scope / $var / $upscope
 # ("scope <type> <name>", "var <type> <size> <name>[ <range>]",
@@ -250,3 +251,160 @@ l58b | V-58 | CHK     | lib58  | 1000000000.000
 c58a | V-58 | COMPILE | lib58  | ok (warning about the module without `timescale)
 l59a | V-59 | CHK     | lib59a | v
 l59b | V-59 | CHK     | lib59b | v
+#
+# ---- vcs_check_net.v (nets and strengths, Verilog-2005; M2-T20, M2 plan 11) ----
+n79a  | V-79  | CHK   | net,net_sv | x x
+n79b  | V-79  | CHK   | net,net_sv | 1 1
+n79c  | V-79  | CHK   | net,net_sv | StX StX
+n80a  | V-80  | CHK   | net,net_sv | Su1 St0 Pu1 We0
+n80b  | V-80  | CHK   | net,net_sv | PuX
+n80c  | V-80  | CHK   | net,net_sv | HiZ
+n80d  | V-80  | CHK   | net,net_sv | StL StH PuH
+n80e  | V-80  | CHK   | net,net_sv | 65X
+n80f  | V-80  | CHK   | net,net_sv | 650
+n80g  | V-80  | CHK   | net,net_sv | 361
+n80h  | V-80  | CHK   | net,net_sv | St1 St0 StX HiZ
+n80i  | V-80  | CHK   | net,net_sv | St1 St0
+n80j  | V-80  | RAW   | net,net_sv | Pu1 65X / St1 St0 StX HiZ
+n81a  | V-81  | CHK   | net,net_sv | StX
+n81b  | V-81  | CHK   | net,net_sv | StX
+n81c  | V-81  | CHK   | net,net_sv | 53X
+n81d  | V-81  | CHK   | net,net_sv | 63X
+n81e  | V-81  | CHK   | net,net_sv | 36X
+n81f  | V-81  | CHK   | net,net_sv | StX
+n81g  | V-81  | CHK   | net,net_sv | Su1
+n82a  | V-82  | CHK   | net,net_sv | St1
+n82b  | V-82  | CHK   | net,net_sv | St0
+n82c  | V-82  | CHK   | net,net_sv | Pu0
+n82d  | V-82  | CHK   | net,net_sv | Pu1
+n83a  | V-83  | CHK   | net,net_sv | Pu0
+n83b  | V-83  | CHK   | net,net_sv | Pu1
+n86a  | V-86  | CHK   | net,net_sv | Pu1
+n86b  | V-86  | CHK   | net,net_sv | Pu1 We1 Me1 Sm1 Sm1
+n86c  | V-86  | CHK   | net,net_sv | St1
+n86d  | V-86  | CHK   | net,net_sv | PuX
+n87a  | V-87  | CHK   | net,net_sv | 56X
+n87b  | V-87  | CHK   | net,net_sv | St1
+n87c  | V-87  | CHK   | net,net_sv | 56X
+n87d  | V-87  | CHK   | net,net_sv | PuH
+n110a | V-110 | CHK   | net,net_sv | x
+n110b | V-110 | CHK   | net,net_sv | StX
+n110c | V-110 | CHK   | net,net_sv | x
+n110d | V-110 | CHK   | net,net_sv | StX
+n110e | V-110 | CHK   | net,net_sv | St0
+n113a | V-113 | CHK   | net,net_sv | x
+n113b | V-113 | CHK   | net,net_sv | PuX
+n114a | V-114 | CHK   | net,net_sv | 0
+n114b | V-114 | CHK   | net,net_sv | 650
+n114c | V-114 | CHK   | net,net_sv | 650
+n117a | V-117 | CHK   | net,net_sv | Pu1
+n117b | V-117 | CHK   | net,net_sv | Pu1
+n117c | V-117 | CHK   | net,net_sv | 0
+n118a | V-118 | CHK   | net,net_sv | none
+n118b | V-118 | CHK   | net,net_sv | none
+n102a | V-102 | CHK   | net,net_sv | 1
+n102b | V-102 | CHK   | net,net_sv | 1
+n90a  | V-90  | CHK   | net,net_sv | 0
+n90b  | V-90  | CHK   | net,net_sv | 0
+n90c  | V-90  | CHK   | net,net_sv | 1
+n91a  | V-91  | CHK   | net,net_sv | 5
+n91b  | V-91  | CHK   | net,net_sv | 2
+n93a  | V-93  | CHK   | net,net_sv | 9
+n93b  | V-93  | CHK   | net,net_sv | 9
+n93c  | V-93  | CHK   | net,net_sv | 6
+n93d  | V-93  | CHK   | net,net_sv | 6
+n99a  | V-99  | CHK   | net,net_sv | 0
+n99b  | V-99  | CHK   | net,net_sv | 5
+n99c  | V-99  | CHK   | net,net_sv | 4
+n99d  | V-99  | CHK   | net,net_sv | 3
+n99e  | V-99  | CHK   | net,net_sv | 4
+n99f  | V-99  | CHK   | net,net_sv | 5
+n99g  | V-99  | CHK   | net,net_sv | 4
+n99h  | V-99  | CHK   | net,net_sv | 1
+n101a | V-101 | CHK   | net,net_sv | 4
+n101b | V-101 | CHK   | net,net_sv | 3
+n101c | V-101 | CHK   | net,net_sv | x x
+n115a | V-115 | CHK   | net,net_sv | 5
+n115b | V-115 | CHK   | net,net_sv | 5
+n116a | V-116 | CHK   | net,net_sv | 0
+n116b | V-116 | CHK   | net,net_sv | St1
+#
+# ---- vcs_check_ce.v, M2-T20 (one case per run; M2 plan 11) ----
+e80a  | V-80  | CHK     | ce80a    | St1 StX HiZ
+e80b  | V-80  | CHK     | ce80b    | St1
+e84a  | V-84  | CHK     | ce84a    | 1
+e84b  | V-84  | CHK     | ce84a    | Me1
+e84c  | V-84  | CHK     | ce84c    | Sm1 La1
+e84d  | V-84  | CHK     | ce84d    | 50
+e84e  | V-84  | CHK     | ce84d    | MeX
+e84f  | V-84  | CHK     | ce84f    | MeX
+e84h  | V-84  | CHK     | ce84h    | 62X
+e84i  | V-84  | CHK     | ce84h    | MeX
+e84j  | V-84  | CHK     | ce84j    | MeX
+e85a  | V-85  | CHK     | ce85     | 1 1
+e85b  | V-85  | CHK     | ce85     | La1 La1
+e86a  | V-86  | CHK     | ce86     | Me1
+e88a1 | V-88a | CHK     | ce88a1   | 0 0
+e88a2 | V-88a | CHK     | ce88a2   | 0 0
+e88b1 | V-88b | CHK     | ce88b1   | 0 0
+c88gb1 | V-88g | COMPILE | ce88b1   | ok (warning about the dissimilar net types)
+e88b2 | V-88b | CHK     | ce88b2   | 1 1
+c88gb2 | V-88g | COMPILE | ce88b2   | ok (warning about the dissimilar net types)
+e88c1 | V-88c | CHK     | ce88c1   | 0 0
+c88gc1 | V-88g | COMPILE | ce88c1   | ok (warning about the dissimilar net types)
+e88c2 | V-88c | CHK     | ce88c2   | 1 1
+c88gc2 | V-88g | COMPILE | ce88c2   | ok (warning about the dissimilar net types)
+e88d1 | V-88d | CHK     | ce88d1   | 1 1
+e88d2 | V-88d | CHK     | ce88d2   | 1 1
+e88e1 | V-88e | CHK     | ce88e1   | 0 0
+e88e2 | V-88e | CHK     | ce88e2   | 0 0
+e88f1 | V-88f | CHK     | ce88f1   | 0 0
+e88f2 | V-88f | CHK     | ce88f2   | 0 0
+e88w1 | V-88  | CHK     | ce88w1   | 5 a5
+e88w2 | V-88  | CHK     | ce88w2   | z5 5
+e89a  | V-89  | CHK     | ce89     | Pu1
+e89b  | V-89  | CHK     | ce89     | zzzz
+e91c  | V-91  | CHK     | ce91     | 1
+e92a  | V-92  | CHK     | ce92     | ac
+e92b  | V-92  | CHK     | ce92     | 3c
+e92c  | V-92  | CHK     | ce92     | 3a
+e100a | V-100 | CHK     | ce100    | 5
+e107a | V-107 | CHK     | ce107min | 2
+e107b | V-107 | CHK     | ce107min | 2
+e107c | V-107 | CHK     | ce107typ | 4
+e107d | V-107 | CHK     | ce107typ | 4
+e107e | V-107 | CHK     | ce107max | 6
+e107f | V-107 | CHK     | ce107max | 6
+e107g | V-107 | CHK     | ce107nmin | 2
+e107h | V-107 | CHK     | ce107ntyp | 4
+e107i | V-107 | CHK     | ce107nmax | 6
+e109a | V-109 | CHK     | ce109    | 1
+e109b | V-109 | CHK     | ce109    | Pu1
+e109c | V-109 | CHK     | ce109    | z
+e109d | V-109 | CHK     | ce109    | z
+e109e | V-109 | NOEXP   | ce109    | ?
+e111a | V-111 | CHK     | ce111    | 0
+e111b | V-111 | CHK     | ce111    | Su0
+e112a | V-112 | CHK     | ce112a   | 1
+e112b | V-112 | CHK     | ce112b   | (compile error)
+c112b | V-112 | COMPILE | ce112b   | error
+e116a | V-116 | RAW     | ce116    | We1
+e117d | V-117 | CHK     | ce117d   | 0
+e119a | V-119 | CHK     | ce119a   | (compile error)
+c119a | V-119 | COMPILE | ce119a   | error
+e119b | V-119 | CHK     | ce119b   | (compile error)
+c119b | V-119 | COMPILE | ce119b   | error
+e119c | V-119 | CHK     | ce119c   | (compile error)
+c119c | V-119 | COMPILE | ce119c   | error
+e120a | V-120 | CHK     | ce120a   | 0
+c120a | V-120 | COMPILE | ce120a   | ok (warning about the width of the gate terminal)
+e120b | V-120 | CHK     | ce120b   | z1
+c120b | V-120 | COMPILE | ce120b   | ok (warning about the width of the gate terminal)
+e121a | V-121 | CHK     | ce121a   | (compile error)
+c121a | V-121 | COMPILE | ce121a   | error
+e121b | V-121 | CHK     | ce121b   | (compile error)
+c121b | V-121 | COMPILE | ce121b   | error
+e121c | V-121 | CHK     | ce121c   | (compile error)
+c121c | V-121 | COMPILE | ce121c   | error
+e121d | V-121 | CHK     | ce121d   | (compile error)
+c121d | V-121 | COMPILE | ce121d   | error

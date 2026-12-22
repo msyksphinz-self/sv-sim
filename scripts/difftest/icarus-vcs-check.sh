@@ -88,6 +88,10 @@ both v          -g2005 vcs_check_v.v
 both v_sv       -g2012 vcs_check_v.v
 both sv         -g2012 vcs_check_sv.sv
 
+# ---- nets and strengths (V-79 and later, M2-T20) ----
+both net        -g2005 vcs_check_net.v
+both net_sv     -g2012 vcs_check_net.v
+
 # ---- compile-time warnings (V-18, V-11, V-10) ----
 both warn       -g2005 -Wall vcs_check_warn.v
 both warn_w10   -g2005 -Wall -DVCSCHK_W10 vcs_check_warn.v
@@ -162,6 +166,59 @@ both ce77b      -g2005 -DVCSCHK_CE77B vcs_check_ce.v
 both ce77c      -g2005 -DVCSCHK_CE77C vcs_check_ce.v
 both ce77d      -g2005 -DVCSCHK_CE77D vcs_check_ce.v
 both ce78       -g2005 -DVCSCHK_CE78 vcs_check_ce.v
+# M2-T20: V-80 and later (M2 plan 11; same runs as run_vcs.sh).  +mindelays,
+# +typdelays and +maxdelays are -Tmin, -Ttyp and -Tmax in iverilog.  Constructs
+# Icarus may not support (trireg, net delays, ...) are among these runs, so a
+# compile error here only loses that one case.
+both ce80a      -g2005 -DVCSCHK_CE80A vcs_check_ce.v
+both ce80b      -g2005 -DVCSCHK_CE80B vcs_check_ce.v
+both ce84a      -g2005 -DVCSCHK_CE84A vcs_check_ce.v
+both ce84c      -g2005 -DVCSCHK_CE84C vcs_check_ce.v
+both ce84d      -g2005 -DVCSCHK_CE84D vcs_check_ce.v
+both ce84f      -g2005 -DVCSCHK_CE84F vcs_check_ce.v
+both ce84h      -g2005 -DVCSCHK_CE84H vcs_check_ce.v
+both ce84j      -g2005 -DVCSCHK_CE84J vcs_check_ce.v
+both ce85       -g2005 -DVCSCHK_CE85 vcs_check_ce.v
+both ce86       -g2005 -DVCSCHK_CE86 vcs_check_ce.v
+both ce88a1     -g2005 -DVCSCHK_CE88A1 vcs_check_ce.v
+both ce88a2     -g2005 -DVCSCHK_CE88A2 vcs_check_ce.v
+both ce88b1     -g2005 -DVCSCHK_CE88B1 vcs_check_ce.v
+both ce88b2     -g2005 -DVCSCHK_CE88B2 vcs_check_ce.v
+both ce88c1     -g2005 -DVCSCHK_CE88C1 vcs_check_ce.v
+both ce88c2     -g2005 -DVCSCHK_CE88C2 vcs_check_ce.v
+both ce88d1     -g2005 -DVCSCHK_CE88D1 vcs_check_ce.v
+both ce88d2     -g2005 -DVCSCHK_CE88D2 vcs_check_ce.v
+both ce88e1     -g2005 -DVCSCHK_CE88E1 vcs_check_ce.v
+both ce88e2     -g2005 -DVCSCHK_CE88E2 vcs_check_ce.v
+both ce88f1     -g2005 -DVCSCHK_CE88F1 vcs_check_ce.v
+both ce88f2     -g2005 -DVCSCHK_CE88F2 vcs_check_ce.v
+both ce88w1     -g2005 -DVCSCHK_CE88W1 vcs_check_ce.v
+both ce88w2     -g2005 -DVCSCHK_CE88W2 vcs_check_ce.v
+both ce89       -g2005 -DVCSCHK_CE89 vcs_check_ce.v
+both ce91       -g2012 -DVCSCHK_CE91 vcs_check_ce.v
+both ce92       -g2005 -DVCSCHK_CE92 vcs_check_ce.v
+both ce100      -g2005 -DVCSCHK_CE100 vcs_check_ce.v
+both ce107min   -g2005 -Tmin -DVCSCHK_CE107MIN vcs_check_ce.v
+both ce107typ   -g2005 -Ttyp -DVCSCHK_CE107TYP vcs_check_ce.v
+both ce107max   -g2005 -Tmax -DVCSCHK_CE107MAX vcs_check_ce.v
+both ce107nmin  -g2005 -Tmin -DVCSCHK_CE107NMIN vcs_check_ce.v
+both ce107ntyp  -g2005 -Ttyp -DVCSCHK_CE107NTYP vcs_check_ce.v
+both ce107nmax  -g2005 -Tmax -DVCSCHK_CE107NMAX vcs_check_ce.v
+both ce109      -g2005 -DVCSCHK_CE109 vcs_check_ce.v
+both ce111      -g2005 -DVCSCHK_CE111 vcs_check_ce.v
+both ce112a     -g2012 -DVCSCHK_CE112A vcs_check_ce.v
+both ce112b     -g2012 -DVCSCHK_CE112B vcs_check_ce.v
+both ce116      -g2005 -DVCSCHK_CE116 vcs_check_ce.v
+both ce117d     -g2005 -DVCSCHK_CE117D vcs_check_ce.v
+both ce119a     -g2005 -DVCSCHK_CE119A vcs_check_ce.v
+both ce119b     -g2012 -DVCSCHK_CE119B vcs_check_ce.v
+both ce119c     -g2005 -DVCSCHK_CE119C vcs_check_ce.v
+both ce120a     -g2005 -DVCSCHK_CE120A vcs_check_ce.v
+both ce120b     -g2005 -DVCSCHK_CE120B vcs_check_ce.v
+both ce121a     -g2005 -DVCSCHK_CE121A vcs_check_ce.v
+both ce121b     -g2005 -DVCSCHK_CE121B vcs_check_ce.v
+both ce121c     -g2005 -DVCSCHK_CE121C vcs_check_ce.v
+both ce121d     -g2005 -DVCSCHK_CE121D vcs_check_ce.v
 # plusargs go after the .vvp file, so these call vvp directly
 run_plus() {
   n=$1
