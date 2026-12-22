@@ -102,6 +102,8 @@
 | M2-T12 | runtime + interp: 上書き (force/assign)、スレッドの強制終了 (波4) | implementer | done |
 | M2-T10 | runtime のネット解決の土台 (波3) — レビュー済み、修正後承認 | implementer | done |
 | M2-T10-fix | T10 のレビュー指摘 (満了時刻ちょうどの予約、強度だけの変化の通知、検証器の条件、trireg のべき等性ほか) | implementer | doing |
+| M2-T14a | mirgen: 解決単位の構築、別名のネット、ドライバの枠 (波4) | implementer | doing |
+| M2-T11/T12 のレビュー | ゲート・スイッチ網、上書き・強制終了 | code-reviewer | todo |
 | M2-T20 | M2 の VCS 確認用テスト集 (波3) — 153 項目、Icarus で構文確認済み | implementer | done |
 | M2-T7 | M2a の設計集 21 本 (波2、別個体) — 16 本の Icarus の期待出力を取り込み済み | implementer | done |
 | M2-T7-fix | Icarus が動かせない 5 本の扱い (分割・known_diff) と、16 本の期待出力の意図との照合 (別個体) — 新 5 本を足して 26 本 | implementer | done |
