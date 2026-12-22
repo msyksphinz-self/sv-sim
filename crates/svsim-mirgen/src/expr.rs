@@ -807,8 +807,9 @@ fn apply(lw: &mut Lw<'_, '_>, src: Src<'_>, id: TExprId, ops: &[Operand]) -> Ope
             ShiftOp::Shr => MirOp::Shr,
             ShiftOp::AShr => MirOp::Ashr { signed },
         },
-        TExprKind::Pow { base, exp } => MirOp::Pow {
-            base_signed: ty_of(src, *base).is_signed(),
+        TExprKind::Pow { exp, .. } => MirOp::Pow {
+            // 底は文脈で決まる項なので、符号は結果の型のもの (§11.6.1、§11.8.2。子の型は幅が同じだと元の符号のまま)。
+            base_signed: signed,
             exp_signed: ty_of(src, *exp).is_signed(),
         },
         TExprKind::Compare { op, signed, .. } => match op {

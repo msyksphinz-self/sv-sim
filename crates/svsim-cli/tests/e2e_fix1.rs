@@ -809,3 +809,20 @@ endmodule
     assert!(l.contains(&"cp 10011010".to_string()), "{l:?}");
     assert!(l.contains(&"m 2 3".to_string()), "{l:?}");
 }
+
+/// `**` の底の符号は文脈の符号 (§11.8.2)。負の指数で底が -1 か大きい正の数かで値が違う (§11.4.3 Table 11-4)。
+#[test]
+fn power_base_takes_the_signedness_of_its_context_11_8_2() {
+    let l = run(
+        "module t; reg signed [6:0] v, s; reg signed [7:0] y; reg [6:0] u, r;
+  localparam signed [6:0] P = -1; localparam signed [7:0] Y = -3;
+  localparam [6:0] Q = (P ** Y) + 7'd0; localparam signed [6:0] S = (P ** Y) + 7'sd0;
+  initial begin v = -1; y = -3; u = 0;
+    r = (v ** y) + u; s = (v ** y) + 7'sd0;
+    $display(\"%0d %0d %0d %0d\", r, Q, s, S);
+  end
+endmodule
+",
+    );
+    assert_eq!(l, ["0 0 -1 -1"]);
+}
