@@ -31,7 +31,6 @@ use svsim_mir::{
     VType,
 };
 
-use crate::codes;
 use crate::ctx::{CtxMode, ResolvedPlace, RtCtx, RuntimeError, ValueRef, get_bits, write_value};
 use crate::sched::ActiveItem;
 use resolve::How;
@@ -43,14 +42,6 @@ pub(crate) struct NetScratch {
     pub(crate) words: Vec<u64>,
     /// 強度付きの値。
     pub(crate) sv: Vec<SVal>,
-}
-
-/// まだ実装していない機能のエラー (`RT0010`。M2-T11/T12 が中身を書くまでのスタブ用)。
-pub(crate) fn not_implemented(what: &str) -> RuntimeError {
-    RuntimeError::Other {
-        code: codes::RT0010,
-        message: format!("not implemented in the runtime yet: {what}"),
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -160,7 +151,6 @@ pub(crate) fn read_bits(
 }
 
 /// 信号 `sig` (の要素 `elem`) のビット `bit` の 4 値 (ゲートの入力・スイッチの制御。M2-T11 が使う)。
-#[allow(dead_code)] // M2-T11 (gate.rs / switch.rs) が使う
 pub(crate) fn read_logic(cx: &RtCtx<'_>, sig: SignalId, elem: Option<u64>, bit: u32) -> Logic {
     read_bits(cx.design, cx.arena, sig, elem, bit, 1).bit(0)
 }
@@ -243,7 +233,6 @@ fn sync_slot_plane(cx: &mut RtCtx<'_>, k: DrvSlotId, off: WordOffset, lo: u32, w
 /// M2-T11 が使う)。強度だけの変化でも単位を解き直す (網なら `ActiveItem::Comp`。R-2)。
 ///
 /// `SlotFormat::Value4` の枠なら `to_logic` の値を 4 値で書く。
-#[allow(dead_code)] // M2-T11 (gate.rs) が使う
 pub(crate) fn drive_slot_strength(
     cx: &mut RtCtx<'_>,
     k: DrvSlotId,

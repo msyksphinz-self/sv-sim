@@ -363,7 +363,6 @@ fn notify_strength(cx: &mut RtCtx<'_>, u: UnitId) {
 ///
 /// - 強度の単位 (網の単位を含む): 強度の面 (上書きの間も解決の値のまま) から書く。
 /// - `Res4` の単位 (trireg は無い): ドライバの枠から解いて書く。
-#[allow(dead_code)] // M2-T12 (override.rs) が使う
 pub(crate) fn refresh_signal_range(
     cx: &mut RtCtx<'_>,
     sig: SignalId,

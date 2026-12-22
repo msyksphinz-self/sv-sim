@@ -265,7 +265,6 @@ pub(crate) fn schedule(
 
 /// ゲート `g` の出力の新しい値 `new` (今の出力は `current`) を、遅延 `spec` で予約する (§28.16。M2-T11 が
 /// 使う)。真を返したら呼ぶ側がその場で [`gate::commit`] する (遅延 0)。
-#[allow(dead_code)] // M2-T11 (gate.rs) が使う
 pub(crate) fn schedule_gate(
     cx: &mut RtCtx<'_>,
     g: GateId,

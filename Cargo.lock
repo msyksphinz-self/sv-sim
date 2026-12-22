@@ -659,6 +659,7 @@ dependencies = [
  "svsim-common",
  "svsim-difftest",
  "svsim-logic",
+ "svsim-logic-ref",
  "svsim-mir",
  "tempfile",
 ]

@@ -218,7 +218,8 @@ fn comp_is_scheduled_not_solved() {
     while cx.sched.pop_active().is_some() {}
     drive_slot_strength(&mut cx, k, 0, SVal::PU0).unwrap();
     assert_eq!(cx.sched.active().collect::<Vec<_>>(), [comp(0)]);
-    assert_eq!(cx.strength_of(sid(4), None, 0), SVal::HIZ);
+    // 初期化で解いた値 (枠の初期値 X。§4.12 の 3) のまま。
+    assert_eq!(cx.strength_of(sid(4), None, 0), SVal::STX);
 }
 
 /// ゲートと網も「Active 領域の中の再実行の上限」に数える (§4.4 の 3)。遅延の事象は数えない。
