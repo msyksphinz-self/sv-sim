@@ -49,7 +49,10 @@ struct LvPart {
     lo: u32,
     width: u32,
     elem: Option<u64>,
-    /// 選択がすべて定数。偽なら `lo`/`width`/`elem` は宣言の全体。
+    /// 最長の静的接頭辞 (§11.5.3) の指す要素の範囲 ([`Driver::elem_range`])。
+    elem_range: Option<(u64, u64)>,
+    /// 選択がすべて定数。偽なら `lo`/`width` は要素の全体で、`elem`/`elem_range` は先頭から続く定数の
+    /// 添字だけで決めたもの。
     exact: bool,
     /// 選択の無い名前そのもの。
     plain: bool,
@@ -220,14 +223,28 @@ fn drive_strength(s: Option<&DriveStrengthSpec>, default: Strength) -> DriveStre
     DriveStrength::new(f(s.and_then(|s| s.zero)), f(s.and_then(|s| s.one)))
 }
 
-/// 要素の通し番号 (行優先)。範囲外なら `None`。
-fn linear_index(ty: &DeclType, idx: &[i64]) -> Option<u64> {
-    ArrayLayout {
-        dims: ty.unpacked.iter().map(|b| (b.left, b.right)).collect(),
+/// 先頭の次元から続く定数の添字 `prefix` の指す要素の範囲 (最初の通し番号, 個数)。通し番号は行優先
+/// なので連続する。範囲外なら `None`。
+fn prefix_range(ty: &DeclType, prefix: &[i64]) -> Option<(u64, u64)> {
+    let (fixed, rest) = ty.unpacked.split_at_checked(prefix.len())?;
+    let first = ArrayLayout {
+        dims: fixed.iter().map(|b| (b.left, b.right)).collect(),
         elem_words: 1,
         packing: ElemPacking::Words,
     }
-    .linear_index(idx)
+    .linear_index(prefix)?;
+    let count = rest.iter().try_fold(1u64, |n, b| n.checked_mul(b.len()))?;
+    Some((first.checked_mul(count)?, count))
+}
+
+/// 両側がネットの左辺値の接続を、静的な別名 ([`TLinkKind::Alias`]) にするか (U-5 の案 (a)、
+/// M2 plan.md §4.5)。`widths` は (親の側の式, ポート) の幅。
+///
+/// 幅の違う入力・出力は連続代入 (M1 と同じ拡張・切り捨て) のまま。VCS が余りのビットを接続しない (z)
+/// と分かったら、この条件を外して常に真にする [要VCS確認 V-89]。`inout` は連続代入にできないので、
+/// 幅が違っても下位の揃うビットだけの別名にする [要VCS確認 V-88]。
+fn joins_as_alias(dir: PortDir, widths: (u32, u32)) -> bool {
+    dir == PortDir::Inout || widths.0 == widths.1
 }
 
 /// 宣言の全体を指す葉。
@@ -241,6 +258,7 @@ fn whole_part(d: DeclId, kind: DeclKind, ty: &DeclType, span: Span) -> LvPart {
         lo: 0,
         width: w,
         elem: None,
+        elem_range: None,
         exact: true,
         plain: true,
         leaf: 0,
@@ -325,7 +343,8 @@ impl Elab<'_, '_> {
             // 選択の鎖をたどる (外側から: ビットの選択、最後の次元の添字、…、最初の次元の添字)。
             let mut cur = id;
             let mut range: Option<(i64, u32)> = None;
-            let mut idx: Vec<Option<i64>> = Vec::new();
+            // 添字ごとに、定数でなければ `None`、定数なら値 (X などで値が無ければ `Some(None)`)。
+            let mut idx: Vec<Option<Option<i64>>> = Vec::new();
             let mut exact = true;
             let target = loop {
                 match &tm.texprs[cur].kind {
@@ -337,8 +356,11 @@ impl Elab<'_, '_> {
                                 range = Some((*lo, *width));
                             }
                             SelectKind::Elem { index } => match &tm.texprs[*index].kind {
-                                TExprKind::Const(c) => idx.push(tm.consts[*c].to_i64()),
-                                _ => exact = false,
+                                TExprKind::Const(c) => idx.push(Some(tm.consts[*c].to_i64())),
+                                _ => {
+                                    idx.push(None);
+                                    exact = false;
+                                }
                             },
                             _ => exact = false,
                         }
@@ -366,30 +388,33 @@ impl Elab<'_, '_> {
             p.src_lo = pos;
             p.exact = exact;
             p.plain = cur == id;
-            if exact {
-                if let Some((lo, w)) = range {
-                    let hi = lo.saturating_add(i64::from(w)).min(i64::from(p.decl_width));
-                    let lo0 = lo.max(0);
-                    if lo0 < hi {
-                        // 0 <= lo0 < hi <= u32 の幅。
-                        p.lo = lo0 as u32;
-                        p.width = (hi - lo0) as u32;
-                        p.src_lo += (lo0 - lo) as u32;
-                    } else {
+            if exact && let Some((lo, w)) = range {
+                let hi = lo.saturating_add(i64::from(w)).min(i64::from(p.decl_width));
+                let lo0 = lo.max(0);
+                if lo0 < hi {
+                    // 0 <= lo0 < hi <= u32 の幅。
+                    p.lo = lo0 as u32;
+                    p.width = (hi - lo0) as u32;
+                    p.src_lo += (lo0 - lo) as u32;
+                } else {
+                    p.lo = 0;
+                    p.width = 0;
+                }
+            }
+            // 最長の静的接頭辞 (§11.5.3): 最初の次元から続く定数の添字までは範囲を絞れる。その先に定数で
+            // ない選択があれば、絞った要素の全体に書くとみなす。
+            let prefix: Vec<Option<i64>> = idx.into_iter().rev().map_while(|i| i).collect();
+            if !prefix.is_empty() {
+                let known: Option<Vec<i64>> = prefix.into_iter().collect();
+                match known.and_then(|v| Some((v.len(), prefix_range(ty, &v)?))) {
+                    Some((n, r)) => {
+                        p.elem = (n == ty.unpacked.len()).then_some(r.0);
+                        p.elem_range = Some(r);
+                    }
+                    // 範囲外・X の添字には何も書かない (§7.4.6)。
+                    None => {
                         p.lo = 0;
                         p.width = 0;
-                    }
-                }
-                if !idx.is_empty() {
-                    idx.reverse();
-                    let known: Option<Vec<i64>> = idx.into_iter().collect();
-                    match known.and_then(|v| linear_index(ty, &v)) {
-                        Some(e) => p.elem = Some(e),
-                        // 範囲外・X の添字には何も書かない (§7.4.6)。
-                        None => {
-                            p.lo = 0;
-                            p.width = 0;
-                        }
                     }
                 }
             }
@@ -659,6 +684,14 @@ impl Elab<'_, '_> {
                     }
                     _ => None,
                 };
+                let widths = {
+                    let mut r = r;
+                    while let TExprKind::Conv { arg, .. } = tm.texprs[r].kind {
+                        r = arg;
+                    }
+                    let w = |t: VType| t.width().unwrap_or(0);
+                    (w(tm.texprs[r].ty), w(port.ty))
+                };
                 let kind = if let Some((parent_decl, child_decl, with_var)) = collapse {
                     taken.insert(child_decl);
                     TLinkKind::Collapse {
@@ -666,27 +699,22 @@ impl Elab<'_, '_> {
                         child_decl,
                         with_var,
                     }
-                } else if parent_lv.net_lvalue() && child_lv.net_lvalue() {
+                } else if parent_lv.net_lvalue()
+                    && child_lv.net_lvalue()
+                    && joins_as_alias(c.dir, widths)
+                {
                     TLinkKind::Alias(zip_parts(&parent_lv, &child_lv))
                 } else if c.dir == PortDir::Inout {
                     continue; // 誤り・未対応 (SM0018、SM0125、UN0223 済み)
                 } else {
                     TLinkKind::Conn
                 };
-                let pw = {
-                    let mut r = r;
-                    while let TExprKind::Conv { arg, .. } = tm.texprs[r].kind {
-                        r = arg;
-                    }
-                    tm.texprs[r].ty
-                };
-                let w = |t: VType| t.width().unwrap_or(0);
                 let link = t.links.len() as u32;
                 t.links.push(TLink {
                     k,
                     port: c.port,
                     dir: c.dir,
-                    widths: (w(pw), w(port.ty)),
+                    widths,
                     parent_net_lvalue: parent_lv.net_lvalue(),
                     kind,
                     span: c.span,
@@ -874,6 +902,7 @@ impl Elab<'_, '_> {
                 decl,
                 bits: p.bits(),
                 elem: p.elem,
+                elem_range: p.elem_range,
                 kind,
                 writer: inst,
                 whole_port: s.whole_port,

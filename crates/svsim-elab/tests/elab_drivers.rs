@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use svsim_elab::{DriverKind, ElabOptions, NetClass};
+use svsim_elab::{DriverKind, ElabOptions, NetClass, PortLinkKind};
 use svsim_mir::{TimeExp, Timescale};
 
 /// 連続代入・ネット宣言の代入・ポートの接続・手続きの書き込みが表に載る。
@@ -225,8 +225,8 @@ fn const_expr_index_elements_are_distinct() {
     assert_eq!(multi(&e), [(8, 2)]);
 }
 
-/// 幅の違うネット同士のポート接続は、下位の揃うビットだけをつなぐ (M2 plan.md §4.5、U-5 の案 a)。
-/// 親の余りのビットへの代入とは重ならない (M1 の規則 (V-55) からの変更。[要VCS確認 V-88])。
+/// 幅の違うネット同士の出力ポートの接続は、接続先の全体を駆動する連続代入 (§23.3.3、M2 plan.md §4.5 の
+/// v1.4)。親の上位のビットへの代入とは重なる (多重ドライバ) [要VCS確認 V-89]。
 #[test]
 fn width_mismatched_whole_port_and_partial_assign() {
     let e = elab(
@@ -235,6 +235,13 @@ fn width_mismatched_whole_port_and_partial_assign() {
     );
     assert_eq!(e.codes(), ["SM0123"], "{}", e.dump());
     let t = &e.d().drivers;
-    assert!(t.classes.iter().all(|c| c.drivers.len() == 1));
+    assert_eq!(t.links[0].kind, PortLinkKind::Conn);
     assert_eq!(t.links[0].widths, (8, 4));
+    let mut got: Vec<_> = t
+        .classes
+        .iter()
+        .map(|c| (c.width, c.drivers.len()))
+        .collect();
+    got.sort_unstable();
+    assert_eq!(got, [(4, 1), (4, 1), (4, 2)]);
 }

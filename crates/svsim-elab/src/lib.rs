@@ -33,11 +33,12 @@
 //!   `UN0301` (M2)、(4) どれでもなければ `EL0008`。
 //! - 多重ドライバの判定 (M2 plan.md §4.5、§4.8): 両側がネットのポート接続 (方向は問わない。U-5 の案 a) で
 //!   つながるビットを 1 つの組 ([`NetClass`]) にまとめ、組ごとにドライバを数える。ネットは診断しない
-//!   (解決する)。範囲は LSB を 0 とする位置で比べ、定数の選択と定数の添字の配列要素を区別する
-//!   (それ以外は全体)。変数は §6.5 に従い、同じビットの連続のドライバが 2 つ以上、または連続の
-//!   ドライバと手続きの書き込み (手続き的な `assign` を含む。`force` は含まない) の両方なら誤り。
-//! - 幅の違うネット同士のポート接続は下位の揃うビットだけをつなぐ (余りのビットは未接続。
-//!   [要VCS確認 V-88])。M1 の「接続先の全体を駆動する」規則 (V-55) は、両側がネットのときは使わない。
+//!   (解決する)。範囲は LSB を 0 とする位置で比べ、最長の静的接頭辞 (§11.5.3) までを区別する
+//!   (`m[2][i]` は要素 `m[2]` の全体、`m[i]` は `m` の全体)。変数は §6.5 に従い、同じビットの
+//!   連続のドライバが 2 つ以上、または連続のドライバと手続きの書き込み (手続き的な `assign` を含む。`force` は含まない) の両方なら誤り。
+//! - 幅の違うネット同士の接続は、入力・出力ポートなら連続代入 (M1 と同じ拡張・切り捨て。接続先の全体を
+//!   駆動する) [要VCS確認 V-89]、`inout` なら下位の揃うビットだけをつなぐ (余りのビットは未接続)
+//!   [要VCS確認 V-88]。
 //! - ネット型の違う接続の型は [`dominating_net_kind`] の表 (§23.3.3.7 推定)。3 つ以上つながるときは
 //!   インスタンスの前順 (外側が先) に畳み込む。
 //! - ゲートの出力・スイッチ・`pullup`/`pulldown` の端子が 2 ビット以上なら、最下位の 1 ビットだけを
@@ -443,8 +444,12 @@ pub struct Driver {
     /// 選択を含む)。範囲外の選択などで 1 ビットも駆動しなければ幅 0。
     pub bits: Option<(u32, u32)>,
     /// 駆動する配列の要素の通し番号 ([`svsim_mir::ArrayLayout::linear_index`] と同じ行優先)。`None` は
-    /// 全体 (配列でない、または添字が定数でない)。
+    /// 全体 (配列でない、または定数でない添字がある)。
     pub elem: Option<u64>,
+    /// 書き込みうる配列の要素の範囲 (最初の通し番号, 個数): 最長の静的接頭辞 (§11.5.3)、つまり最初の次元
+    /// から続く定数の添字で絞ったもの。`elem` が `Some(e)` なら `(e, 1)`、2 次元の `m[1][i]` なら `m[1]` の
+    /// 全要素。`None` は全体 (配列でない、または最初の添字が定数でない)。
+    pub elem_range: Option<(u64, u64)>,
     /// 種類。
     pub kind: DriverKind,
     /// 駆動する構文のあるインスタンス。
@@ -495,12 +500,14 @@ pub enum PortLinkKind {
         with_var: bool,
     },
     /// 静的な別名の候補: 両側ともネットの左辺値 (名前・定数の選択・連結)。`inout` と、U-5 の案 (a) の
-    /// 入力・出力ポート。揃うビットだけが [`DriverTable::alias_segs`] の範囲にある。
+    /// 幅の同じ入力・出力ポート。[`DriverTable::alias_segs`] の範囲に区間がある (幅の違う `inout` は、揃う
+    /// 下位のビットだけ)。
     Alias {
         /// [`DriverTable::alias_segs`] の範囲。
         segs: Range<u32>,
     },
-    /// 連続代入 (`PortConn`)。親の側が式・変数、または片側が変数。
+    /// 連続代入 (`PortConn`)。親の側が式・変数、片側が変数、または入力・出力で両側の幅が違う
+    /// (M1 と同じ拡張・切り捨て [要VCS確認 V-89])。
     Conn,
 }
 
@@ -576,11 +583,20 @@ pub struct ClassDriver {
 /// [`PortLinkKind::Alias`]) をまとめた後の、メンバもドライバも同じ最大の連続したビット範囲。設計の全
 /// ネットの全ビットが、ちょうど 1 つの組に入る (ドライバの無いビットも)。変数は入らない。
 /// 配列のネットは、定数の添字で駆動・接続した要素ごとの組と、残りの全要素の組 (`elem: None`)。
+///
+/// # 宣言から組を引く
+/// メンバに載るのはコラプスの代表 (最も外側の宣言) だけなので、子のポートの宣言は直接は出てこない。
+/// 宣言 `(inst, decl)` の要素 `e` のビット `b` の組は、[`DriverTable::net_rep`] で代表 `(i, d)` を求め、
+/// メンバのうち `(m.inst, m.decl) == (i, d)`、`m.elem == e` (無ければ `m.elem == None`)、
+/// `m.bit_lo <= b < m.bit_lo + width` のものを持つ組である。コラプスした宣言どうしは幅も配列の形も同じ
+/// なので、要素とビットの番号はそのまま使える。
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct NetClass {
     /// 組の種別 (§23.3.3.7 推定。[`dominating_net_kind`])。
     pub kind: NetKind,
-    /// `kind` を決めた宣言。電荷強度とネットの遅延もこの宣言のものを使う (§23.3.3.7 記憶)。
+    /// ネットの遅延と電荷強度を取る宣言 (§23.3.3.7 記憶)。`kind` を決めた宣言。ただし、その宣言に遅延も
+    /// 電荷強度も無く、内側に同じ型でどちらかを指定した宣言があれば、その (最も外側の) 宣言
+    /// [要VCS確認 V-122]。このとき `kind` の綴りは外側のまま (`wire` と `tri` など)。
     pub kind_from: (InstId, DeclId),
     /// ビット数。
     pub width: u32,
@@ -608,6 +624,9 @@ pub struct SpecDelays {
     pub gates: Vec<(u32, StaticDelay)>,
 }
 
+/// インスタンスの宣言。
+pub type NetDecl = (InstId, DeclId);
+
 /// ドライバ表 v2 (M2 plan.md §4.1〜§4.8)。
 #[derive(Clone, Debug, Default)]
 pub struct DriverTable {
@@ -627,9 +646,21 @@ pub struct DriverTable {
     pub class_drivers: Vec<ClassDriver>,
     /// 特殊化ごとの静的な遅延。
     pub delays: IndexVec<SpecId, SpecDelays>,
+    /// コラプスで外側の宣言にまとまるネット → 代表 (最も外側の宣言)。キーの順。代表自身は載せない
+    /// ([`Self::net_rep`] で引く)。
+    pub collapsed: Vec<(NetDecl, NetDecl)>,
 }
 
 impl DriverTable {
+    /// 両側がネットのコラプス ([`PortLinkKind::Collapse`] で `with_var` でないもの) をまとめた代表 (最も
+    /// 外側の宣言)。まとめる相手が無ければ自分自身。[`NetClass`] のメンバはこの代表で書いてある。
+    pub fn net_rep(&self, inst: InstId, decl: DeclId) -> NetDecl {
+        match self.collapsed.binary_search_by_key(&(inst, decl), |x| x.0) {
+            Ok(k) => self.collapsed[k].1,
+            Err(_) => (inst, decl),
+        }
+    }
+
     /// インスタンス `inst` の宣言 `decl` のドライバ。
     pub fn of(&self, inst: InstId, decl: DeclId) -> &[Driver] {
         let lo = self

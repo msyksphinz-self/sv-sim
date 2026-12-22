@@ -618,8 +618,8 @@ M1-TP §3 の CR-1〜CR-7 (panic しない、スタックを溢れさせない�
   | 内側 \ 外側 | wire | wand | wor | trireg | tri0 | tri1 | supply0 | supply1 |
   |---|---|---|---|---|---|---|---|---|
   | wire | wire | wand (V-88a) | wor | trireg (V-88d) | tri0 (V-88f) | tri1 | supply0 | supply1 |
-  | wand | wand (V-88a) | wand | wand + 警告 (V-88b) | wand + 警告 | wand + 警告 | wand + 警告 | supply0 (V-88e) | supply1 |
-  | wor | wor | wor + 警告 (V-88b) | wor | wor + 警告 | wor + 警告 | wor + 警告 | supply0 | supply1 |
+  | wand | wand (V-88a) | wand | wor + 警告 (V-88b) | trireg + 警告 | tri0 + 警告 | tri1 + 警告 | supply0 (V-88e) | supply1 |
+  | wor | wor | wand + 警告 (V-88b) | wor | trireg + 警告 | tri0 + 警告 | tri1 + 警告 | supply0 | supply1 |
   | trireg | trireg (V-88d) | wand + 警告 | wor + 警告 | trireg | tri0 | tri1 | supply0 | supply1 |
   | tri0 | tri0 (V-88f) | wand + 警告 | wor + 警告 | tri0 | tri0 | tri1 + 警告 (V-88c) | supply0 | supply1 |
   | tri1 | tri1 | wand + 警告 | wor + 警告 | tri1 | tri0 + 警告 (V-88c) | tri1 | supply0 | supply1 |

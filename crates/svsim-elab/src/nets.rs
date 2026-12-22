@@ -13,12 +13,14 @@ use svsim_common::Idx;
 use svsim_common::diag::{DiagCode, Diagnostic, Label};
 use svsim_common::source::Span;
 use svsim_mir::InstId;
-use svsim_sema::hir::{DeclId, DeclKind, NetKind, ProcContKind};
+use svsim_sema::hir::{DeclId, DeclKind, ModuleId, NetKind, ProcContKind};
 use svsim_sema::types::DeclType;
 
 use crate::codes;
 use crate::elab::Elab;
-use crate::{ClassDriver, Driver, DriverKind, DriverTable, NetBits, NetClass, PortLinkKind};
+use crate::{
+    ClassDriver, Driver, DriverKind, DriverTable, NetBits, NetClass, NetDecl, PortLinkKind,
+};
 
 /// ポートでつないだ 2 つのネットの型から、まとめたネットの型を決める (§23.3.3.7 推定、M2 plan.md §4.5 の
 /// D-3)。`(型, 警告するか)`。返すのは `outer` か `inner` のどちらかそのもの。
@@ -31,13 +33,7 @@ use crate::{ClassDriver, Driver, DriverKind, DriverTable, NetBits, NetClass, Por
 /// 表は記憶なので組ごとに VCS で確かめる [要VCS確認 V-88a〜V-88g]。
 pub fn dominating_net_kind(outer: NetKind, inner: NetKind) -> (NetKind, bool) {
     use NetKind as K;
-    let norm = |k: NetKind| match k {
-        K::Tri => K::Wire,
-        K::Triand => K::Wand,
-        K::Trior => K::Wor,
-        k => k,
-    };
-    let (o, i) = (norm(outer), norm(inner));
+    let (o, i) = (base_kind(outer), base_kind(inner));
     let supply = |k| matches!(k, K::Supply0 | K::Supply1);
     let pulled = |k| matches!(k, K::Tri0 | K::Tri1);
     if o == i || i == K::Wire {
@@ -56,6 +52,16 @@ pub fn dominating_net_kind(outer: NetKind, inner: NetKind) -> (NetKind, bool) {
         (inner, true)
     } else {
         (outer, true)
+    }
+}
+
+/// 解決の規則が同じ綴りをまとめる (§6.6.1、§6.6.3)。
+fn base_kind(k: NetKind) -> NetKind {
+    match k {
+        NetKind::Tri => NetKind::Wire,
+        NetKind::Triand => NetKind::Wand,
+        NetKind::Trior => NetKind::Wor,
+        k => k,
     }
 }
 
@@ -146,6 +152,97 @@ fn driver_what(k: DriverKind) -> &'static str {
     }
 }
 
+/// 変数への書き込み 1 個 (多重ドライバの検査用)。
+#[derive(Clone, Copy, Debug)]
+struct VarWrite {
+    /// 要素の範囲 `[最初, 最後の次)`。
+    elems: (u64, u64),
+    /// ビットの範囲 `[lo, hi)`。
+    lo: u32,
+    hi: u32,
+    /// 手続きの書き込み (偽なら連続のドライバ)。
+    proc: bool,
+    span: Span,
+    what: &'static str,
+}
+
+/// 同じビットに書く組のうち、少なくとも片方が連続のドライバであるものを 1 つ探す (§6.5)。
+///
+/// 要素の範囲は静的接頭辞の指す範囲 (行優先) なので、2 つの範囲は離れているか、片方がもう片方を含む。
+/// 範囲ごとに、それを含む範囲の書き込みと合わせて見る。連続のドライバが無い範囲は見ない。内側に狭い
+/// 範囲を持つ書き込みは定数でない添字のもので、要素の全ビットを占めるから、連続のドライバと合わせて見た
+/// 時点で必ず見つかって終わる。だから要素の数だけ見直すことは無く、全体で O(n log n)。
+fn find_conflict(mut ws: Vec<VarWrite>) -> Option<(VarWrite, VarWrite)> {
+    // 安定な整列: 外側の範囲が先、同じ範囲の中は元の順。
+    ws.sort_by_key(|w| (w.elems.0, std::cmp::Reverse(w.elems.1)));
+    // 今の範囲を含む範囲 (外側が先): (書き込み, 連続のドライバがあるか)。
+    let mut outer: Vec<(&[VarWrite], bool)> = Vec::new();
+    for own in ws.chunk_by(|a, b| a.elems == b.elems) {
+        while outer
+            .last()
+            .is_some_and(|o| o.0[0].elems.1 <= own[0].elems.0)
+        {
+            outer.pop();
+        }
+        outer.push((own, own.iter().any(|w| !w.proc)));
+        if !outer.iter().any(|o| o.1) {
+            continue;
+        }
+        let mut v: Vec<&VarWrite> = outer.iter().flat_map(|o| o.0).collect();
+        v.sort_by_key(|w| w.lo);
+        // それまでで最も右まで届く連続のドライバ・手続きの書き込み。
+        let mut reach: [Option<&VarWrite>; 2] = [None, None];
+        for w in v {
+            let hit = |r: Option<&VarWrite>| r.filter(|r| r.hi > w.lo).copied();
+            let other = hit(reach[0]).or_else(|| if w.proc { None } else { hit(reach[1]) });
+            if let Some(o) = other {
+                return Some((o, *w));
+            }
+            let r = &mut reach[usize::from(w.proc)];
+            if r.is_none_or(|r| r.hi < w.hi) {
+                *r = Some(w);
+            }
+        }
+    }
+    None
+}
+
+/// 型の畳み込みで見るメンバ。
+#[derive(Clone, Copy, Debug)]
+struct KindAt {
+    net: NetId,
+    kind: NetKind,
+    /// 宣言に遅延か電荷強度の指定がある。
+    spec: bool,
+}
+
+/// コラプスでまとめたネットの組の、型を決めるための要約。
+struct GroupKinds {
+    root: NetId,
+    /// (型, 指定の有無) ごとの最初のメンバ (番号の昇順)。
+    first: Vec<KindAt>,
+    /// 型ごとの全メンバ (番号の昇順)。
+    by_kind: Vec<(NetKind, Vec<NetId>)>,
+}
+
+/// `EL0013` を出し終えたメンバ: (型を決めた宣言のモジュールと宣言, 組の代表, メンバの型) → `by_kind` の
+/// 列の飛び先 ([`skip_done`])。診断の文言と位置は宣言で決まるので、同じ宣言の別のインスタンスとの組み
+/// 合わせは見直さない。
+type Warned = HashMap<(ModuleId, DeclId, NetId, NetKind), HashMap<usize, usize>>;
+
+/// `i` 以降で、まだ済んでいない最初の位置 (`next` は済んだ位置 → 次の候補。経路を縮める)。
+fn skip_done(next: &mut HashMap<usize, usize>, i: usize) -> usize {
+    let mut end = i;
+    while let Some(&n) = next.get(&end) {
+        end = n;
+    }
+    let mut at = i;
+    while at != end {
+        at = next.insert(at, end).unwrap_or(end);
+    }
+    end
+}
+
 /// 別名の片側: (ネットの代表, 要素, 先頭のビット, 幅)。
 type Side = (NetId, Option<u64>, u32, u32);
 
@@ -168,11 +265,11 @@ impl BitSpace {
 }
 
 impl Elab<'_, '_> {
-    fn decl_type(&self, (inst, decl): (InstId, DeclId)) -> &DeclType {
+    fn decl_type(&self, (inst, decl): NetDecl) -> &DeclType {
         &self.specs[self.insts[inst].spec].decl_types[decl]
     }
 
-    fn net_kind(&self, (inst, decl): (InstId, DeclId)) -> NetKind {
+    fn net_kind(&self, (inst, decl): NetDecl) -> NetKind {
         match self.module_of(inst).decls[decl].kind {
             DeclKind::Net(k) => k,
             _ => unreachable!("only nets are numbered"),
@@ -207,50 +304,46 @@ impl Elab<'_, '_> {
             }
             let ty = self.decl_type(key);
             let width = width_of(ty);
-            // (要素, lo, hi, 手続きか, 位置, 説明)。手続き的な `assign` は手続きの書き込み (§6.5 記憶)。
-            // `force` は連続のドライバのある変数にも書ける (§10.6.2)。
-            type W = (Option<u64>, u32, u32, bool, Span, &'static str);
-            let mut ws: Vec<W> = Vec::new();
+            let count = elem_count(ty);
+            let mut ws: Vec<VarWrite> = Vec::new();
+            let mut add = |elems: Option<(u64, u64)>, bits, proc, span, what| {
+                let (first, n) = elems.unwrap_or((0, count));
+                let (lo, hi) = range_of(bits, width);
+                if lo < hi {
+                    ws.push(VarWrite {
+                        elems: (first, first.saturating_add(n)),
+                        lo,
+                        hi,
+                        proc,
+                        span,
+                        what,
+                    });
+                }
+            };
             for d in ds {
-                let (lo, hi) = range_of(d.bits, width);
-                ws.push((d.elem, lo, hi, is_proc(d), d.span, driver_what(d.kind)));
+                add(
+                    d.elem_range,
+                    d.bits,
+                    is_proc(d),
+                    d.span,
+                    driver_what(d.kind),
+                );
             }
+            // 手続き的な `assign` は手続きの書き込み (§6.5 記憶)。`force` は連続のドライバのある変数にも
+            // 書ける (§10.6.2)。
             for o in tab.overrides_of(key.0, key.1) {
                 if o.kind == ProcContKind::Assign && !o.end {
-                    let (lo, hi) = range_of(o.bits, width);
                     let what = "a procedural continuous assignment";
-                    ws.push((o.elem, lo, hi, true, o.span, what));
+                    add(o.elem.map(|e| (e, 1)), o.bits, true, o.span, what);
                 }
             }
-            ws.retain(|w| w.1 < w.2);
-            let mut elems: Vec<Option<u64>> = ws.iter().map(|w| w.0).collect();
-            elems.sort_unstable();
-            elems.dedup();
-            let mut found: Option<(W, W)> = None;
-            'elems: for el in elems {
-                let mut v: Vec<&W> = ws.iter().filter(|w| w.0.is_none() || w.0 == el).collect();
-                v.sort_by_key(|w| w.1);
-                // それまでで最も右まで届く連続のドライバ・手続きの書き込み。
-                let mut reach: [Option<&W>; 2] = [None, None];
-                for w in v {
-                    let hit = |r: Option<&W>| r.filter(|r| r.2 > w.1).copied();
-                    let other = hit(reach[0]).or_else(|| if w.3 { None } else { hit(reach[1]) });
-                    if let Some(o) = other {
-                        found = Some((o, *w));
-                        break 'elems;
-                    }
-                    let r = &mut reach[usize::from(w.3)];
-                    if r.is_none_or(|r| r.2 < w.2) {
-                        *r = Some(w);
-                    }
-                }
-            }
+            let found = find_conflict(ws);
             if let Some((mut a, mut b)) = found {
-                if b.4 < a.4 {
+                if b.span < a.span {
                     std::mem::swap(&mut a, &mut b);
                 }
                 let n = self.name(decl.name);
-                let (code, msg) = if a.3 || b.3 {
+                let (code, msg) = if a.proc || b.proc {
                     (
                         codes::EL0016,
                         format!(
@@ -264,54 +357,124 @@ impl Elab<'_, '_> {
                         format!("variable `{n}` has more than one continuous driver (§6.5)"),
                     )
                 };
-                self.two_spans(code, msg, (a.4, a.5), (b.4, b.5));
+                self.two_spans(code, msg, (a.span, a.what), (b.span, b.what));
             }
         }
     }
 
-    /// `members` (ネットの番号の昇順 = 外側が先) の型を畳み込む (§23.3.3.7)。
-    fn merged_kind(
-        &mut self,
-        nets: &[(InstId, DeclId)],
-        members: &[NetId],
-    ) -> (NetKind, (InstId, DeclId)) {
-        let mut from = nets[members[0] as usize];
-        let mut kind = self.net_kind(from);
-        for &n in &members[1..] {
-            let inner = nets[n as usize];
-            let ik = self.net_kind(inner);
-            let (k, warn) = dominating_net_kind(kind, ik);
-            let inner_wins = k == ik && k != kind;
-            if warn {
-                let od = &self.module_of(from.0).decls[from.1];
-                let id = &self.module_of(inner.0).decls[inner.1];
-                let msg = format!(
-                    "`{}` nets `{}` and `{}` nets `{}` are connected through a port; neither net \
-                     type dominates, so `{}` is used (§23.3.3.7)",
-                    kind.keyword(),
-                    self.name(od.name),
-                    ik.keyword(),
-                    self.name(id.name),
-                    k.keyword()
-                );
-                self.diags.emit(
-                    Diagnostic::warning(msg)
-                        .with_code(codes::EL0013)
-                        .with_label(Label::primary(id.span, "inner net"))
-                        .with_label(Label::secondary(od.span, "outer net")),
-                );
+    /// 組 1 つ分 (`members` は代表が同じネット、番号の昇順) の、型を決めるための要約。
+    fn group_kinds(&self, nets: &[NetDecl], members: &[(NetId, NetId)]) -> GroupKinds {
+        let mut g = GroupKinds {
+            root: members[0].0,
+            first: Vec::new(),
+            by_kind: Vec::new(),
+        };
+        for &(_, net) in members {
+            let (inst, decl) = nets[net as usize];
+            let kind = self.net_kind((inst, decl));
+            let attrs = self.module_of(inst).net_attrs(decl);
+            let spec = attrs.is_some_and(|a| a.delay.is_some() || a.charge.is_some());
+            if !g.first.iter().any(|f| (f.kind, f.spec) == (kind, spec)) {
+                g.first.push(KindAt { net, kind, spec });
             }
-            if inner_wins {
-                (kind, from) = (k, inner);
+            match g.by_kind.iter_mut().find(|x| x.0 == kind) {
+                Some(x) => x.1.push(net),
+                None => g.by_kind.push((kind, vec![net])),
             }
         }
-        (kind, from)
+        g
+    }
+
+    /// `groups` の全ネットの型を、番号の昇順 (外側が先) に畳み込む (§23.3.3.7)。結果は型と
+    /// [`NetClass::kind_from`]。
+    ///
+    /// 全メンバは見ない (バス全体と各ビットを多数のインスタンスにつなぐと、組ごとに見直して二次に
+    /// なる)。今の型は強い方へ動くだけで、一度負けたか並んだ型が後で勝つことは無いので、結果を決めるのは
+    /// 各組の (型, 遅延・電荷強度の有無) ごとの最初のメンバだけである。
+    fn merged_kind(
+        &mut self,
+        nets: &[NetDecl],
+        groups: &[&GroupKinds],
+        warned: &mut Warned,
+    ) -> (NetKind, NetDecl) {
+        let mut steps: Vec<KindAt> = groups.iter().flat_map(|g| g.first.clone()).collect();
+        steps.sort_unstable_by_key(|s| s.net);
+        // 型を決めた宣言の移り変わり。
+        let mut path = vec![steps[0]];
+        let (mut cur, mut from) = (steps[0], steps[0]);
+        for &s in &steps[1..] {
+            let (k, _) = dominating_net_kind(cur.kind, s.kind);
+            if k == s.kind && k != cur.kind {
+                path.push(s);
+                (cur, from) = (s, s);
+            } else if !from.spec && s.spec && base_kind(cur.kind) == base_kind(s.kind) {
+                from = s; // 遅延・電荷強度は内側のもの [要VCS確認 V-122]
+            }
+        }
+        // 支配関係の無い組の警告。`path[i]` の次のメンバから `path[i + 1]` までが `path[i]` と比べられる。
+        for (i, at) in path.iter().enumerate() {
+            let last = path.get(i + 1).map_or(NetId::MAX, |n| n.net);
+            for g in groups {
+                for (kind, list) in &g.by_kind {
+                    if !dominating_net_kind(at.kind, *kind).1 {
+                        continue;
+                    }
+                    let (inst, decl) = nets[at.net as usize];
+                    let key = (
+                        self.specs[self.insts[inst].spec].module,
+                        decl,
+                        g.root,
+                        *kind,
+                    );
+                    let next = warned.entry(key).or_default();
+                    let mut j = skip_done(next, list.partition_point(|n| *n <= at.net));
+                    while j < list.len() && list[j] <= last {
+                        next.insert(j, j + 1);
+                        self.warn_dissimilar(nets[at.net as usize], nets[list[j] as usize]);
+                        j = skip_done(next, j + 1);
+                    }
+                }
+            }
+        }
+        (cur.kind, nets[from.net as usize])
+    }
+
+    /// 支配関係の無い型のネットがつながった警告 (`EL0013`)。`a` がそれまでの型を決めたネット。
+    fn warn_dissimilar(&mut self, a: NetDecl, b: NetDecl) {
+        let (ak, bk) = (self.net_kind(a), self.net_kind(b));
+        let ad = &self.module_of(a.0).decls[a.1];
+        let bd = &self.module_of(b.0).decls[b.1];
+        // `a` は番号が小さいだけで、`b` の外側とは限らない (同じネットにつないだ兄弟の子どうし)。
+        let mut up = self.insts[b.0].parent;
+        while up.is_some_and(|p| p != a.0) {
+            up = up.and_then(|p| self.insts[p].parent);
+        }
+        let labels = if up.is_some() {
+            ("inner net", "outer net")
+        } else {
+            ("one of the connected nets", "the other connected net")
+        };
+        let msg = format!(
+            "`{}` nets `{}` and `{}` nets `{}` are connected through a port; neither net \
+             type dominates, so `{}` is used (§23.3.3.7)",
+            ak.keyword(),
+            self.name(ad.name),
+            bk.keyword(),
+            self.name(bd.name),
+            dominating_net_kind(ak, bk).0.keyword()
+        );
+        self.diags.emit(
+            Diagnostic::warning(msg)
+                .with_code(codes::EL0013)
+                .with_label(Label::primary(bd.span, labels.0))
+                .with_label(Label::secondary(ad.span, labels.1)),
+        );
     }
 
     /// 全ネットの組を作り ([`NetClass`])、`uwire` の多重ドライバを診断する。
     pub(crate) fn build_classes(&mut self, tab: &mut DriverTable) {
         // ネットに番号を振る。
-        let mut nets: Vec<(InstId, DeclId)> = Vec::new();
+        let mut nets: Vec<NetDecl> = Vec::new();
         // インスタンスごとの先頭の番号 (最後に番兵)。
         let mut first: Vec<usize> = Vec::with_capacity(self.insts.len() + 1);
         for inst in self.insts.indices() {
@@ -354,12 +517,19 @@ impl Elab<'_, '_> {
                 _ => groups.push((r, i..i + 1)),
             }
         }
-        let members_of = |r: NetId| -> Vec<NetId> {
+        let members_of = |r: NetId| -> &[(NetId, NetId)] {
             let k = groups
                 .binary_search_by_key(&r, |g| g.0)
                 .expect("a representative");
-            by_root[groups[k].1.clone()].iter().map(|x| x.1).collect()
+            &by_root[groups[k].1.clone()]
         };
+        tab.collapsed = (0..nets.len())
+            .filter_map(|n| {
+                let r = uf.find(n);
+                (r != n).then(|| (nets[n], nets[r]))
+            })
+            .collect();
+        let mut warned = Warned::new();
         // 2. 別名のビットの空間。
         let mut keys: Vec<(NetId, Option<u64>)> = Vec::new();
         let mut segs: Vec<[Side; 2]> = Vec::new();
@@ -462,8 +632,8 @@ impl Elab<'_, '_> {
             if elems.is_empty() {
                 continue;
             }
-            let ms = members_of(r);
-            let (kind, from) = self.merged_kind(&nets, &ms);
+            let gk = self.group_kinds(&nets, members_of(r));
+            let (kind, from) = self.merged_kind(&nets, &[&gk], &mut warned);
             for el in elems {
                 let v = ents_of(es, el);
                 sweep(width, &v, |lo, hi, active| {
@@ -504,7 +674,8 @@ impl Elab<'_, '_> {
         db.sort_unstable();
         // 1 ビット進めても同じ形の組をまとめる。
         let mut cur: Option<Run> = None;
-        let mut kinds: HashMap<Vec<NetId>, (NetKind, (InstId, DeclId))> = HashMap::new();
+        let mut kinds: HashMap<Vec<NetId>, (NetKind, NetDecl)> = HashMap::new();
+        let mut summaries: HashMap<NetId, GroupKinds> = HashMap::new();
         let mut runs: Vec<Run> = Vec::new();
         let mut d0 = 0;
         for ms in mb.chunk_by(|a, b| a.0 == b.0) {
@@ -544,9 +715,13 @@ impl Elab<'_, '_> {
             let (kind, from) = match kinds.get(&roots) {
                 Some(k) => *k,
                 None => {
-                    let mut ms: Vec<NetId> = roots.iter().flat_map(|r| members_of(*r)).collect();
-                    ms.sort_unstable();
-                    let k = self.merged_kind(&nets, &ms);
+                    for r in &roots {
+                        summaries
+                            .entry(*r)
+                            .or_insert_with(|| self.group_kinds(&nets, members_of(*r)));
+                    }
+                    let gs: Vec<&GroupKinds> = roots.iter().map(|r| &summaries[r]).collect();
+                    let k = self.merged_kind(&nets, &gs, &mut warned);
                     kinds.insert(roots.clone(), k);
                     k
                 }
@@ -569,6 +744,13 @@ impl Elab<'_, '_> {
         }
         // 6. uwire (§6.6.2)。
         if has_uwire {
+            // 代表 → その組の最初の `uwire`。
+            let mut uwire_of: HashMap<NetId, NetId> = HashMap::new();
+            for &(r, n) in &by_root {
+                if self.net_kind(nets[n as usize]) == NetKind::Uwire {
+                    uwire_of.entry(r).or_insert(n);
+                }
+            }
             let mut done: HashSet<NetId> = HashSet::new();
             for (c, roots) in out.classes.iter().zip(&out.roots) {
                 let ds = &out.drivers[c.drivers.start as usize..c.drivers.end as usize];
@@ -580,11 +762,7 @@ impl Elab<'_, '_> {
                 if ds.len() < 2 && sw.is_none() {
                     continue;
                 }
-                let Some(u) = roots
-                    .iter()
-                    .flat_map(|r| members_of(*r))
-                    .find(|n| self.net_kind(nets[*n as usize]) == NetKind::Uwire)
-                else {
+                let Some(u) = roots.iter().find_map(|r| uwire_of.get(r).copied()) else {
                     continue;
                 };
                 if !done.insert(u) {
@@ -642,7 +820,7 @@ impl ClassOut {
     fn push(
         &mut self,
         kind: NetKind,
-        kind_from: (InstId, DeclId),
+        kind_from: NetDecl,
         width: u32,
         ms: &[NetBits],
         ds: &[ClassDriver],

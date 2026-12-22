@@ -524,3 +524,144 @@ fn many_drivers() {
     assert_eq!(d.drivers.classes.len(), n);
     assert!(d.drivers.classes.iter().all(|c| c.drivers.len() == 1));
 }
+
+/// §23.3.3、M2 plan.md §4.5 (v1.4): 幅の違う入力・出力は連続代入 (接続そのものがドライバ) [要VCS確認 V-89]。
+/// 幅の同じ部分選択は別名、幅の違う `inout` は下位だけの別名。
+#[test]
+fn mismatched_widths_stay_continuous() {
+    let e = elab(
+        "module i8 (input [7:0] p); endmodule\n\
+         module o4 (output [3:0] p); endmodule\n\
+         module io (inout [7:0] p); endmodule\n\
+         module top; wire [3:0] a; wire [7:0] b; wire [3:0] c;\n\
+           i8 u0 (.p(a)); o4 u1 (.p(b)); io u2 (.p(c));\n\
+           i8 u3 (.p({a, a})); o4 u4 (.p(b[4:1])); i8 u5 (.p(b[3:0]));\n\
+         endmodule\n",
+    );
+    assert!(e.errors().is_empty(), "{}", e.dump());
+    let t = &e.d().drivers;
+    let conn: Vec<bool> = t
+        .links
+        .iter()
+        .map(|l| l.kind == PortLinkKind::Conn)
+        .collect();
+    assert_eq!(conn, [true, true, false, false, false, true]);
+    assert_eq!(t.segs(&t.links[2])[0].width, 4);
+    // 拡張した全ビットを駆動する。
+    assert!(classes(&e).contains(&"wire[8] top.u0.p+0 <- 1".to_owned()));
+    assert_eq!(drivers(&e, "top", "b")[0].bits, None);
+}
+
+/// §6.5、§11.5.3: 変数の重なりは最長の静的接頭辞で判定する。先頭から続く定数の添字は区別し、定数でない
+/// 添字から先は全体とみなす。
+#[test]
+fn variable_static_prefix() {
+    let m = "module d (output [7:0] y); assign y = 8'h1; endmodule\n";
+    let one = "reg [7:0] m [0:3]; integer i; d u (.y(m[0]));";
+    let two = "reg [7:0] m [0:1][0:3]; integer i; d u (.y(m[0][1]));";
+    let desc = "reg [7:0] m [4:3][3:0]; integer i; d u (.y(m[3][1]));";
+    for (decl, lhs, clash) in [
+        (one, "m[2][i]", false),
+        (one, "m[2][i+:2]", false),
+        (one, "m[0][i]", true),
+        (one, "m[i]", true),
+        (one, "m[i][3:0]", true),
+        // 範囲外・X の添字には書かない (§7.4.6)。
+        (one, "m[4][i]", false),
+        (one, "m[1'bx][i]", false),
+        (two, "m[1][i]", false),
+        (two, "m[1][i][2]", false),
+        (two, "m[0][2][i]", false),
+        (two, "m[0][1][i]", true),
+        (two, "m[0][i]", true),
+        // 定数の添字でも、定数でない添字の後ろなら接頭辞ではない。
+        (two, "m[i][2]", true),
+        (two, "m[2][i]", false),
+        (desc, "m[4][i]", false),
+        (desc, "m[3][i]", true),
+    ] {
+        let e = elab(&format!(
+            "{m}module top; {decl} initial {lhs} = 0; endmodule\n"
+        ));
+        let want: &[&str] = if clash { &["EL0016"] } else { &[] };
+        assert_eq!(e.errors(), want, "{decl} {lhs}: {}", e.dump());
+    }
+    // 連続のドライバどうし (EL0015)。
+    let e = elab(&format!(
+        "{m}module top; {two} d v (.y(m[0][1])); endmodule\n"
+    ));
+    assert_eq!(e.errors(), ["EL0015"], "{}", e.dump());
+    let e = elab(&format!(
+        "{m}module top; {two} d v (.y(m[1][1])); endmodule\n"
+    ));
+    e.assert_clean();
+    // 表の欄。
+    let e = elab(&format!(
+        "{m}module top; {two} initial m[1][i] = 0; initial m[1][2][i] = 0; endmodule\n"
+    ));
+    e.assert_clean();
+    let mut got: Vec<_> = drivers(&e, "top", "m")
+        .iter()
+        .map(|d| (d.elem_range, d.elem, d.bits))
+        .collect();
+    got.sort_unstable();
+    let want = [
+        (Some((1, 1)), Some(1), None),
+        (Some((4, 4)), None, None),
+        (Some((6, 1)), Some(6), None),
+    ];
+    assert_eq!(got, want);
+}
+
+/// 子のポートの宣言から、コラプスの代表と組を引く ([`svsim_elab::DriverTable::net_rep`])。
+#[test]
+fn net_rep_of_child_ports() {
+    let e = elab(
+        "module c (input [3:0] p, input q); endmodule\n\
+         module b (input [3:0] p); c u (.p(p), .q(p[1])); endmodule\n\
+         module top; wire [3:0] n; reg [3:0] r; b x (.p(n)); b y (.p(r)); endmodule\n",
+    );
+    let d = e.assert_clean();
+    let at = |i: &str, n: &str| (e.inst(i), e.decl(e.inst(i), n));
+    let rep = |i: &str, n: &str| {
+        let (i, n) = at(i, n);
+        d.drivers.net_rep(i, n)
+    };
+    assert_eq!(rep("top.x.u", "p"), at("top", "n"));
+    assert_eq!(rep("top.x", "p"), at("top", "n"));
+    assert_eq!(rep("top", "n"), at("top", "n"));
+    // 部分選択の別名は格納を共有しない。変数との接続はまとめない。
+    assert_eq!(rep("top.x.u", "q"), at("top.x.u", "q"));
+    assert_eq!(rep("top.y.u", "p"), at("top.y", "p"));
+}
+
+/// 組の計算量 (M2-T8 のレビュー m-2、m-3): バス全体と各ビットを多数のインスタンスにつなぐ形と、出力ポートで
+/// 駆動する配列の変数。二次の実装では分の単位になる件数。
+#[test]
+fn many_instances_on_one_bus_or_array() {
+    let n = 20_000;
+    // 型の警告 (wand と wor) が出る形でも同じ。
+    for (kind, codes) in [("wire", &[][..]), ("wor", &["EL0013"][..])] {
+        let mut s = format!(
+            "module l (all, sel); input [{0}:0] all; {kind} [{0}:0] all; input sel; endmodule\n\
+             module top; {1} [{0}:0] all;\n",
+            n - 1,
+            if kind == "wor" { "wand" } else { "wire" },
+        );
+        for i in 0..n {
+            s.push_str(&format!("l u{i} (all, all[{i}]);\n"));
+        }
+        s.push_str("endmodule\n");
+        let e = elab(&s);
+        assert_eq!(e.codes(), codes, "{kind}");
+        assert_eq!(e.d().drivers.classes.len(), n);
+    }
+    let mut s = format!(
+        "module l (output [7:0] q); endmodule\nmodule top; integer i; reg [7:0] m [0:{n}];\n"
+    );
+    for i in 0..n {
+        s.push_str(&format!("l u{i} (m[{i}]);\n"));
+    }
+    s.push_str(&format!("initial m[{n}][i] = 0;\nendmodule\n"));
+    elab(&s).assert_clean();
+}

@@ -1222,8 +1222,12 @@ fn m2a_not_wired_guard(elab: &ElabDesign, diags: &mut DiagSink) -> bool {
     ok
 }
 
-/// 解決しないと正しく実行できないネットのドライバの位置 (ガード用。M2-T14a で単位を作ったら外す)。
-/// 組 (`NetClass`) の多重ドライバと、別名の候補をまだ `PortConn` で実行するために重なるもの。
+/// 解決しないと正しく実行できないネットのドライバの位置 (ガード用)。組 (`NetClass`) の多重ドライバと、
+/// 別名の候補をまだ `PortConn` で実行するために重なるもの。後者は、コラプスでまとめた宣言の全部
+/// (`DriverTable::net_rep` の代表ごと) のドライバを合わせて調べる (親と子に分かれた重なりも見つける)。
+///
+/// **M2-T14a が別名を含む複数メンバの単位を作り、`PortLinkKind::Alias` の `PortConn` を作らなくなったら
+/// 外す** (両方がそろうまで外さない。M2 plan.md §4.5 の v1.4)。
 fn unresolved_nets(elab: &ElabDesign) -> Vec<svsim_common::source::Span> {
     use svsim_elab::PortLinkKind as L;
     let t = &elab.drivers;
@@ -1233,47 +1237,49 @@ fn unresolved_nets(elab: &ElabDesign) -> Vec<svsim_common::source::Span> {
             out.push(t.drivers[second.driver as usize].span);
         }
     }
-    for ds in t
+    let collapsed = |l: u32| {
+        matches!(
+            t.links[l as usize].kind,
+            L::Collapse {
+                with_var: false,
+                ..
+            }
+        )
+    };
+    // (代表, 要素, 先頭のビット, 最後の次のビット, 位置)。
+    let mut v: Vec<_> = t
         .drivers
-        .chunk_by(|a, b| (a.inst, a.decl) == (b.inst, b.decl))
-    {
-        let m = &elab.hir.modules[elab.spec_of(ds[0].inst).module];
-        if !matches!(m.decls[ds[0].decl].kind, hir::DeclKind::Net(_)) {
-            continue;
-        }
-        let collapsed = |l: u32| {
-            matches!(
-                t.links[l as usize].kind,
-                L::Collapse {
-                    with_var: false,
-                    ..
-                }
-            )
-        };
-        let mut v: Vec<_> = ds
-            .iter()
-            .filter(|d| !d.link.is_some_and(collapsed))
-            .map(|d| {
-                let (lo, w) = d.bits.unwrap_or((0, u32::MAX));
-                (d.elem, lo, lo.saturating_add(w), d.span)
-            })
-            .filter(|d| d.1 < d.2)
-            .collect();
-        v.sort_by_key(|d| (d.0, d.1));
+        .iter()
+        .filter(|d| {
+            let m = &elab.hir.modules[elab.spec_of(d.inst).module];
+            matches!(m.decls[d.decl].kind, hir::DeclKind::Net(_)) && !d.link.is_some_and(collapsed)
+        })
+        .map(|d| {
+            let (lo, w) = d.bits.unwrap_or((0, u32::MAX));
+            let rep = t.net_rep(d.inst, d.decl);
+            (rep, d.elem, lo, lo.saturating_add(w), d.span)
+        })
+        .filter(|d| d.2 < d.3)
+        .collect();
+    v.sort_by_key(|d| (d.0, d.1, d.2));
+    for v in v.chunk_by(|a, b| a.0 == b.0) {
         // 要素の無いドライバは全要素に掛かる。
-        let whole = v.first().is_some_and(|d| d.0.is_none()) && v.iter().any(|d| d.0.is_some());
+        let whole = v[0].1.is_none() && v.iter().any(|d| d.1.is_some());
         let mut reach = 0;
         for w in 0..v.len() {
-            if w > 0 && v[w].0 != v[w - 1].0 {
+            if w > 0 && v[w].1 != v[w - 1].1 {
                 reach = 0;
             }
-            if whole || v[w].1 < reach {
-                out.push(v[w].3);
+            if whole || v[w].2 < reach {
+                out.push(v[w].4);
                 break;
             }
-            reach = reach.max(v[w].2);
+            reach = reach.max(v[w].3);
         }
     }
+    // 同じ位置は 1 回だけ (組の多重ドライバは 2 つ目の検査にも掛かる)。
+    out.sort_unstable();
+    out.dedup();
     out
 }
 
