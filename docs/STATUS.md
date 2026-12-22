@@ -114,7 +114,7 @@
 | M2-T11b | MIR の型 (Rail)・検証器・solve の作り直し。T12-fix・T11b-ref の後 | implementer | doing |
 | M2-T14b-1 | mirgen (M2a 2) のスイッチ網以外: `inout`・別名、ゲート、force/assign、`%v` の引数。T11b と並行 | implementer | doing |
 | M2-T14b-2 | mirgen のスイッチ網の構築。T11b と T14b-1 の後 | implementer | todo |
-| M2-T14a-slot レビュー | T14a-fix・T12-fix・T14a-slot のコードレビュー | code-reviewer | doing |
+| M2-T14a-slot レビュー | T14a-fix・T12-fix・T14a-slot のコードレビュー | code-reviewer | done |
 | M2-T11c | gate_sens を (信号, ビット) 単位にする (性能)。T14b の後 | implementer | todo |
 | M2-T20b | VCS 確認集に V-122〜V-131 を足す | test-planner | todo |
 | M2-T20 | M2 の VCS 確認用テスト集 (波3) — 153 項目、Icarus で構文確認済み | implementer | done |
@@ -339,6 +339,7 @@
 | 2026-12-22 | M2-T11b-icarus | 21 設計を CI の Icarus 12 で実行 (run 50997861685)。予想は実行前に作成 (`predict.py` の計算)。**静的な網 (supply・inv_pair・rtran_levels) の判定行 22 行は 4 値がすべて新定義と一致、旧定義とは 0 行一致**。tran_collapse・pass_mux・sram・cross_vector も全行一致 (cross_vector の判定行 8 行も新定義)。→ **T11b に進む**。一致した 7 設計だけ期待出力を取り込んだ。不一致の判断: (1) inv_chain・cross_scalar・sr_latch・osc_*_scalar: Icarus は、制御が同じ網のスカラの節点のとき 1 段前の値を使うと見られる (inv_chain の 10 値がこの仮説どおり。同じたすき掛けをベクタで書くと Icarus も新定義と一致)。(2) bitline・tgate_latch: `not` の出力が z になる、どの定義でも出ない値で、原因は未調査。(3) wired: Icarus は網の中の wand/wor を区別しないと見られる (V-130 のまま)。(4) **ctl_x の W-23 は未解決**: 制御 x で c3 が Icarus は `65X`、新旧とも `650`。Icarus も制御 0 と 1 では 0 なので定義は変えないが、**V-87 を VCS で優先して確かめる**。(5) trireg は Icarus 未対応。osc_*_vector は Icarus も止まらない (制限時間を 5 秒に短縮)。残りの設計の known_diff と期待出力は T14b で付ける | マネージャ |
 | 2026-12-22 | M2-T14a-slot | 取り込み。枠は駆動するビットの幅だけ (`DriverSlot.bit_lo`)、インスタンスごとに位置が違う部分の駆動は別の表 `NetTable.drives` と新しい命令 `Inst::DrivePart`。ff 1 万で 386→99 MB、2 万で 1340→196 MB、counter_1m の命令数は +0.06%。設計集・ivtest・sv-tests の結果は不変。fuzz の trireg の不一致 5 件は変更前からで、4 件は `--sched-order` で値が変わる競合 (ドライバが 1 つずつ切れる途中の値を電荷が覚える)、1 件 (seed 203819) は左辺の連結に同じネットが 2 回現れる形で同じ理由と推定。fuzz のモデルは途中の値を見ない | マネージャ |
 | 2026-12-22 | M2-T11b-ref | 取り込み (`svsim_logic_ref::switch_net`)。総当たりと経路の列挙が 17 万網で一致、計画の表・W の値と食い違い無し。(P3) の始点に `\|own\| = S` も要るという解釈は承認。電荷の衝突 (0 と 1) の先に `wand`/`wor` があると解き直しで値が変わる件は、計画の文章どおりのまま V-130 に含める。世界の選び方と電荷の合わせ方は 2 つの方法で共通のコードなので、T11b のレビューで重点的に見る | マネージャ |
+| 2026-12-22 | T14a-fix・T12-fix・T14a-slot のレビュー | 修正後承認 (blocker 0、major 1、minor 2、nit 2)。枠・上書き・左辺の添字は乱数の照合で不一致 0 (上書き + 部分の枠は 2 万設計 × 3 順)。**major** (変更前からある): 幅の違うポートで書き込み先が `wand`/`wor`、もとが別の種別のとき、黙って x が渡る → UN0499 にする (T14b-1 に追加)。minor: 部分の枠の上書きの照合をテストに反映 (済)、`DrivePart` の位置の検査と doc (T11b に追加)。兄弟のインスタンス名への参照が `EL0008` になる件は M2b の上向きの参照 (plan §6.4) に明記。後で: `override_write` が追従のたびに `targets()` を作り直す (性能、T22) | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |

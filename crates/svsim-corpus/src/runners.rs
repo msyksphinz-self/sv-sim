@@ -2372,7 +2372,6 @@ mod tests {
         assert_eq!(s.take(), b"12345");
     }
 
-    // M2-T4 (TC54 #9): ケースごとの作業ディレクトリ。Simulate が Pass でなければすぐ消え、Compare の後も消える
     /// 同じ時刻に別々の `WorkDirs` を作っても名前が衝突しない (CI でまれに `File exists` で失敗した)。
     #[test]
     fn work_dir_roots_do_not_collide() {
@@ -2387,6 +2386,7 @@ mod tests {
         });
     }
 
+    // M2-T4 (TC54 #9): ケースごとの作業ディレクトリ。Simulate が Pass でなければすぐ消え、Compare の後も消える
     #[test]
     fn work_dirs_are_per_case_and_removed() {
         let (_d, env) = setup(&[

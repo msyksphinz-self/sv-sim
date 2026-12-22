@@ -50,6 +50,7 @@ struct Shape {
     elems: usize,
     /// ドライバの枠: (要素, ドライバの変数の番号, 枠の信号)。
     slots: Vec<(usize, usize, LocalSigId)>,
+    ranges: Vec<(u32, u32)>,
     /// 特殊化 0 (実体) と 1 (2 インスタンスが共有) の局所番号。
     global: LocalSigId,
     local: LocalSigId,
@@ -167,6 +168,12 @@ impl Design {
     }
 }
 
+fn pad(v: &[Logic], lo: u32, w: u32) -> Vec<Logic> {
+    let mut o = vec![Logic::Z; w as usize];
+    o[lo as usize..lo as usize + v.len()].copy_from_slice(v);
+    o
+}
+
 fn wire(a: Logic, b: Logic) -> Logic {
     match (a, b) {
         (Logic::Z, v) | (v, Logic::Z) => v,
@@ -210,7 +217,12 @@ impl<'a> Model<'a> {
             slot: d
                 .shapes
                 .iter()
-                .map(|s| vec![xs(s.w); s.slots.len()])
+                .map(|s| {
+                    s.ranges
+                        .iter()
+                        .map(|&(lo, n)| pad(&xs(n), lo, s.w))
+                        .collect()
+                })
                 .collect(),
         }
     }
@@ -270,7 +282,7 @@ impl<'a> Model<'a> {
             let before = self.v.clone();
             for (t, s) in d.shapes.iter().enumerate() {
                 for (i, k) in s.slots.iter().enumerate() {
-                    self.slot[t][i] = self.drv[k.1].clone();
+                    self.slot[t][i] = pad(&self.drv[k.1], s.ranges[i].0, s.w);
                 }
             }
             for (t, s) in d.shapes.iter().enumerate() {
@@ -439,25 +451,34 @@ fn random_shapes(r: &mut Rng) -> Design {
         }
         let elems = if kind == Kind::Array { 3 } else { 1 };
         let n = match kind {
-            Kind::Net => 1 + pick(r, 2),
+            Kind::Net => 1 + pick(r, 4),
             Kind::DrivenVar => 1,
             Kind::Array => 3,
             _ => 0,
         };
         let mut slots = vec![];
+        let mut ranges = vec![];
         for i in 0..n {
+            let (rlo, rn) = if kind == Kind::DrivenVar || r.below(3) == 0 {
+                (0, w)
+            } else {
+                let n = 1 + upto(r, w - 1);
+                (upto(r, w - n), n)
+            };
+            ranges.push((rlo, rn));
             slots.push((
                 if kind == Kind::Array { i } else { 0 },
                 d.drivers.len(),
                 none,
             ));
-            d.drivers.push(w);
+            d.drivers.push(rn);
         }
         d.shapes.push(Shape {
             kind,
             w,
             elems,
             slots,
+            ranges,
             global: none,
             local: none,
             view: [t, t],
@@ -656,8 +677,8 @@ fn build(d: &mut Design, prog: &Program) -> MirDesign {
         s.global = shape_sig(&mut b, s);
     }
     for s in &mut d.shapes {
-        for k in &mut s.slots {
-            let ty = VType::int(s.w, false, true);
+        for (k, rg) in s.slots.iter_mut().zip(&s.ranges) {
+            let ty = VType::int(rg.1, false, true);
             k.2 = b.sig_kind(SignalKind::DriverSlot, ty);
             driver_vars.push(b.sig(ty));
         }
@@ -915,14 +936,14 @@ fn install_nets(m: &mut MirDesign, shapes: &[Shape], aliases: &[Alias]) {
     let elem = |t: usize, e: usize| (shapes[t].kind == Kind::Array).then_some(e as u64);
     let mut n = NetTable::default();
     for (t, s) in shapes.iter().enumerate() {
-        for &(e, _, slot) in &s.slots {
+        for (&(e, _, slot), rg) in s.slots.iter().zip(&s.ranges) {
             let sig = SignalId::new(slot.index());
             m.signals[sig].store = StoreKind::DriverSlot(DrvSlotId::new(n.slots.len()));
             n.slots.push(DriverSlot {
                 sig,
                 target: gsig(t),
                 elem: elem(t, e),
-                bit_lo: 0,
+                bit_lo: rg.0,
                 format: SlotFormat::Value4,
                 strength: DriveStrength::STRONG,
                 strength_off: None,
@@ -950,16 +971,22 @@ fn install_nets(m: &mut MirDesign, shapes: &[Shape], aliases: &[Alias]) {
             });
             let mine = |k: &DriverSlot| k.target == gsig(t) && k.elem == elem(t, e);
             let slots = n.slots.iter_enumerated().filter(|(_, k)| mine(k));
-            taps.extend(slots.map(|(k, _)| (k, lo)));
+            taps.extend(slots.filter_map(|(k, sl)| {
+                let sw = m.signals[sl.sig].ty.width().unwrap();
+                let (a, b) = (lo.max(sl.bit_lo), (lo + width).min(sl.bit_lo + sw));
+                (a < b).then(|| (k, a - sl.bit_lo, a - lo, b - a))
+            }));
         }
         taps.sort_unstable();
-        n.taps
-            .extend(taps.into_iter().map(|(slot, slot_bit_lo)| UnitTap {
-                slot,
-                slot_bit_lo,
-                unit_bit_lo: 0,
-                width,
-            }));
+        n.taps.extend(
+            taps.into_iter()
+                .map(|(slot, slot_bit_lo, unit_bit_lo, width)| UnitTap {
+                    slot,
+                    slot_bit_lo,
+                    unit_bit_lo,
+                    width,
+                }),
+        );
         n.units.push(NetUnit {
             kind: ResKind::Wire,
             mode: ResMode::Res4 {
