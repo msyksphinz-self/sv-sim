@@ -323,7 +323,7 @@ fn refresh_restores_driver_value() {
         put(&mut cx, n.slot_sig(a), 2, 6, 0b10_1101, 0);
         let p = ResolvedPlace::whole(cx.design, sid(0));
         cx.write_signal(p, ValueRef::new(L8, &[0, 0]));
-        resolve::refresh_signal_range(&mut cx, sid(0), None, 0, 6).unwrap();
+        resolve::refresh_signal_range(&mut cx, sid(0), None, 0, 6, &mut vec![]).unwrap();
         assert_eq!(bin(cx.design, cx.arena, 0), "00110100");
     }
 }
@@ -382,32 +382,29 @@ fn a_unit_seen_twice_is_resolved_once() {
     assert_eq!(*t.borrow(), ["5 n=11001100", "25 n=00110011"]);
 }
 
-/// ネットの `release` (R-2): 上書きの値 (強度 strong) と解決の値の 4 値が同じでも、強度を読むゲートと、強度が違えば
-/// スイッチ網を起こす。`@` は起こさない。
+/// ネットの `release` (R-2): 上書きの値 (強度 strong) と解決の値の 4 値が同じでも、強度を読むゲートを起こす。
+/// `@` は起こさない。網の単位は書かずに範囲を返し、[`resolve::release_unit_bits`] がその場で網を解く (plan §4.9.6)。
 #[test]
 fn refresh_wakes_strength_readers_and_networks() {
     let mut s = ready();
     let mut cx = s.test_cx();
-    // 網の節点 (信号 4) を Pu1 に落ち着かせる。
+    // 網の節点 (信号 4) を駆動する。網はまだ解かれていない。
     drive_slot_strength(&mut cx, DrvSlotId::new(4), 0, SVal::PU1).unwrap();
-    while let Some(item) = cx.sched.pop_active() {
-        run_item(&mut cx, item).unwrap();
-    }
-    assert_eq!(cx.strength_of(sid(4), None, 0), SVal::PU1);
+    assert_eq!(cx.sched.pop_active(), Some(comp(0)));
     cx.sched
         .register_wait(ThreadId::new(2), sid(4), EdgeFilter::Any);
-    // 上書きの値 1 (St1) → 解決の値 Pu1。
-    resolve::refresh_signal_range(&mut cx, sid(4), None, 0, 1).unwrap();
-    assert_eq!(cx.sched.active().collect::<Vec<_>>(), [comp(0)]);
-    cx.sched.pop_active();
-    // St1 → St1 なら網は起きない。
-    drive_slot_strength(&mut cx, DrvSlotId::new(4), 0, SVal::ST1).unwrap();
-    while let Some(item) = cx.sched.pop_active() {
-        run_item(&mut cx, item).unwrap();
-    }
-    resolve::refresh_signal_range(&mut cx, sid(4), None, 0, 1).unwrap();
+    let mut freed = vec![];
+    resolve::refresh_signal_range(&mut cx, sid(4), None, 0, 1, &mut freed).unwrap();
+    assert_eq!(freed, [(UnitId::new(2), 0, 1)]);
     assert_eq!(cx.sched.active().len(), 0);
+    assert_eq!(cx.strength_of(sid(4), None, 0), SVal::STX); // 初期値のまま
+    resolve::release_unit_bits(&mut cx, freed).unwrap();
+    assert_eq!(cx.strength_of(sid(4), None, 0), SVal::PU1);
+    // 解いた値の変化は普通の変化 (待っているスレッドが起きる)。
+    let woken = cx.sched.thread_item(ThreadId::new(2));
+    assert_eq!(cx.sched.active().collect::<Vec<_>>(), [woken]);
+    cx.sched.pop_active();
     // 信号 0 を強度付きで読むゲート。
-    resolve::refresh_signal_range(&mut cx, sid(0), None, 0, 1).unwrap();
+    resolve::refresh_signal_range(&mut cx, sid(0), None, 0, 1, &mut vec![]).unwrap();
     assert_eq!(cx.sched.active().collect::<Vec<_>>(), [gate(1)]);
 }

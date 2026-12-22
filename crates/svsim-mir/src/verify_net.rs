@@ -29,7 +29,10 @@
 //!   n 入力ゲートと buf/not だけで、そのビットは単位で管理しない。`Value4` の枠の強度はゲートの強度。
 //!   `gate_sens`・`gate_strength_sens` は端子から作った表と同じ。
 //! - 網: 節点は `(unit, bit)` の昇順で重複なし、単位の `comp` がその網で、網に入った単位の全ビットが節点。
-//!   スイッチの端子が網の節点の範囲、制御は `tranif` だけ。`comp_sens` は制御から作った表と同じ。
+//!   スイッチの端子は網の節点の範囲か電源 ([`SwitchTerm::Rail`]) で、両端とも電源のものは無い。制御は `tranif`
+//!   だけ。`comp_sens` は制御から作った表と同じ。
+//! - 電源の端子: 単位が `supply0`/`supply1`・`comp: None`・ビットが単位の幅の中で、値が `Su0`/`Su1` に確定する
+//!   (反対の側の強度が supply の枠のタップが無く、メンバの信号が `Overridable` でない。plan §4.9.4)。
 //!
 //! # 上書きの位置 (`SpecInfo.overrides`、R-8)
 //! 対象は局所番号 + 定数の選択 (`Sel.elem` は `OverrideSite.args` の定数、ビットは静的)。`force` の対象は
@@ -47,18 +50,26 @@
 //! 単位の `segs` と重なってはいけない (単位のビットを書くのは runtime の解決だけ。[`StoreKind::Unit`])。実体が枠なら
 //! 上の枠の規則。単位の無い設計 (M1 の MIR) ではどちらも対象が無く、調べない。
 //!
+//! 連続の駆動 (連続代入・ポート接続・ゲートの `Direct` の出力) が直接書くビットの書き手は 1 つ (単位の無い設計でも)。
+//! 複数のドライバは枠に書いて、単位の解決で合わせる (§4.1)。
+//!
 //! 連続代入・ポート接続の書き込み先は規則 (5) の駆動の位置で、配列の要素の選択を持たない。
 //!
 //! # 部分選択の駆動の位置 ([`crate::ir::Inst::DrivePart`]、M2-T14a-slot)
 //! 特殊化の全インスタンスで、`NetTable.drives` に位置があり、書くビットが実体に収まり (枠ならちょうど枠の全体)、
 //! 上の「本体の書き込み」の規則を満たす。幅は命令が持つので、全インスタンスで同じ。その局所番号は `DrivePart`
-//! 以外で使わない (実体の幅がインスタンスごとに違うため)。`Store`/`DriveDelayed` の定数の選択のビットは対象の
+//! 以外で使わず (実体の幅がインスタンスごとに違うため)、1 つの位置を使う `DrivePart` は特殊化で 1 個だけ。`Store`/`DriveDelayed` の定数の選択のビットは対象の
 //! ビットなので、対象の一部しか持たない枠には使えない。
 //!
 //! # 検証器で区別できないもの
 //! 規則 (5) の局所番号が配列のネットの要素 `k` を指すつもりで `SlotEntry.off` に配列の先頭を入れた (要素の指定
 //! 忘れ) 場合、要素 0 を指す正しい位置と同じ形なので見つけられない (mirgen のゴールドで確かめる)。
+//!
+//! 対象に直接書く `DrivePart` の位置 (`NetTable.drives`) や `Store` の定数の選択が違うビットを指していても、信号の
+//! 範囲の中で、単位の管理するビットにも、ほかの連続の書き手のビットにも掛からなければ見つけられない (誰も書かない
+//! ビットが残るだけで、正しい設計にもそういうビットはある。設計集の出力で確かめる)。
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use svsim_common::Idx;
@@ -76,7 +87,7 @@ use crate::ir::{
 };
 use crate::net::{
     CsrTable, GateKind, GateOut, ResKind, ResMode, SigSeg, SlotFormat, StoreKind, SwitchKind,
-    UnitTap, overlapping_segs,
+    SwitchTerm, UnitTap, overlapping_segs,
 };
 use crate::vtype::VType;
 
@@ -159,8 +170,10 @@ pub(super) struct NetIndex {
     proc_insts: Vec<Vec<ProcInstId>>,
     /// 枠のタップが覆うビット `(枠, 先頭, 終わり)`。昇順で、つながる範囲はまとめてある。
     cover: Vec<(u32, u64, u64)>,
-    /// 枠への書き込み (最後に書き手の重複を調べる)。
-    writes: Vec<SlotWrite>,
+    /// 連続の駆動 (駆動の位置とゲートの出力) の書き込み (最後に書き手の重複を調べる)。
+    writes: Vec<DriveWrite>,
+    /// `DrivePart` が使った (特殊化, 位置)。
+    part_pos: BTreeSet<(MirSpecId, DrivePosId)>,
 }
 
 /// 枠の書き手。
@@ -172,10 +185,28 @@ enum Writer {
     Proc(ProcInstId, LocalSigId),
 }
 
-/// 枠のビット `[lo, hi)` への書き込み。
+/// 連続の駆動が書く所。
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-struct SlotWrite {
-    slot: DrvSlotId,
+enum DriveTarget {
+    Slot(DrvSlotId),
+    /// 直接書くネット・変数 (の要素)。
+    Direct(SignalId, Option<u64>),
+}
+
+impl std::fmt::Display for DriveTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DriveTarget::Slot(k) => write!(f, "slot{}", k.as_u32()),
+            DriveTarget::Direct(s, None) => write!(f, "signal{}", s.as_u32()),
+            DriveTarget::Direct(s, Some(e)) => write!(f, "signal{}[{e}]", s.as_u32()),
+        }
+    }
+}
+
+/// 書き込み先のビット `[lo, hi)` への書き込み。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct DriveWrite {
+    target: DriveTarget,
     writer: Writer,
     lo: u32,
     hi: u32,
@@ -394,6 +425,9 @@ impl Verifier<'_> {
     /// (`ContAssign`/`PortConn` の本体の `Store`/`DriveDelayed`) か。誤りは最初の 1 インスタンスだけ報告する。
     pub(super) fn check_sig_write(&mut self, cx: &BodyCx<'_>, dst: &SigPlace, drive: bool) {
         use VerifyErrorKind::DriverPlace as P;
+        if drive {
+            self.record_writers(cx, dst, |_, _| None);
+        }
         let fl = self.slot_flags(cx.spec, dst.slot);
         if fl == 0 {
             return;
@@ -416,35 +450,34 @@ impl Verifier<'_> {
                 break;
             }
         }
-        if fl & DRV != 0 {
-            self.record_writers(cx, dst.slot, |v, _, e| {
-                let (_, lo, hi) = v.touched(cx.spec, e, dst, &cx.body().args)?;
-                Some((lo, hi))
-            });
-        }
     }
 
-    /// 駆動の位置 `ls` の、枠への書き手を記録する (動くのは `proc_insts` にある実体だけ)。`range` はインスタンスと
-    /// 実体から書くビットを求める。
+    /// 駆動の位置 `dst` の書き手を記録する (動くのは `proc_insts` にある実体だけ)。`range` はインスタンスから書く
+    /// ビットを求める (`None` なら `dst` のビット)。
     fn record_writers(
         &mut self,
         cx: &BodyCx<'_>,
-        ls: LocalSigId,
-        range: impl Fn(&Self, InstId, SlotEntry) -> Option<(u32, u32)>,
+        dst: &SigPlace,
+        range: impl Fn(&Self, InstId) -> Option<(u32, u32)>,
     ) {
         let CodeRef::Proc(p) = cx.code else { return };
         for i in 0..self.net_ix.proc_insts[p.index()].len() {
             let pi = self.net_ix.proc_insts[p.index()][i];
             let inst = self.d.proc_insts[pi].inst;
             if inst.index() < self.d.insts.len()
-                && let Some(e) = self.entry(inst, ls)
-                && let Some(StoreKind::DriverSlot(slot)) =
-                    self.d.signals.get(e.sig).map(|s| s.store)
-                && let Some((lo, hi)) = range(self, inst, e)
+                && let Some(e) = self.entry(inst, dst.slot)
+                && let Some(s) = self.d.signals.get(e.sig)
+                && let Some((elem, lo, hi)) = self.touched(cx.spec, e, dst, &cx.body().args)
             {
-                let writer = Writer::Proc(pi, ls);
-                self.net_ix.writes.push(SlotWrite {
-                    slot,
+                let target = match (s.store, elem) {
+                    (StoreKind::DriverSlot(k), _) => DriveTarget::Slot(k),
+                    (_, ElemSel::One(el)) => DriveTarget::Direct(e.sig, el),
+                    (_, ElemSel::Any) => continue,
+                };
+                let (lo, hi) = range(self, inst).unwrap_or((lo, hi));
+                let writer = Writer::Proc(pi, dst.slot);
+                self.net_ix.writes.push(DriveWrite {
+                    target,
                     writer,
                     lo,
                     hi,
@@ -535,31 +568,29 @@ impl Verifier<'_> {
         Ok(())
     }
 
-    /// 枠の同じビットの書き手が 1 つか (プロセスの実体・ゲートの出力の端子)。全本体の検査の後に呼ぶ。
+    /// 枠・直接書く信号の同じビットの連続の書き手が 1 つか (プロセスの実体・ゲートの出力の端子)。全本体の検査の後に
+    /// 呼ぶ。書き込みの数 N に対して O(N log N)。
     pub(super) fn check_slot_writers(&mut self) {
         // 書き手ごとに範囲をまとめる (同じ駆動の位置が分岐ごとに `Store` を持つのは書き手 1 つ)。
         let mut v = std::mem::take(&mut self.net_ix.writes);
         v.sort_unstable();
         v.dedup_by(|b, a| {
-            let same = a.slot == b.slot && a.writer == b.writer && b.lo <= a.hi;
+            let same = a.target == b.target && a.writer == b.writer && b.lo <= a.hi;
             if same {
                 a.hi = a.hi.max(b.hi);
             }
             same
         });
-        v.sort_unstable_by_key(|w| (w.slot, w.lo, w.hi, w.writer));
-        let mut last: Option<SlotWrite> = None;
+        v.sort_unstable_by_key(|w| (w.target, w.lo, w.hi, w.writer));
+        let mut last: Option<DriveWrite> = None;
         for w in v {
             match last {
-                Some(l) if l.slot == w.slot && w.lo < l.hi => {
+                Some(l) if l.target == w.target && w.lo < l.hi => {
                     self.derr(
                         VerifyErrorKind::NetTable,
                         format!(
-                            "slot{} bit {}: written by both {:?} and {:?} (one writer per bit)",
-                            w.slot.as_u32(),
-                            w.lo,
-                            l.writer,
-                            w.writer
+                            "{} bit {}: written by both {:?} and {:?} (one writer per bit)",
+                            w.target, w.lo, l.writer, w.writer
                         ),
                     );
                     if w.hi > l.hi {
@@ -1213,6 +1244,12 @@ impl Verifier<'_> {
                                 ),
                             );
                         }
+                        self.net_ix.writes.push(DriveWrite {
+                            target: DriveTarget::Direct(p.sig, p.elem),
+                            writer: Writer::Gate(gid, k as u32),
+                            lo: p.bit,
+                            hi: p.bit.saturating_add(1),
+                        });
                     }
                     Some(GateOut::Slot(sk)) => {
                         let Some(sl) = n.slots.get(sk) else {
@@ -1245,8 +1282,8 @@ impl Verifier<'_> {
                                     sk.as_u32()
                                 ),
                             ),
-                            Some(lo) => self.net_ix.writes.push(SlotWrite {
-                                slot: sk,
+                            Some(lo) => self.net_ix.writes.push(DriveWrite {
+                                target: DriveTarget::Slot(sk),
                                 writer: Writer::Gate(gid, k as u32),
                                 lo,
                                 hi: lo + 1,
@@ -1334,11 +1371,28 @@ impl Verifier<'_> {
             }
             let sws = &n.switches[c.switches.start as usize..c.switches.end as usize];
             for (k, w) in sws.iter().enumerate() {
-                if w.a as usize >= nodes.len() || w.b as usize >= nodes.len() {
-                    self.derr(
-                        R,
-                        format!("comp{ci} switch {k}: terminal out of the comp's nodes"),
-                    );
+                for t in [w.a, w.b] {
+                    match t {
+                        SwitchTerm::Node(i) if i as usize >= nodes.len() => self.derr(
+                            R,
+                            format!("comp{ci} switch {k}: terminal out of the comp's nodes"),
+                        ),
+                        SwitchTerm::Node(_) => {}
+                        SwitchTerm::Rail { unit, bit } => {
+                            if let Err((kind, why)) = self.rail_ok(unit, bit) {
+                                self.derr(
+                                    kind,
+                                    format!(
+                                        "comp{ci} switch {k}: rail unit{}: {why}",
+                                        unit.as_u32()
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+                if let (SwitchTerm::Rail { .. }, SwitchTerm::Rail { .. }) = (w.a, w.b) {
+                    self.derr(N, format!("comp{ci} switch {k}: both terminals are rails"));
                 }
                 if w.inst.index() >= d.insts.len() {
                     self.derr(R, format!("comp{ci} switch {k}: inst out of range"));
@@ -1395,6 +1449,56 @@ impl Verifier<'_> {
         }
         self.check_csr("comp_sens", &n.comp_sens, n.comps.len(), &csens);
         self.check_plane_overlap();
+    }
+
+    /// 単位のビットをスイッチの電源の端子 ([`SwitchTerm::Rail`]) にできるか (plan §4.9.4)。
+    fn rail_ok(&self, unit: UnitId, bit: u32) -> Result<(), (VerifyErrorKind, &'static str)> {
+        let (d, n) = (self.d, &self.d.nets);
+        let net = |why| Err((VerifyErrorKind::NetTable, why));
+        let Some(u) = n.units.get(unit) else {
+            return Err((VerifyErrorKind::OutOfRange, "unit out of range"));
+        };
+        let supply1 = match u.kind {
+            ResKind::Supply0 => false,
+            ResKind::Supply1 => true,
+            _ => return net("not a supply net"),
+        };
+        if u.mode != ResMode::Strength {
+            return net("not Strength");
+        }
+        if u.comp.is_some() {
+            return net("the unit is in a switch network (use a node)");
+        }
+        if bit >= u.width {
+            return net("bit outside the unit");
+        }
+        // (a) 反対の側を supply の強さで駆動しうる枠 (値が SuX になりうる)。
+        let taps = n.taps.get(u.taps.start as usize..u.taps.end as usize);
+        let opposed = |t: &UnitTap| {
+            n.slots.get(t.slot).is_some_and(|s| {
+                let opposite = if supply1 {
+                    s.strength.s0
+                } else {
+                    s.strength.s1
+                };
+                opposite == Strength::Supply
+            })
+        };
+        if taps.unwrap_or(&[]).iter().any(opposed) {
+            return net("a driver of the opposite value has supply strength");
+        }
+        // (b) force の対象。
+        let members = n
+            .members
+            .get(u.members.start as usize..u.members.end as usize);
+        if members.unwrap_or(&[]).iter().any(|m| {
+            d.signals
+                .get(m.sig)
+                .is_some_and(|s| s.store == StoreKind::Overridable)
+        }) {
+            return net("the net can be forced");
+        }
+        Ok(())
     }
 
     /// 強度の面どうし、強度の面と信号の格納が、アリーナで重ならないか (先頭の順に 1 回なめる)。
@@ -1834,6 +1938,10 @@ impl Verifier<'_> {
         if let Some(d) = delay {
             self.check_delay_ops(cx, "DrivePart", d);
         }
+        if !self.net_ix.part_pos.insert((cx.spec, pos)) {
+            let m = format!("bit position p{} is used twice", pos.as_u32());
+            self.err_at(Some(cx), K::DriverPlace, m);
+        }
         for i in 0..self.net_ix.spec_insts[cx.spec.index()].len() {
             let iid = self.net_ix.spec_insts[cx.spec.index()][i];
             if let Err((k, m)) = self.part_ok(cx, iid, slot, pos, width) {
@@ -1841,7 +1949,7 @@ impl Verifier<'_> {
                 return;
             }
         }
-        self.record_writers(cx, slot, |v, inst, _| {
+        self.record_writers(cx, &SigPlace::whole(slot), |v, inst| {
             let lo = *v.d.nets.drives.of(inst).get(pos.index())?;
             Some((lo, lo.checked_add(width)?))
         });

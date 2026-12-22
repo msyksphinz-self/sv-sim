@@ -17,7 +17,7 @@
 //!
 //! - [`resolve`] — 単位の解決 (`Res4`/`Strength`)、trireg の電荷、メンバへの書き込みと通知
 //! - [`delay`] — 遅延の選択 (Table 28-9、§10.3.3)、予約と慣性、trireg の減衰
-//! - [`gate`]、[`switch`] — ゲートとスイッチ網 (M2-T11)
+//! - [`gate`]、[`switch`] — ゲートとスイッチ網 (M2-T11、M2-T11b)
 
 pub mod delay;
 pub mod gate;
@@ -42,6 +42,8 @@ pub(crate) struct NetScratch {
     pub(crate) words: Vec<u64>,
     /// 強度付きの値。
     pub(crate) sv: Vec<SVal>,
+    /// スイッチ網の作業領域。
+    pub(crate) switch: switch::SwitchScratch,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -367,7 +369,11 @@ pub(crate) fn initialize(cx: &mut RtCtx<'_>) -> Result<(), RuntimeError> {
 pub(crate) fn run_item(cx: &mut RtCtx<'_>, item: ActiveItem) -> Result<(), RuntimeError> {
     match item {
         ActiveItem::Gate(g) => gate::eval(cx, g),
-        ActiveItem::Comp(c) => switch::solve(cx, c),
+        ActiveItem::Comp(c) => {
+            let work = switch::solve(cx, c)?;
+            cx.sched.note_comp_work(c, work);
+            Ok(())
+        }
         ActiveItem::Pending { id, generation } => delay::fire(cx, id, generation),
         ActiveItem::Thread { .. } => {
             debug_assert!(false, "threads are run by the backend");

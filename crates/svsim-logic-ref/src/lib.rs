@@ -27,7 +27,6 @@
 //!   組み合わせは全点の組の総当たり (表を使わない)。
 //! - [`switch_net`]: スイッチ網 (§28.8) の参照モデル (M2-T11b-ref)。性質の総当たり、世界の列挙
 //!   ([`settle_network`])、答えの検査器 ([`verify_solution`])、縮めたネット ([`solve_by_merging`])。
-//! - [`switch`]: 古い定義の参照モデル。T11b で消す。
 
 #![forbid(unsafe_code)]
 
@@ -41,7 +40,6 @@ pub mod real;
 pub mod strength;
 pub mod string;
 pub mod structural;
-pub mod switch;
 pub mod switch_net;
 pub mod value;
 
@@ -70,7 +68,6 @@ pub use structural::{
     RefIndex, ashr, clog2, concat, get_slice, index_value, replicate, resize, set_slice, shl, shr,
     to_two_state,
 };
-pub use switch::{RefNode, solve_network_bruteforce};
 pub use switch_net::{
     RefNetNode, RefNetSolution, RefSwitch, RefSwitchKind, check_all_solutions, explain_solution,
     list_path_solutions, settle_network, settle_network_detail, solve_by_merging,

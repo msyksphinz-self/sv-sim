@@ -27,7 +27,7 @@
 //!   よく (ネットの遅延のある単位は、別々のドライバが駆動するビットをまとめる)、残りのビットへの寄与は z。
 //! - スイッチ網に入った単位 (`comp: Some(c)`) は、**全ビット**が網 `c` の節点 ([`CompNode`]) になる
 //!   (網は連結でなくてよい。単位の一部のビットだけが別の連結成分に属する場合、mirgen はそれらを 1 つの網に
-//!   まとめる)。
+//!   まとめる)。値が確定する電源の単位は網に入れず、スイッチの端子 [`SwitchTerm::Rail`] にする。
 
 use std::marker::PhantomData;
 use std::ops::Range;
@@ -560,15 +560,38 @@ pub struct SwitchCtl {
     pub bit: u32,
 }
 
-/// スイッチ 1 個 (網の辺。スカラの端子 2 つ)。
+/// スイッチの端子 (plan M2 §4.9.4)。
+///
+/// 値が `Su0`/`Su1` に**確定する**電源は節点にせず [`SwitchTerm::Rail`] にする (電源を共有するだけの回路が 1 つの
+/// 網にならないように)。スイッチを通った値は強さ 6 以下 (§28.13) なので、電源の値は網の側から変わらず、
+/// ふつうの節点として解いたのと同じ値になる。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SwitchTerm {
+    /// 網の中の節点の番号 (`Component.nodes.start` からの相対)。
+    Node(u32),
+    /// 網の外の電源。値は常に、`supply0` の単位なら `Su0`、`supply1` の単位なら `Su1`。
+    ///
+    /// 検証器が確かめる条件: 単位の種別が `Supply0`/`Supply1`、`comp: None`、反対の側を supply の強さで駆動しうる
+    /// 枠のタップが無い (あれば `SuX` になりうる)、メンバの信号が [`StoreKind::Overridable`] でない (`force` の対象で
+    /// ない)。満たさない電源はふつうの節点にする。
+    Rail {
+        /// 電源の単位。
+        unit: UnitId,
+        /// **単位の**ビット (配列・別名でも信号のビットではない)。
+        bit: u32,
+    },
+}
+
+/// スイッチ 1 個 (網の辺。スカラの端子 2 つ)。少なくとも片方の端子は [`SwitchTerm::Node`] (両端とも電源の
+/// スイッチは何も変えないので、mirgen は表に入れない)。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SwitchInfo {
     /// 種類。
     pub kind: SwitchKind,
-    /// 端子 a (網の中の節点の番号 = `Component.nodes.start` からの相対)。
-    pub a: u32,
-    /// 端子 b (同上。`a == b` の自己ループも可)。
-    pub b: u32,
+    /// 端子 a。
+    pub a: SwitchTerm,
+    /// 端子 b (`a == b` の自己ループも可)。
+    pub b: SwitchTerm,
     /// 制御 (`Tranif` だけ `Some`)。
     pub ctl: Option<SwitchCtl>,
     /// スイッチを宣言したインスタンス。

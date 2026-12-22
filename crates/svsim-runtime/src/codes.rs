@@ -28,6 +28,11 @@ pub const RT0008: DiagCode = DiagCode("RT0008");
 pub const RT0009: DiagCode = DiagCode("RT0009");
 // RT0010〜RT0019 は M2-T10、RT0020〜RT0029 は M2-T11、RT0030〜RT0039 は M2-T12 (docs/milestones/M2/plan.md §2.5)。
 
+// ---- M2-T11b (スイッチ網) ----
+/// (注記) スイッチ網の `wand`/`wor` の節点と制御 x/z のスイッチの組が多く、総当たりをやめて広めの範囲で解いた
+/// (4 値は正しい値か x。網ごとに 1 回だけ。M2 plan §4.9.3)。
+pub const RT0020: DiagCode = DiagCode("RT0020");
+
 // ---- M2-T12 (上書き・切り離したスレッド) ----
 /// 切り離したスレッドの引数が本体の automatic 変数と合わない (MIR の不整合。M2 plan §5.3)。
 pub const RT0030: DiagCode = DiagCode("RT0030");
@@ -60,7 +65,7 @@ pub const UN5001: DiagCode = DiagCode("UN5001");
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
     RT0001, RT0002, RT0003, RT0004, RT0005, RT0006, RT0007, RT0008, RT0009, RT0101, RT0102, RT0103,
-    RT0104, RT0105, RT0106, RT0107, RT0108, UN5001, RT0030, RT0031,
+    RT0104, RT0105, RT0106, RT0107, RT0108, UN5001, RT0020, RT0030, RT0031,
 ];
 
 #[cfg(test)]

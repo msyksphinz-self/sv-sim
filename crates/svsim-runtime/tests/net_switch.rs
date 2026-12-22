@@ -1,10 +1,15 @@
 //! スイッチ網 (IEEE 1800-2023 §28.8、§28.13、§28.14、§6.6.4 (記憶)。plan M2 §4.9)。
-//! test-plan M2-TC28 と §7.2 の固定の網 W-1〜W-12。乱数の網の差分は `net_switch_diff.rs`。
+//! test-plan M2-TC28 と、固定の網 W-1〜W-42 (plan §4.9.7、§13.3)。乱数の網の差分は `net_switch_diff.rs`、時間の進み方
+//! (互いに制御し合う回路) は `net_switch_circuits.rs`。
 
 mod net_common;
 
+use net_common::reference::run;
 use net_common::*;
 use svsim_logic::strength::Strength::{self, *};
+use svsim_logic_ref::strength::{RefSVal, RefWired, format_strength, parse_strength};
+use svsim_logic_ref::value::RefLogic;
+use svsim_logic_ref::{RefNetNode, RefSwitch, RefSwitchKind, settle_network};
 use svsim_mir::*;
 use svsim_runtime::*;
 
@@ -79,36 +84,350 @@ fn show_all(t: &Trace, nodes: usize) -> Step {
     })
 }
 
-type Drv = (u32, DriveStrength, char);
+// ---------------------------------------------------------------------------------------------
+// 値の決まった網 (plan §4.9.7 の表と §13.3 の W-13〜W-42)
+// ---------------------------------------------------------------------------------------------
 
-/// ドライバの値と制御の値を与えて、落ち着いた後の全節点の `%v` を求める。
-fn settle(
-    kinds: &[ResKind],
-    sws: &[(SwitchKind, u32, u32, Option<usize>)],
-    drivers: &[Drv],
-    ctls: &str,
-) -> String {
-    let mut out = None;
-    for order in [
-        SchedOrder::Fifo,
-        SchedOrder::Reverse,
-        SchedOrder::Shuffle { seed: 3 },
-    ] {
-        let mut n = net(kinds, sws, ctls.len());
-        let mut prog = vec![];
-        for &(node, s, v) in drivers {
-            prog.push(st1(drv(&mut n, node, s), v));
+const ORDERS: [SchedOrder; 3] = [
+    SchedOrder::Fifo,
+    SchedOrder::Reverse,
+    SchedOrder::Shuffle { seed: 3 },
+];
+
+/// 節点の列 (空白で区切る)。`[&||][*電荷/]駆動[!上書き]`: `&` は wand、`|` は wor、`*Me1/HiZ` は電荷 Me1 を持つ trireg、
+/// `St1!x` は x で上書き中。
+fn nodes_of(s: &str) -> Vec<RefNetNode> {
+    s.split_whitespace()
+        .map(|t| {
+            let (t, forced) = match t.split_once('!') {
+                Some((t, v)) => (t, RefLogic::from_char(v.chars().next().unwrap())),
+                None => (t, None),
+            };
+            let (kind, t) = match t.as_bytes()[0] {
+                b'&' => (RefWired::Wand, &t[1..]),
+                b'|' => (RefWired::Wor, &t[1..]),
+                _ => (RefWired::Wire, t),
+            };
+            let (charge, own) = match t.strip_prefix('*') {
+                Some(t) => {
+                    let (c, own) = t.split_once('/').unwrap();
+                    let c = parse_strength(c);
+                    (Some((c.hi().max(-c.lo()), c.to_logic())), own)
+                }
+                None => (None, t),
+            };
+            RefNetNode {
+                charge,
+                forced,
+                ..RefNetNode::new(kind, parse_strength(own))
+            }
+        })
+        .collect()
+}
+
+/// スイッチの列。`0t1`: `t` = tran、`r` = rtran、`n`/`p` = tranif1/0、`N`/`P` = rtranif1/0 (`0n1:x` は制御 x)。
+fn switches_of(s: &str) -> Vec<RefSwitch> {
+    s.split_whitespace()
+        .map(|t| {
+            let (t, ctl) = t.split_once(':').unwrap_or((t, "x"));
+            let i = t.find(|c: char| c.is_alphabetic()).unwrap();
+            let kind = match t.as_bytes()[i] {
+                b't' => RefSwitchKind::Tran,
+                b'r' => RefSwitchKind::Rtran,
+                b'n' => RefSwitchKind::Tranif1,
+                b'p' => RefSwitchKind::Tranif0,
+                b'N' => RefSwitchKind::Rtranif1,
+                b'P' => RefSwitchKind::Rtranif0,
+                c => panic!("{c}"),
+            };
+            RefSwitch {
+                kind,
+                a: t[..i].parse().unwrap(),
+                b: t[i + 1..].parse().unwrap(),
+                ctl: RefLogic::from_char(ctl.chars().next().unwrap()).unwrap(),
+            }
+        })
+        .collect()
+}
+
+/// 網の値が `want` になる。電源を節点にした形と端子 (`Rail`) にした形、節点とスイッチの番号を逆にした形、
+/// 取り出しの 3 つの順のどれでも同じで、もう一度解いても変わらない。参照モデルの値とも同じ。
+#[track_caller]
+fn check(id: &str, nodes: &str, sws: &str, want: &str) {
+    let (nodes, sws) = (nodes_of(nodes), switches_of(sws));
+    let text = |v: &[RefSVal]| {
+        let v: Vec<String> = v.iter().map(|&v| format_strength(v)).collect();
+        v.join(" ")
+    };
+    assert_eq!(text(&settle_network(&nodes, &sws)), want, "{id}: reference");
+    let n = nodes.len();
+    let turned: Vec<RefNetNode> = nodes.iter().rev().copied().collect();
+    let turned_sws: Vec<RefSwitch> = sws
+        .iter()
+        .rev()
+        .map(|s| RefSwitch {
+            a: n - 1 - s.b,
+            b: n - 1 - s.a,
+            ..*s
+        })
+        .collect();
+    for rails in [false, true] {
+        for order in ORDERS {
+            for (when, v) in ["at once", "later", "again"]
+                .into_iter()
+                .zip(run(&nodes, &sws, rails, order))
+            {
+                assert_eq!(text(&v), want, "{id}: rails {rails} {order} {when}");
+            }
+            for mut v in run(&turned, &turned_sws, rails, order).into_iter().take(3) {
+                v.reverse();
+                assert_eq!(text(&v), want, "{id}: rails {rails} {order} renumbered");
+            }
         }
-        for (i, c) in ctls.chars().enumerate() {
-            prog.push(st1(kinds.len() + i, c));
-        }
-        let t = trace();
-        prog.extend([delay(1), show_all(&t, kinds.len())]);
-        run_ok(&mut sim_with(&n, vec![prog], order));
-        let s = t.borrow()[0].strip_prefix("1 ").unwrap().to_string();
-        assert_eq!(*out.get_or_insert_with(|| s.clone()), s, "{order}");
     }
-    out.unwrap()
+}
+
+/// W-1〜W-12 [V-81、V-85〜V-87]。
+#[test]
+fn w1_to_w12() {
+    check(
+        "W-1",
+        "St1 HiZ HiZ HiZ HiZ",
+        "0t1 1r2 2r3 3r4",
+        "St1 St1 Pu1 We1 Me1",
+    );
+    check("W-2", "Su1 HiZ HiZ", "0t1 1r2", "Su1 St1 Pu1");
+    for (c, b) in [("0", "Pu0"), ("1", "St1"), ("x", "56X"), ("z", "56X")] {
+        check("W-3", "St1 Pu0", &format!("0n1:{c}"), &format!("St1 {b}"));
+    }
+    check("W-4", "St0 HiZ St1", "0t1 1t2", "StX StX StX");
+    check("W-5", "St0 HiZ St1", "0r1 1t2", "St0 St1 St1");
+    check("W-6", "We0 Pu1", "0p1:x", "35X Pu1");
+    check("W-7", "Su1 HiZ", "0N1:x", "Su1 PuH");
+    check(
+        "W-8",
+        "St1 HiZ HiZ HiZ",
+        "0r1 1r3 0t2 2r3",
+        "St1 Pu1 St1 Pu1",
+    );
+    check("W-9", "St1 HiZ We0", "0n1:x 1n2:x", "St1 36X 36X");
+    check("W-10", "StL Pu1", "0t1", "65X 65X");
+    check("W-11 off", "*La1/HiZ *Sm0/HiZ", "0n1:0", "La1 Sm0");
+    check("W-11 on", "*La1/HiZ *Sm0/HiZ", "0n1:1", "La1 La1");
+    check("W-12", "St0 Pu1", "0r1", "St0 PuX");
+}
+
+/// W-13〜W-17: 電源は値を中継しない (§28.13) [V-126〜V-128]。
+#[test]
+fn w13_to_w17_supplies() {
+    check("W-13", "St1 Su0 HiZ", "0t1 1t2", "StX Su0 St0");
+    check("W-14", "Su1 Su0 HiZ", "0t1 1t2", "Su1 Su0 St0");
+    check("W-15", "St1 Su0 HiZ", "0r1 1r2", "St1 Su0 Pu0");
+    for (i, want) in [
+        ("01", "St1 St0"),
+        ("11", "St0 St0"),
+        ("x1", "StX St0"),
+        ("x0", "StX St1"),
+    ] {
+        let (a, b) = i.split_at(1);
+        check(
+            "W-16",
+            "Su1 Su0 HiZ HiZ",
+            &format!("0p2:{a} 1n2:{a} 0p3:{b} 1n3:{b}"),
+            &format!("Su1 Su0 {want}"),
+        );
+    }
+}
+
+/// W-18〜W-29、W-34 の固定の網 [V-84〜V-87、V-111、V-125、V-129〜V-131]。
+#[test]
+fn w18_to_w34() {
+    check("W-18", "*Me1/HiZ *Sm0/HiZ HiZ", "0n1:1 1r2", "Me1 Me1 Sm1");
+    check(
+        "W-18 off",
+        "*Me1/HiZ *Sm1/HiZ HiZ",
+        "0n1:0 1r2",
+        "Me1 Sm1 Sm1",
+    );
+    check("W-19", "HiZ HiZ HiZ", "0t1 1t2 2t0", "HiZ HiZ HiZ");
+    check("W-19", "St1 We0 HiZ", "0t1 1r2 2r0", "St1 St1 Pu1");
+    check("W-20", "St1 &HiZ St0 HiZ", "0t1 1t2 1t3", "StX St0 St0 St0");
+    check("W-20", "St1 |HiZ St0 HiZ", "0t1 1t2 1t3", "St1 St1 StX St1");
+    check(
+        "W-21",
+        "St0 &HiZ |HiZ St1",
+        "0t1 1t2 2t3",
+        "St0 St0 St1 St1",
+    );
+    check(
+        "W-21",
+        "St1 &HiZ |HiZ St0",
+        "0t1 1t2 2t3",
+        "StX StX StX StX",
+    );
+    check("W-22", "St1 HiZ St0 &HiZ", "0t1 1t2 1t3", "StX StX StX St0");
+    check("W-22", "StX &HiZ", "0t1", "StX StX");
+    check("W-23", "St0 Pu1 Pu0", "0t1 1n2:x", "St0 St0 650");
+    check("W-24", "St1 St1 HiZ", "0n2:x 2p1:x", "St1 St1 StH");
+    check("W-25", "SuX HiZ", "0t1", "SuX StX");
+    check("W-26a", "St1 HiZ!0 HiZ", "0t1 1t2", "StX St0 St0");
+    check("W-26b", "St1 HiZ!z Pu0", "0t1 1t2", "St1 HiZ Pu0");
+    check("W-26c", "Pu1 HiZ!x HiZ", "0t1 1r2", "StX StX PuX");
+    check("W-26d", "HiZ!1 St0", "0t1", "St1 StX");
+    check("W-27", "*Me1/HiZ *Me0/HiZ", "0t1", "MeX MeX");
+    check("W-27", "*La1/HiZ *Me0/HiZ", "0r1", "La1 MeX");
+    check("W-28", "*La1/HiZ 14X", "0t1", "LaX LaX");
+    check("W-29", "*Me1/StH *Sm0/HiZ", "0t1", "261 161");
+    check("W-32", "Pu1 Pu0 &HiZ", "0t1 1r2", "PuX PuX We0");
+    check("W-33", "HiZ!x &HiZ", "0t1", "StX StX");
+    check("W-34", "SuX HiZ *La1/HiZ", "0r1 1r2", "SuX PuX LaX");
+}
+
+/// W-40: 双方向のパッド (core –tran– pad –rtran– pullup)。
+#[test]
+fn w40_pad_with_pullup() {
+    for (core, want) in [
+        ("HiZ", "We1 We1 Pu1"),
+        ("St0", "St0 St0 PuX"),
+        ("St1", "St1 St1 Pu1"),
+    ] {
+        check("W-40", &format!("{core} HiZ Pu1"), "0t1 1r2", want);
+    }
+    let v = run(
+        &nodes_of("StL HiZ Pu1"),
+        &switches_of("0t1 1r2"),
+        false,
+        SchedOrder::Fifo,
+    );
+    assert_eq!(v[0][1].to_logic(), RefLogic::X);
+}
+
+/// W-42 (§4.9.4): 値の変わる電源は節点で、参照モデルと一致する (`Su1` の駆動 [V-111]、`force` 0/1/x/z [V-125])。
+#[test]
+fn w42_supplies_that_change() {
+    let sws = "0t1 1t2 1r3 3n4:x";
+    for (g, want) in [
+        ("SuX", "StX SuX StX PuX"),
+        ("Su0!0", "StX St0 St0 Pu0"),
+        ("Su0!1", "St1 St1 St1 Pu1"),
+        ("Su0!x", "StX StX StX PuX"),
+        ("Su0!z", "St1 HiZ HiZ WeH"),
+    ] {
+        let nodes = format!("St1 {g} HiZ HiZ We1");
+        let v = settle_network(&nodes_of(&nodes), &switches_of(sws));
+        let v: Vec<String> = v.into_iter().map(format_strength).collect();
+        assert_eq!(v[..4].join(" "), want, "{g}");
+        check("W-42", &nodes, sws, &v.join(" "));
+    }
+}
+
+/// 上書きと `release` の後の値 (`release` の次の文で読める。§4.9.6): W-26 (e)、W-30、W-42 の `release` [V-125]。
+#[test]
+fn values_after_release() {
+    for (id, nodes, sws, want) in [
+        ("W-26e", "St1 HiZ!0 HiZ", "0t1 1t2", "St1 St1 St1"),
+        ("W-30", "*Me0/HiZ!1 *Sm0/HiZ", "0t1", "Me1 Me1"),
+        ("W-30 z", "*Me0/HiZ!z *Sm0/HiZ", "0t1", "MeX MeX"),
+        ("W-42", "St1 Su0!1 HiZ", "0t1 1t2", "StX Su0 St0"),
+    ] {
+        for order in ORDERS {
+            let v = run(&nodes_of(nodes), &switches_of(sws), false, order);
+            assert_eq!(v.len(), 5);
+            for v in &v[3..] {
+                let v: Vec<String> = v.iter().map(|&v| format_strength(v)).collect();
+                assert_eq!(v.join(" "), want, "{id} {order}");
+            }
+        }
+    }
+}
+
+/// 境界: 自己ループ、二重の辺 (強い方)、暗黙の pull。
+#[test]
+fn edge_cases() {
+    check("self loop", "St1", "0t0", "St1");
+    check("double edge", "St1 HiZ", "0r1 1t0", "St1 St1");
+    check("tri1", "Pu1 HiZ", "0r1", "Pu1 We1");
+    check("off", "St1 HiZ", "0n1:0", "St1 HiZ");
+}
+
+/// CI の Icarus と照合した静的な設計 (`tests/designs/m2a_switch_{supply,rtran_levels,inv_pair}`) を手で組んだもの。
+/// 値は、Icarus に流す前に書かれた予想 (M2-T11b-icarus)。
+#[test]
+fn icarus_checked_designs() {
+    // supply (V1〜V7)。
+    check("V4", "St0 Su1 HiZ", "0t1 1t2", "StX Su1 St1");
+    check("V5", "St1 Su0 HiZ Pu1", "0t1 1t2 2t3", "StX Su0 St0 St0");
+    for (k, m, want) in [
+        ("0", "1", "St1 Su0 St0"),
+        ("1", "1", "StX Su0 St0"),
+        ("x", "1", "StX Su0 St0"),
+        ("x", "x", "StX Su0 StL"),
+        ("1", "x", "StX Su0 StL"),
+        ("1", "0", "StX Su0 HiZ"),
+    ] {
+        check("V6", "St1 Su0 HiZ", &format!("0n1:{k} 1n2:{m}"), want);
+    }
+    for (sv, want) in [
+        ("Su0", "StX Su0 St0"),
+        ("Su1", "St1 Su1 St1"),
+        ("HiZ", "St1 St1 St1"),
+        ("SuX", "StX SuX StX"),
+    ] {
+        check("V7", &format!("St1 {sv} HiZ"), "0t1 1t2", want);
+    }
+    // rtran_levels (V1〜V6)。`~` は 0 と 1 を入れ替える所。
+    let z5 = "HiZ HiZ HiZ HiZ HiZ";
+    for (v, nv) in [("0", "1"), ("1", "0")] {
+        let f = |s: &str| s.replace('v', v).replace('n', nv);
+        let c = |id: &str, nodes: &str, sws: &str, want: &str| check(id, &f(nodes), sws, &f(want));
+        let line = "0r1 1r2 2r3 3r4 4r5";
+        let zs = z5.replace("HiZ", "@");
+        let at = |s: String| s.replace('@', "HiZ");
+        check(
+            "levels V1",
+            &at(format!("Su{v} {zs}")),
+            line,
+            &f("Suv Puv Wev Mev Smv Smv"),
+        );
+        c("levels V2", "Stn Suv HiZ", "0t1 1r2", "StX Suv Puv");
+        check(
+            "levels V3",
+            &at(format!("We{v} We{nv} @ @ @ @")),
+            "0r3 1r2 2r3 3r4 4r5",
+            &f("Wev Wen Men Mev Smv Smv"),
+        );
+        check(
+            "levels V4",
+            &at(format!("We{v} @ @ @ @ We{nv}")),
+            line,
+            &f("Wev Mev SmX SmX Men Wen"),
+        );
+        check(
+            "levels V5",
+            &at(format!("We{v} @ @")),
+            "0r1 1r2 2r0",
+            &f("Wev Mev Mev"),
+        );
+        check(
+            "levels V6",
+            &at(format!("We{v} @ @ @ @")),
+            "0r1 1r2 2r3 3r4 4r2",
+            &f("Wev Mev Smv Smv Smv"),
+        );
+    }
+    check("levels V6 z", z5, "0r1 1r2 2r3 3r4 4r2", z5);
+    // inv_pair (入力 16 通り)。
+    for a in ["0", "1", "x", "z"] {
+        for b in ["0", "1", "x", "z"] {
+            let out = |i| ["St1", "St0", "StX", "StX"]["01xz".find(i).unwrap()];
+            check(
+                "inv_pair",
+                "Su1 Su0 HiZ HiZ",
+                &format!("0p2:{a} 1n2:{a} 0p3:{b} 1n3:{b}"),
+                &format!("Su1 Su0 {} {}", out(a), out(b)),
+            );
+        }
+    }
 }
 
 const W: ResKind = ResKind::Wire;
@@ -118,103 +437,6 @@ fn pull() -> DriveStrength {
 }
 fn weak() -> DriveStrength {
     ds(Weak, Weak)
-}
-
-/// test-plan §7.2 の W-1〜W-10、W-12 [V-81、V-86、V-87]。
-#[test]
-fn fixed_networks() {
-    let w = |n: usize| vec![W; n];
-    assert_eq!(
-        settle(
-            &w(5),
-            &[
-                (TRAN, 0, 1, None),
-                (RTRAN, 1, 2, None),
-                (RTRAN, 2, 3, None),
-                (RTRAN, 3, 4, None)
-            ],
-            &[(0, ST, '1')],
-            ""
-        ),
-        "St1 St1 Pu1 We1 Me1",
-        "W-1"
-    );
-    assert_eq!(
-        settle(
-            &[ResKind::Supply1, W, W],
-            &[(TRAN, 0, 1, None), (RTRAN, 1, 2, None)],
-            &[],
-            ""
-        ),
-        "Su1 St1 Pu1",
-        "W-2"
-    );
-    for (c, want) in [
-        ("0", "St1 Pu0"),
-        ("1", "St1 St1"),
-        ("x", "St1 56X"),
-        ("z", "St1 56X"),
-    ] {
-        let s = [(IF1, 0, 1, Some(0))];
-        let d = [(0, ST, '1'), (1, pull(), '0')];
-        assert_eq!(settle(&w(2), &s, &d, c), want, "W-3 ctl={c}");
-    }
-    let d = [(0, ST, '0'), (2, ST, '1')];
-    let s = [(TRAN, 0, 1, None), (TRAN, 1, 2, None)];
-    assert_eq!(settle(&w(3), &s, &d, ""), "StX StX StX", "W-4");
-    let s = [(RTRAN, 0, 1, None), (TRAN, 1, 2, None)];
-    assert_eq!(settle(&w(3), &s, &d, ""), "St0 St1 St1", "W-5");
-    let s = [(tif(false, false), 0, 1, Some(0))];
-    let d = [(0, weak(), '0'), (1, pull(), '1')];
-    assert_eq!(settle(&w(2), &s, &d, "x"), "35X Pu1", "W-6");
-    let s = [(tif(true, true), 0, 1, Some(0))];
-    let d = [(0, ds(Supply, Supply), '1')];
-    assert_eq!(settle(&w(2), &s, &d, "x"), "Su1 PuH", "W-7");
-    let s = [
-        (RTRAN, 0, 1, None),
-        (RTRAN, 1, 3, None),
-        (TRAN, 0, 2, None),
-        (RTRAN, 2, 3, None),
-    ];
-    let d = [(0, ST, '1')];
-    assert_eq!(settle(&w(4), &s, &d, ""), "St1 Pu1 St1 Pu1", "W-8");
-    let s = [(IF1, 0, 1, Some(0)), (IF1, 1, 2, Some(1))];
-    let d = [(0, ST, '1'), (2, weak(), '0')];
-    assert_eq!(settle(&w(3), &s, &d, "xx"), "St1 36X 36X", "W-9");
-    // StL = (strong0, highz1) の x (bufif1 のデータ 0・制御 x と同じ値)。
-    let d = [(0, ds(Strong, HighZ), 'x'), (1, pull(), '1')];
-    assert_eq!(
-        settle(&w(2), &[(TRAN, 0, 1, None)], &d, ""),
-        "65X 65X",
-        "W-10"
-    );
-    let d = [(0, ST, '0'), (1, pull(), '1')];
-    assert_eq!(
-        settle(&w(2), &[(RTRAN, 0, 1, None)], &d, ""),
-        "St0 PuX",
-        "W-12"
-    );
-}
-
-/// 境界: 自己ループ、源なし、tri0/tri1 の暗黙のドライバ、wand/wor の節点、二重の辺 (強い方)。
-#[test]
-fn edge_cases() {
-    let d = [(0, ST, '1')];
-    assert_eq!(settle(&[W], &[(TRAN, 0, 0, None)], &d, ""), "St1");
-    assert_eq!(settle(&[W, W], &[(TRAN, 0, 1, None)], &[], ""), "HiZ HiZ");
-    assert_eq!(settle(&[W, W], &[(IF1, 0, 1, Some(0))], &d, "0"), "St1 HiZ");
-    assert_eq!(
-        settle(&[ResKind::Tri1, W], &[(RTRAN, 0, 1, None)], &[], ""),
-        "Pu1 We1"
-    );
-    let s = [(TRAN, 0, 1, None), (TRAN, 1, 2, None), (TRAN, 2, 3, None)];
-    let d = [(0, ST, '0'), (3, ST, '1')];
-    assert_eq!(
-        settle(&[W, ResKind::Wand, ResKind::Wor, W], &s, &d, ""),
-        "StX St0 St1 StX"
-    );
-    let s = [(RTRAN, 0, 1, None), (TRAN, 1, 0, None)];
-    assert_eq!(settle(&[W, W], &s, &[(0, ST, '1')], ""), "St1 St1");
 }
 
 /// TC28-1/2 (R-2): 制御の変化と、端子の強度だけの変化で解き直す。網の変化で読み手が起きる。

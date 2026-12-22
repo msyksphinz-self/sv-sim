@@ -433,8 +433,8 @@ fn net_base() -> Fx {
             ctl_high: true,
             resistive: false,
         },
-        a: 0,
-        b: 1,
+        a: SwitchTerm::Node(0),
+        b: SwitchTerm::Node(1),
         ctl: Some(SwitchCtl {
             sig: sid(10),
             elem: None,
@@ -1084,11 +1084,11 @@ fn comp_rules() {
     let mut fx = net_base();
     fx.d.nets.comp_nodes.pop();
     fx.d.nets.comps[CompId::new(0)].nodes = 0..1;
-    fx.d.nets.switches[0].b = 0;
+    fx.d.nets.switches[0].b = SwitchTerm::Node(0);
     expect(&fx.d, VerifyErrorKind::NetTable);
     // 端子が網の節点の外。
     let mut fx = net_base();
-    fx.d.nets.switches[0].b = 5;
+    fx.d.nets.switches[0].b = SwitchTerm::Node(5);
     expect(&fx.d, VerifyErrorKind::OutOfRange);
     // tranif の制御が無い。
     let mut fx = net_base();
@@ -1104,6 +1104,89 @@ fn comp_rules() {
     let mut fx = net_base();
     unit_mut(&mut fx.d, 3).comp = None;
     expect(&fx.d, VerifyErrorKind::NetTable);
+}
+
+/// 基準の設計の unit1 (`nm` の要素 2) を電源 `kind` にし、スイッチの端子 a をその電源にする。
+fn rail_base(kind: ResKind) -> Fx {
+    let mut fx = net_base();
+    let off = grow(&mut fx.d, 1);
+    let u = unit_mut(&mut fx.d, 1);
+    u.kind = kind;
+    u.mode = ResMode::Strength;
+    u.strength_off = Some(off);
+    fx.d.nets.switches[0].a = SwitchTerm::Rail {
+        unit: unit(1),
+        bit: 3,
+    };
+    fx
+}
+
+/// plan §4.9.4 の検証器の (1)〜(4) と表示。
+#[test]
+fn rail_terminals() {
+    use VerifyErrorKind::{NetTable as N, OutOfRange as R};
+    for kind in [ResKind::Supply0, ResKind::Supply1] {
+        let fx = rail_base(kind);
+        assert_ok(&fx.d);
+        let s = print_design(&fx.d, Some(&fx.names));
+        let line = "switches=[tranif1 rail(unit1.3) n1 ctl=sig10[0] inst0]";
+        assert!(s.contains(line), "{s}");
+    }
+    let rail = |u, bit| SwitchTerm::Rail { unit: unit(u), bit };
+    let with = |kind, t| {
+        let mut fx = rail_base(kind);
+        fx.d.nets.switches[0].a = t;
+        fx.d
+    };
+    // (1) 範囲と種別。
+    expect_msg(&with(ResKind::Supply0, rail(99, 0)), R, "unit out of range");
+    expect_msg(
+        &with(ResKind::Supply0, rail(1, 4)),
+        N,
+        "bit outside the unit",
+    );
+    expect_msg(&with(ResKind::Wire, rail(1, 0)), N, "not a supply net");
+    let mut d = rail_base(ResKind::Supply0).d;
+    let u = unit_mut(&mut d, 1);
+    u.mode = ResMode::Res4 {
+        s: Strength::Strong,
+    };
+    u.strength_off = None;
+    expect_msg(&d, N, "rail unit1: not Strength");
+    // (1)(4) 網に入った電源は節点で指す (`comp: None` でない)。
+    let mut d = rail_base(ResKind::Supply0).d;
+    unit_mut(&mut d, 2).kind = ResKind::Supply0;
+    d.nets.switches[0].a = rail(2, 0);
+    expect_msg(&d, N, "the unit is in a switch network");
+    // (4) 節点の無い網に入ったことになっている電源。
+    let mut d = rail_base(ResKind::Supply0).d;
+    unit_mut(&mut d, 1).comp = Some(CompId::new(0));
+    expect_msg(&d, N, "all bits must be");
+    // (a) 反対の側だけが supply の駆動は不可、同じ側なら可。
+    let su = |s0, s1| DriveStrength::new(s0, s1);
+    use Strength::{Strong, Supply};
+    for (kind, s, ok) in [
+        (ResKind::Supply0, su(Supply, Strong), true),
+        (ResKind::Supply0, su(Strong, Supply), false),
+        (ResKind::Supply1, su(Strong, Supply), true),
+        (ResKind::Supply1, su(Supply, Strong), false),
+    ] {
+        let mut d = rail_base(kind).d;
+        d.nets.slots[slot(2)].strength = s;
+        if ok {
+            assert_ok(&d);
+        } else {
+            expect_msg(&d, N, "opposite value has supply strength");
+        }
+    }
+    // (b) force の対象になりうる電源。
+    let mut d = rail_base(ResKind::Supply0).d;
+    d.signals[sid(12)].store = StoreKind::Overridable;
+    expect_msg(&d, N, "can be forced");
+    // (3) 両端とも電源。
+    let mut d = rail_base(ResKind::Supply0).d;
+    d.nets.switches[0].b = rail(1, 0);
+    expect_msg(&d, N, "both terminals are rails");
 }
 
 #[test]
@@ -1241,6 +1324,13 @@ fn two_insts(d: &mut MirDesign, a: SlotEntry, b: SlotEntry) {
     d.insts.push(i1);
 }
 
+/// [`two_insts`] の後で、proc4 が直接書く s17 (nm の要素 1) を要素 0 に向ける (proc3 が要素 1 に直接書けるように)。
+fn move_s17_away(d: &mut MirDesign) {
+    for i in [17, 19 + 17] {
+        d.inst_slots[i].off.0 -= L4.storage_words();
+    }
+}
+
 #[test]
 fn direct_write_to_unit_bits() {
     // §4.1: 単位のビットを書くのは解決だけ。Store、DriveDelayed のどれも誤り。
@@ -1311,6 +1401,7 @@ fn direct_write_checked_in_every_instance() {
         let sl = fx.d.inst_slots[8];
         let (a, b) = if swap { (sl, ok) } else { (ok, sl) };
         two_insts(&mut fx.d, a, b);
+        move_s17_away(&mut fx.d);
         set_insts(&mut fx.d, 3, vec![store(18, c(3))]);
         assert_ok(&fx.d);
     }
@@ -1378,6 +1469,7 @@ fn driver_slot_used_only_as_drive_destination() {
             let (net, sl) = (fx.d.inst_slots[17], fx.d.inst_slots[8]);
             let (a, b) = if swap { (sl, net) } else { (net, sl) };
             two_insts(&mut fx.d, a, b);
+            move_s17_away(&mut fx.d);
             set_insts(&mut fx.d, 3, vec![store(18, c(3))]);
             assert_ok(&fx.d);
             f(&mut fx.d);
@@ -2148,6 +2240,7 @@ fn direct_drive_part() {
         two_insts(d, a, b);
         let i = part(d, 18, 0, 2);
         set_insts(d, 3, vec![i]);
+        move_s17_away(d);
         d.nets.drives.push_inst([lo1]);
         d.proc_insts.push(ProcInst {
             proc: ProcId::new(3),
@@ -2157,6 +2250,39 @@ fn direct_drive_part() {
     };
     assert_ok(&two(2));
     expect_msg(&two(3), DriverPlace, "in inst1");
+}
+
+/// 連続の駆動が直接書くビットの書き手は 1 つで、`DrivePart` の位置 1 つを使う命令は 1 個だけ (M2-T14a-slot の
+/// レビュー)。直接書く位置のずれは、ほかの書き手のビットに掛かれば見つかる。
+#[test]
+fn direct_writers_are_disjoint() {
+    // proc3 と proc4 が nm の要素 1 (4 ビット) に 2 ビットずつ直接書く。
+    let run = |lo3: u32, lo4: u32, p4: usize| {
+        let mut fx = net_base();
+        let d = &mut fx.d;
+        for (p, pos) in [(3, 0), (4, p4)] {
+            let i = part(d, 17, pos, 2);
+            set_insts(d, p, vec![i]);
+        }
+        d.nets.drives.push_inst([lo3, lo4]);
+        fx.d
+    };
+    assert_ok(&run(0, 2, 1));
+    assert_ok(&run(2, 0, 1));
+    expect_msg(&run(0, 1, 1), NetTab, "signal12[1] bit 1: written by both");
+    expect_msg(&run(2, 2, 1), NetTab, "signal12[1] bit 2: written by both");
+    expect_msg(&run(0, 0, 0), DriverPlace, "bit position p0 is used twice");
+    // `Store` どうし。同じ駆動の位置が 2 回書くのは書き手 1 つ (分岐ごとの `Store`)。
+    let store2 = |b: SigPlace| {
+        let mut fx = net_base();
+        let i = store_v(&mut fx.d, bits(17, 0, 2), 2, 0);
+        set_insts(&mut fx.d, 3, vec![i]);
+        let i = store_v(&mut fx.d, b, 2, 0);
+        set_insts(&mut fx.d, 4, vec![i.clone(), i]);
+        fx.d
+    };
+    assert_ok(&store2(bits(17, 2, 2)));
+    expect_msg(&store2(bits(17, 1, 2)), NetTab, "one writer per bit");
 }
 
 /// 連続の駆動の位置の要素は `SlotEntry.off` だけで決める (規則 (5))。要素の選択を持つ書き込みは誤り。

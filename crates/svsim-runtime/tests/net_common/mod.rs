@@ -9,6 +9,8 @@
 
 #[path = "../common/mod.rs"]
 pub mod common;
+/// 参照モデルの網 (`svsim_logic_ref::switch_net`) を MIR に組む。
+pub mod reference;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -79,8 +81,25 @@ impl Unit {
     }
 }
 
-/// スイッチ (種類、端子 a、端子 b、制御)。
+/// スイッチ (種類、端子 a、端子 b、制御)。端子は節点の番号か [`rail`]。
 pub type Switch = (SwitchKind, u32, u32, Option<SwitchCtl>);
+
+const RAIL: u32 = 1 << 31;
+
+/// スイッチの端子: 電源の単位 `unit` のビット `bit` ([`SwitchTerm::Rail`])。
+pub const fn rail(unit: u32, bit: u32) -> u32 {
+    RAIL | bit << 20 | unit
+}
+
+fn term(t: u32) -> SwitchTerm {
+    if t & RAIL == 0 {
+        return SwitchTerm::Node(t);
+    }
+    SwitchTerm::Rail {
+        unit: UnitId::new((t & 0xf_ffff) as usize),
+        bit: (t & !RAIL) >> 20,
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Nets {
@@ -92,6 +111,8 @@ pub struct Nets {
     pub comps: Vec<Vec<Switch>>,
     /// 配列にする信号 (信号、要素の数)。
     pub arrays: Vec<(u32, u32)>,
+    /// `force`/`release` の位置 (追従なし)。対象は (信号, 先頭のビット, 幅) の列で、右辺の下位から順に当たる。
+    pub forces: Vec<Vec<(u32, u32, u32)>>,
 }
 
 impl Nets {
@@ -284,8 +305,8 @@ impl Nets {
                 }
                 t.switches.push(SwitchInfo {
                     kind,
-                    a,
-                    b,
+                    a: term(a),
+                    b: term(b),
                     ctl,
                     inst: InstId::new(0),
                     span,
@@ -300,6 +321,29 @@ impl Nets {
         t.gate_strength_sens = CsrTable::from_lists(&gss.into_iter().collect());
         t.comp_sens = CsrTable::from_lists(&cs.into_iter().collect());
         d.nets = t;
+        for site in &self.forces {
+            for &(sig, ..) in site {
+                d.signals[sid(sig as usize)].store = StoreKind::Overridable;
+            }
+            let targets = site.iter().rev().map(|&(sig, lo, width)| SigPlace {
+                slot: LocalSigId::new(sig as usize),
+                sel: Sel {
+                    elem: None,
+                    bits: BitSel::Const {
+                        lo: i64::from(lo),
+                        width,
+                    },
+                },
+            });
+            d.specs[MirSpecId::new(0)].overrides.push(OverrideSite {
+                kind: OverrideKind::Force,
+                targets: targets.collect(),
+                args: vec![],
+                body: None,
+                sens: None,
+                span,
+            });
+        }
         if let Err(e) = verify(&d) {
             panic!("invalid MIR: {e:#?}");
         }
@@ -374,6 +418,33 @@ pub fn put(cx: &mut RtCtx<'_>, sig: usize, lo: u32, w: u32, a: u64, b: u64) {
 pub fn st(sig: usize, lo: u32, w: u32, a: u64, b: u64) -> Step {
     step(move |cx| {
         put(cx, sig, lo, w, a, b);
+        None
+    })
+}
+
+/// `force` の位置 `site` ([`Nets::forces`]) を値 `v` (`0 1 x z` の列。**先頭が右辺の最下位**) で実行する。
+pub fn force_str(site: usize, v: &str) -> Step {
+    let w = v.len() as u32;
+    let mut words = vec![0u64; 2 * w.div_ceil(64) as usize];
+    let nw = words.len() / 2;
+    for (i, c) in v.chars().enumerate() {
+        let (a, b) = bit_of(c);
+        words[i / 64] |= a << (i % 64);
+        words[nw + i / 64] |= b << (i % 64);
+    }
+    step(move |cx| {
+        let v = ValueRef::new(VType::int(w, false, true), &words);
+        cx.force(InstId::new(0), OverrideSiteId::new(site), v)
+            .unwrap();
+        None
+    })
+}
+
+/// `release` の位置 `site`。
+pub fn release(site: usize) -> Step {
+    step(move |cx| {
+        cx.release(InstId::new(0), OverrideSiteId::new(site))
+            .unwrap();
         None
     })
 }

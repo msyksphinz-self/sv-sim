@@ -1,997 +1,1080 @@
-//! スイッチ網の解法 (IEEE 1800-2023 §28.8、§28.13、§28.14 (記憶)、`docs/milestones/M2/plan.md` §4.9。M2-T11)。
+//! スイッチ網の解法 (IEEE 1800-2023 §28.8、§28.13、§28.14、§6.6.4 (記憶)、`docs/milestones/M2/plan.md` §4.9。
+//! M2-T11b)。
 //!
-//! # 解き方 (plan §4.9、v1.7)
-//! 節点の値を反復するのではなく、**元のドライバの値だけ**を経路に沿って伝える (エコーが起きず、必ず 1 回で
-//! 終わる。R-6)。制御 x/z のスイッチは、オン/オフの組を総当たりし、組ごとに次の 1〜5 を計算した結果の hull を取る。
-//! 1. 源 = 自分のドライバの値 `own` (枠と暗黙のドライバの `comb`。trireg の電荷は入れない) が HiZ でない節点。
-//! 2. 源の範囲の両端の点ごとに、オンのスイッチだけを通って各節点に届く最も強い強さを求める (`Reach`)。
-//! 3. 届いた値 = その強さの点。源が HiZ を含むなら HiZ との hull。
-//! 4. 節点の値 = 届いた全源の値の `comb` (種類は節点の単位の種別)。
-//! 5. 電荷 (trireg): 4 の値が HiZ を含みうる節点 (「駆動されていないかもしれない」節点) の間で、trireg の電荷を
-//!    源にして 2〜4 をもう一度行い、`trireg_value` で駆動の値と合わせる (強い電荷 = 大きい容量が勝つ
-//!    [要VCS確認 V-85])。
-//!    - 必ず駆動されている節点は、電荷の源にも通り道にもしない。オンのスイッチでそこにつながっていれば自分も
-//!      駆動されているので、「駆動されていない」場合にその経路はつながっていない。
-//!    - 同じ理由で、曖昧に駆動された trireg の電荷も、源としては曖昧にしない (相手が駆動されていない場合には、
-//!      こちらも駆動されていない)。
-//!    - trireg でない節点も、つながった trireg の電荷の値になる。
+//! # 値の定義 (plan §4.9.1、§4.9.2)
+//! 「負けた値は通らない。引き分けは両方通る」。節点の強さは、自分の駆動と、隣から減衰して来る強さの最大で、その
+//! 強さで来た側 (0/1) だけが節点の値になり、隣へ進む。`wire` 系では両方の側が進み、`wand` は 0、`wor` は 1 だけ。
+//! 曖昧さ (駆動の範囲、制御 x/z、値 x の上書き) は、全部の選び方の値を含む最小の範囲で表す。駆動されていない
+//! 節点の間では、同じ規則で `trireg` の電荷を分け合う。
 //!
-//! hull の後で、曖昧に駆動された trireg の節点に自分の容量の電荷を合わせる (`settle_ambiguous`。§4.7、v1.6)。
+//! # 計算法 (plan §4.9.3)
+//! 範囲の下端と上端を 1 回ずつ、強さの大きい順に求める (`Levels::run`)。下端の計算では 0 が制御 x/z のスイッチを
+//! 通り、1 は通らない (上端は逆)。制御 x/z のスイッチの数によらず正確 (証明は plan)。
 //!
-//! 総当たりの参照モデル (plan §3.8) と、強度まで含めて全件一致する (下のテストと `tests/net_switch_diff.rs`)。
+//! 例外は `wand`/`wor` の節点と制御 x/z のスイッチが同じ部分にあるときで、オン/オフの組を総当たりする
+//! (作業量が `ENUMERATION_LIMIT` まで)。超えたら上の 2 回で解く: 範囲は正しい範囲を必ず含み、4 値は正しい値か x。
+//! その網で最初に超えたときに注記 `RT0020` を出す。
 //!
-//! # 総当たりの範囲
-//! オフでないスイッチでつながった部分 (`Part`) ごとに総当たりする。違う部分の間では何も伝わらず、節点の値は
-//! 自分の部分のスイッチの組だけで決まるので、部分ごとの hull は全体の組の hull と同じ。ベクタのバスは 1 つの網に
-//! 全ビットが入るが、ビットごとに別の部分になるので、組の数はビット数の指数にならない。源の無い部分は、どの組でも
-//! 全部 HiZ なので飛ばす。
-//!
-//! 制御 x/z のスイッチが `MAX_ENUMERATED` 個を超える部分だけは、**源ごとの方式**で解く: 源ごとに「全部オフ」で
-//! 届く強さと「全部オン」で届く強さを求め、その間の範囲 (全部オフで届かなければ HiZ まで。§28.8
-//! [要VCS確認 V-87]) を `comb` する。1 つのスイッチを複数の源が通るとき「片方だけ届く」組も数えるので広めに
-//! 出ることがある (例: `St0 –tran– Pu1 –tranif1(x)– b` の b は正しくは StL、ここでは 65X) が、4 値は「正しい値か x」。
-//! ドライバだけの網では正しい範囲を必ず含む。曖昧に駆動された節点に電荷を合わせるときだけは、`trireg_value` が範囲の
-//! 端の点しか見ないので、途中の弱い駆動の点が強度の範囲から落ちることがある (4 値には影響しない)。
+//! # 順序 (plan §4.9.5)
+//! 網を、オフでないスイッチでつながった部分に分け、**制御を読み直しながら**節点の番号順に 1 つずつ解いて書く
+//! (`solve`)。全節点を古い制御で一度に解くと、互いに制御し合う節点 (たすき掛けのインバータ) が同時に反転し続ける。
+//! 書いた節点が制御するスイッチの周りは、同じ `solve` の中で解き直す (延べ作業量の上限まで。残りは、制御の変化で
+//! もう一度入った `ActiveItem::Comp` が解く)。
 //!
 //! # 決定性
-//! 届く強さは経路の最大値で一意に決まり、`comb` は結合則と交換則を満たす (§3.2 の 3) ので、結果は節点・
-//! スイッチの並び順に依らない。
+//! 部分の値は定義だけで決まり、節点・スイッチの並びに依らない。部分を解く順と書く順は節点の番号順。
 //!
 //! # 費用
-//! 到達は強さ (7 段) のバケツで強い順に確定させるので、1 回が O(節点 + 辺)。源 1 つにつき最大 2 回 (両端。源ごとの
-//! 方式では 4 回) なので、1 組は最悪でも O(節点 × (節点 + 辺))。これが部分ごとに 2^(制御 x/z のスイッチの数) 倍に
-//! なる。
+//! 部分 1 つが O(節点 + 辺) (電荷があれば解き直しを含めて数倍)。`wor` (上端では `wand`) のある部分では、同じ強さの
+//! 0 と 1 の届く範囲を交互に求め直す分が掛かる (最悪で節点の数に比例した回数、ふつうは 2〜3 回)。
+//! `ENUMERATION_LIMIT` の作業量の見積もりはこの回数を含まない。
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+use svsim_common::diag::Severity;
 use svsim_logic::Logic;
 use svsim_logic::strength::{
-    SVal, Strength, WiredKind, comb, reduce_nonresistive, reduce_resistive,
+    DriveStrength, SVal, Strength, WiredKind, reduce_nonresistive, reduce_resistive,
 };
-use svsim_mir::{CompId, CompNode, ResKind, SwitchInfo, SwitchKind};
+use svsim_mir::{CompId, CompNode, MirDesign, ResKind, SwitchKind, SwitchTerm, UnitId};
 
 use super::resolve::{
-    How, charge_of, is_ambiguous, own_strength, publish_strength, settle_ambiguous, trireg_value,
+    How, charge_of, own_strength, publish_strength, settle_ambiguous, trireg_value,
 };
-use super::{delay, plane_get, plane_words, read_logic};
+use super::{delay, plane_get, plane_words, read_bits, read_logic, segs_overlapping};
+use crate::codes;
 use crate::ctx::{CtxMode, RtCtx, RuntimeError};
+use crate::output::RtDiag;
+use crate::r#override::forced_unit_bits;
 
-/// 網 `c` を解いて、節点の単位に書く (`ActiveItem::Comp`)。
-///
-/// 初期化 (`cx.mode() == CtxMode::Init`、plan M2 §4.12 の 3) でも呼ばれる。そのときは枠・電荷・強度の面が
-/// 初期値になっていて、書き込みは変化事象を起こさない (`write_signal` が判断する)。
-pub(crate) fn solve(cx: &mut RtCtx<'_>, c: CompId) -> Result<(), RuntimeError> {
-    let design = cx.design;
-    let nets = &design.nets;
-    let nodes = nets.comp_nodes_of(c);
-    // 節点は (単位, ビット) の昇順で、網の単位は全ビットが節点 (検証器) なので、単位ごとに連続する。
-    let by_unit = || nodes.chunk_by(|a, b| a.unit == b.unit);
-    // 期限が今の時刻の予約を先に反映する。制御・枠・電荷・今の値はこの後で読む。
-    if cx.mode() != CtxMode::Init {
-        for run in by_unit() {
-            delay::flush_unit(cx, run[0].unit)?;
-        }
-    }
+/// `wand`/`wor` の部分で、制御 x/z のスイッチの組を総当たりする作業量 (`2^k × (節点 + 2 × 辺)`) の上限
+/// (plan §4.9.3)。
+const ENUMERATION_LIMIT: u64 = 65_536;
+/// 総当たりする制御 x/z のスイッチの数の上限。
+const MAX_ENUMERATED: usize = 16;
 
-    let graph = Graph::new(
-        nodes.len(),
-        nets.comp_switches(c)
-            .iter()
-            .filter_map(|s| Some((s.a, s.b, resistive(s.kind), conduction(cx, s)?))),
-        MAX_ENUMERATED,
-    );
-    let kinds: Vec<WiredKind> = nodes
-        .iter()
-        .map(|n| nets.units[n.unit].kind.wired())
-        .collect();
+// ---------------------------------------------------------------------------------------------
+// 設計から決まる表
+// ---------------------------------------------------------------------------------------------
 
-    let mut own = vec![SVal::HIZ; nodes.len()];
-    let mut rest = &mut own[..];
-    for run in by_unit() {
-        let (vals, tail) = rest.split_at_mut(run.len());
-        own_strength(design, cx.arena, run[0].unit, 0, vals);
-        rest = tail;
-    }
-    let charge: Vec<SVal> = nodes.iter().map(|n| charge_at(cx, n)).collect();
-    let inputs = Inputs {
-        kinds: &kinds,
-        own: &own,
-        charge: &charge,
-    };
-    let Solution { mut value, driven } = graph.solve(&inputs, MAX_ENUMERATED);
-    for ((v, &d), n) in value.iter_mut().zip(&driven).zip(nodes) {
-        // 曖昧な駆動の trireg をべき等にする (§4.7、v1.6)。スイッチの組によって駆動されたりされなかったりする
-        // 節点も、`driven` が HiZ を含む範囲になるので曖昧な駆動。
-        if let ResKind::Trireg { charge } = nets.units[n.unit].kind
-            && is_ambiguous(d)
-        {
-            *v = settle_ambiguous(*v, charge);
-        }
-    }
-
-    let how = match cx.mode() {
-        CtxMode::Init => How::Init,
-        _ => How::Event,
-    };
-    let mut at = 0;
-    for run in by_unit() {
-        let u = run[0].unit;
-        let range = at..at + run.len();
-        at = range.end;
-        publish_strength(cx, u, 0, &value[range.clone()], how)?;
-        if nets.units[u].decay.is_some() {
-            // 保持の状態 = どのドライバからも駆動されていない (ほかの trireg の電荷は駆動ではない)。
-            let held: Vec<bool> = driven[range].iter().map(|&d| d == SVal::HIZ).collect();
-            delay::note_hold(cx, u, 0, &held);
-        }
-    }
-    Ok(())
-}
-
-/// 節点 `n` の電荷の値 (直前の 4 値を電荷強度で表したもの。§4.7)。trireg でなければ HiZ。
-fn charge_at(cx: &RtCtx<'_>, n: &CompNode) -> SVal {
-    let unit = &cx.design.nets.units[n.unit];
-    let (ResKind::Trireg { charge }, Some(off)) = (unit.kind, unit.strength_off) else {
-        return SVal::HIZ;
-    };
-    // 減衰 0 は、保持に入ると同時に x (`resolve_unit_range` と同じ)。
-    let prev = if unit.decay == Some(0) {
-        Logic::X
-    } else {
-        plane_get(cx.arena.slice(off, plane_words(unit.width)), n.bit).to_logic()
-    };
-    charge_of(prev, charge)
-}
-
-/// 抵抗のある素子 (`r` 付き。§28.14) か。
-const fn resistive(k: SwitchKind) -> bool {
-    match k {
-        SwitchKind::Tran { resistive } | SwitchKind::Tranif { resistive, .. } => resistive,
-    }
-}
-
-/// スイッチの導通 (§28.8)。
+/// 節点から出る辺 (スイッチと、その反対の端子)。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Conduction {
-    /// オン。
-    On,
-    /// 制御が x/z で、オンかオフか分からない。
-    Maybe,
+struct Link {
+    /// スイッチの番号 ([`svsim_mir::NetTable::switches`])。
+    switch: u32,
+    to: Far,
 }
 
-/// スイッチ `s` の今の導通。オフなら `None`。`tran`/`rtran` は常にオン。
-fn conduction(cx: &RtCtx<'_>, s: &SwitchInfo) -> Option<Conduction> {
-    let (SwitchKind::Tranif { ctl_high, .. }, Some(ctl)) = (s.kind, s.ctl) else {
-        return Some(Conduction::On);
-    };
-    match read_logic(cx, ctl.sig, ctl.elem, ctl.bit) {
-        Logic::X | Logic::Z => Some(Conduction::Maybe),
-        v => ((v == Logic::L1) == ctl_high).then_some(Conduction::On),
+/// 辺の先。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Far {
+    /// 網の中の節点の番号。
+    Node(u32),
+    /// 電源 (真 = `Su1`)。
+    Rail(bool),
+}
+
+/// 起動時に MIR から作る網の表 (状態ではないので、中身は変わらない)。添字は
+/// [`svsim_mir::NetTable::comp_nodes`] の番号。
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) struct SwitchTables {
+    /// 節点 `g` の辺は `links[link_starts[g]..link_starts[g + 1]]` (自己ループは入れない)。
+    link_starts: Vec<u32>,
+    links: Vec<Link>,
+    /// 節点 `g` の 4 値が制御する同じ網のスイッチは `controls[control_starts[g]..control_starts[g + 1]]`。
+    control_starts: Vec<u32>,
+    controls: Vec<u32>,
+}
+
+/// (鍵, 値) の列から CSR を作る (鍵の中の順は列の順)。
+fn csr<V: Copy>(keys: usize, items: &[(u32, V)]) -> (Vec<u32>, Vec<V>) {
+    let mut starts = vec![0u32; keys + 1];
+    for (k, _) in items {
+        starts[*k as usize + 1] += 1;
+    }
+    for i in 0..keys {
+        starts[i + 1] += starts[i];
+    }
+    let mut sorted: Vec<&(u32, V)> = items.iter().collect();
+    sorted.sort_by_key(|i| i.0);
+    (starts, sorted.into_iter().map(|i| i.1).collect())
+}
+
+impl SwitchTables {
+    pub(crate) fn new(design: &MirDesign) -> Self {
+        let nets = &design.nets;
+        if nets.comps.is_empty() {
+            return Self::default();
+        }
+        let (mut links, mut controls) = (Vec::new(), Vec::new());
+        for (c, comp) in nets.comps.iter_enumerated() {
+            let base = comp.nodes.start;
+            let nodes = nets.comp_nodes_of(c);
+            for (switch, s) in (comp.switches.start..).zip(nets.comp_switches(c)) {
+                let far = |t| match t {
+                    SwitchTerm::Node(i) => Far::Node(i),
+                    SwitchTerm::Rail { unit, .. } => {
+                        Far::Rail(nets.units[unit].kind == ResKind::Supply1)
+                    }
+                };
+                for (from, to) in [(s.a, s.b), (s.b, s.a)] {
+                    if let SwitchTerm::Node(i) = from
+                        && from != to
+                    {
+                        let to = far(to);
+                        links.push((base + i, Link { switch, to }));
+                    }
+                }
+                // 制御がこの網の節点か。
+                let Some(ctl) = s.ctl else { continue };
+                for g in segs_overlapping(design, ctl.sig, ctl.elem, ctl.bit, 1) {
+                    if nets.units[g.unit].comp == Some(c) {
+                        let node = CompNode {
+                            unit: g.unit,
+                            bit: g.unit_bit_lo + (ctl.bit - g.sig_bit_lo),
+                        };
+                        if let Ok(i) = nodes.binary_search(&node) {
+                            controls.push((base + i as u32, switch));
+                        }
+                    }
+                }
+            }
+        }
+        let n = nets.comp_nodes.len();
+        let (link_starts, links) = csr(n, &links);
+        let (control_starts, controls) = csr(n, &controls);
+        SwitchTables {
+            link_starts,
+            links,
+            control_starts,
+            controls,
+        }
+    }
+
+    fn links(&self, g: u32) -> &[Link] {
+        let g = g as usize;
+        &self.links[self.link_starts[g] as usize..self.link_starts[g + 1] as usize]
+    }
+
+    fn controls(&self, g: u32) -> &[u32] {
+        let g = g as usize;
+        &self.controls[self.control_starts[g] as usize..self.control_starts[g + 1] as usize]
     }
 }
 
-/// 範囲が HiZ を含むか。
-fn has_hiz(v: SVal) -> bool {
-    let z = SVal::HIZ.lo();
-    v.lo() <= z && z <= v.hi()
-}
+// ---------------------------------------------------------------------------------------------
+// 部分 1 つの計算 (plan §4.9.1〜§4.9.3)
+// ---------------------------------------------------------------------------------------------
 
-/// 総当たりする制御 x/z のスイッチの数の上限 (つながった部分ごと。plan §4.9)。
-///
-/// 実測 (`enumeration_cost`、release) で決めた。k 個のとき、節点 k + 1 個の部分を 1 回解く時間は k = 6 で 0.02 ms、
-/// 8 で 0.1〜0.2 ms、10 で 0.5〜0.9 ms、12 で 2.5〜4.4 ms、14 で 11〜21 ms (1 個増えるごとに約 2 倍強)。64 節点の
-/// 1 つながりの部分では 8 で 12 ms、10 で 61 ms (源ごとの方式は 0.1 ms)。網は駆動が変わるたびに解き直すので、
-/// ふつうの大きさで 1 回 1 ms を十分に下回り、大きい部分でも十数 ms で済む 8 にした。1 本の線に 8 個までの
-/// パッドや I2C の装置がつながる網は、全部の制御が x でも厳密に解ける。
-const MAX_ENUMERATED: u32 = 8;
+/// 辺の条件: 常にオン。それ以外は制御 x/z のスイッチの番号 (部分の中)。
+const ALWAYS: u8 = u8::MAX;
 
-/// 辺の条件: 常にオン。
-const ALWAYS: u32 = 0;
-
-/// 隣の節点への辺。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Edge {
     to: u32,
     resistive: bool,
-    /// 通れる条件: オンとみなす組 `on` が `gate` のビットを全部含む (0 = 常にオン)。
-    gate: u32,
+    gate: u8,
 }
 
-/// オフでないスイッチでつながった節点の集まり。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct RailEdge {
+    node: u32,
+    one: bool,
+    resistive: bool,
+    gate: u8,
+}
+
+/// 節点の入力。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Node {
+    kind: WiredKind,
+    /// 自分の駆動 (電荷は入れない)。
+    own: SVal,
+    /// 上書きの値 (強度 strong、z は HiZ)。
+    forced: Option<SVal>,
+    /// trireg の容量。
+    capacity: Option<Strength>,
+    /// 電荷の 4 値 (0/1/x)。
+    charge: Logic,
+    /// 減衰 0 (保持に入ると同時に x。電荷は常に x)。
+    fades: bool,
+}
+
+/// 節点の解。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Solved {
+    value: SVal,
+    /// 保持の状態 (どの世界でも駆動されていない。上書き中は偽)。
+    held: bool,
+}
+
+/// オフでないスイッチでつながった節点の集まりと、その計算の作業領域。
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 struct Part {
-    /// 節点 (昇順)。
-    nodes: Vec<u32>,
-    /// 制御 x/z のスイッチの数。
-    unknown: u32,
-}
-
-/// オフでないスイッチだけのグラフ (隣接リスト)。
-struct Graph {
-    /// 節点 `n` の辺は `edges[first[n]..first[n + 1]]`。
+    nodes: Vec<Node>,
+    /// 節点 `i` の辺は `edges[first[i]..first[i + 1]]`。
     first: Vec<u32>,
     edges: Vec<Edge>,
-    /// 独立に解ける部分 (先頭の節点の昇順)。
-    parts: Vec<Part>,
-    /// スイッチを 1 つ通った後の強さ (`[抵抗の有無][強さ]`。§28.13、§28.14 Table 28-8)。
-    reduce: [[u8; 8]; 2],
+    rails: Vec<RailEdge>,
+    /// 制御 x/z のスイッチ ([`MAX_ENUMERATED`] + 1 個まで)。位置が辺の `gate`。
+    unknown: Vec<u32>,
+    solved: Vec<Solved>,
+    // 作業領域
+    lv: Levels,
+    /// 駆動だけの値。
+    drive: Vec<(i8, i8)>,
+    /// 駆動されていない世界の電荷の値。
+    shared: Vec<Option<(i8, i8)>>,
 }
 
-/// 1 つの源の点から各節点に届く最も強い強さ (0 = 届かない)。作業領域を使い回す。
-struct Reach {
-    best: Vec<u8>,
-    /// 届いた節点 (確定の順。`best` を戻すときにも使う)。
-    touched: Vec<u32>,
-    /// 強さごとの、まだ広げていない節点。
-    buckets: [Vec<u32>; 8],
+/// 尺度の位置 (HiZ = 0、0 側が負)。
+fn ends(v: SVal) -> (i8, i8) {
+    let z = SVal::HIZ.lo() as i8;
+    (v.lo() as i8 - z, v.hi() as i8 - z)
 }
 
-impl Reach {
-    fn new(n: usize) -> Self {
-        Reach {
-            best: vec![0; n],
-            touched: Vec::new(),
-            buckets: Default::default(),
-        }
+/// [`ends`] の逆。
+fn sval((lo, hi): (i8, i8)) -> SVal {
+    let z = SVal::HIZ.lo() as i8;
+    SVal::new((lo + z) as u8, (hi + z) as u8)
+}
+
+fn hull(a: (i8, i8), b: (i8, i8)) -> (i8, i8) {
+    (a.0.min(b.0), a.1.max(b.1))
+}
+
+/// スイッチを 1 つ通った後の強さ (`[抵抗の有無][強さ]`。§28.13、§28.14 Table 28-8)。
+const REDUCE: [[u8; 8]; 2] = {
+    let mut t = [[0; 8]; 2];
+    let mut s = 1;
+    while s < 8 {
+        let v = SVal::new(7 + s as u8, 7 + s as u8);
+        t[0][s] = reduce_nonresistive(v).hi_strength().to_u8();
+        t[1][s] = reduce_resistive(v).hi_strength().to_u8();
+        s += 1;
     }
+    t
+};
 
-    /// 節点 `src` の強さ `level` を、オンとみなす組 `on` で広げる。`pass` が偽の節点は通らない。
-    fn run(&mut self, g: &Graph, src: usize, level: u8, on: u32, pass: &impl Fn(usize) -> bool) {
-        for n in self.touched.drain(..) {
-            self.best[n as usize] = 0;
-        }
-        self.best[src] = level;
-        self.touched.push(src as u32);
-        self.buckets[usize::from(level)].push(src as u32);
-        // 強さはスイッチを通って増えないので、強い順に取り出せば取り出した時点で確定している。
-        for l in (1..=level).rev() {
-            while let Some(n) = self.buckets[usize::from(l)].pop() {
-                // もっと強い強さで先に確定した節点。
-                if self.best[n as usize] != l {
-                    continue;
-                }
-                for e in g.edges_of(n as usize) {
-                    let to = e.to as usize;
-                    let nl = g.reduce[usize::from(e.resistive)][usize::from(l)];
-                    if nl <= self.best[to] || e.gate & !on != 0 || !pass(to) {
-                        continue;
-                    }
-                    if self.best[to] == 0 {
-                        self.touched.push(e.to);
-                    }
-                    self.best[to] = nl;
-                    self.buckets[usize::from(nl)].push(e.to);
-                }
-            }
-        }
+/// 辺が通れるか。`on` が総当たりの組なら確定。`None` なら制御 x/z のスイッチは `weak` のときだけ通れる。
+fn passes(gate: u8, on: Option<u32>, weak: bool) -> bool {
+    gate == ALWAYS || on.map_or(weak, |on| on >> gate & 1 == 1)
+}
+
+/// 値が決まった (か、計算に入れない) 節点。
+const DONE: u8 = 1;
+/// 今の強さで 0 が届いた。
+const ZERO: u8 = 2;
+/// 今の強さで 1 が届いた。
+const ONE: u8 = 4;
+
+/// 片方の端の計算 ([`Levels::run`])。
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+struct Levels {
+    /// 求めた端の位置。
+    val: Vec<i8>,
+    flags: Vec<u8>,
+    /// 強さごとの、0 / 1 が来る節点。
+    zeros: [Vec<u32>; 8],
+    ones: [Vec<u32>; 8],
+    /// 今の強さで 0 / 1 が届いた節点。
+    zero_list: Vec<u32>,
+    one_list: Vec<u32>,
+    /// 必ず駆動されている節点。
+    sure: Vec<bool>,
+    stack: Vec<u32>,
+}
+
+/// 電荷の網を解くか、駆動の網を解くか。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stage {
+    Drive,
+    /// [`Levels::sure`] の節点と上書きの節点を除いた網で、電荷を源にする。
+    Charge,
+}
+
+/// 網の形 (部分の入力)。
+#[derive(Clone, Copy)]
+struct Shape<'a> {
+    nodes: &'a [Node],
+    first: &'a [u32],
+    edges: &'a [Edge],
+    rails: &'a [RailEdge],
+}
+
+impl Shape<'_> {
+    fn edges(&self, n: u32) -> &[Edge] {
+        &self.edges[self.first[n as usize] as usize..self.first[n as usize + 1] as usize]
     }
 }
 
-/// [`Graph::spread`] の作業領域。
-struct Work {
-    any: Reach,
-    on: Reach,
-    /// 今の源から届いた値 (節点ごと。呼び出しの間は `None`)。
-    arrived: Vec<Option<SVal>>,
-}
-
-/// 網の入力 (節点ごと)。
-struct Inputs<'a> {
-    kinds: &'a [WiredKind],
-    /// 自分のドライバの値 (trireg の電荷は入れない)。
-    own: &'a [SVal],
-    /// trireg の電荷の値 (ほかの節点は HiZ)。
-    charge: &'a [SVal],
-}
-
-/// 網の解 (節点ごと)。
-struct Solution {
-    /// 節点の値。
-    value: Vec<SVal>,
-    /// ドライバだけの値 (HiZ = 保持の状態)。
-    driven: Vec<SVal>,
-}
-
-impl Graph {
-    /// 節点 `n` 個と、オフでないスイッチ (端子 a、端子 b、抵抗の有無、導通) から作る。制御 x/z のスイッチが
-    /// `max` 個以下の部分は 1 個ずつ区別し、超える部分ではまとめて 1 個とみなす (源ごとの方式)。
-    fn new(
-        n: usize,
-        switches: impl Iterator<Item = (u32, u32, bool, Conduction)>,
-        max: u32,
-    ) -> Self {
-        // 自己ループは何も変えない (強さは増えない)。
-        let list: Vec<_> = switches.filter(|s| s.0 != s.1).collect();
-        // つながった部分に分ける (代表 = 一番小さい節点)。
-        let mut root: Vec<u32> = (0..n as u32).collect();
-        fn find(root: &mut [u32], mut a: u32) -> u32 {
-            while root[a as usize] != a {
-                root[a as usize] = root[root[a as usize] as usize];
-                a = root[a as usize];
-            }
-            a
-        }
-        for &(a, b, ..) in &list {
-            let (a, b) = (find(&mut root, a), find(&mut root, b));
-            root[a.max(b) as usize] = a.min(b);
-        }
-        let mut parts: Vec<Part> = Vec::new();
-        let mut part_of = vec![0u32; n];
-        for i in 0..n as u32 {
-            let r = find(&mut root, i);
-            if r == i {
-                part_of[i as usize] = parts.len() as u32;
-                parts.push(Part::default());
-            } else {
-                part_of[i as usize] = part_of[r as usize];
-            }
-            parts[part_of[i as usize] as usize].nodes.push(i);
-        }
-        let part = |a: u32| part_of[a as usize] as usize;
-        for &(a, .., c) in &list {
-            parts[part(a)].unknown += u32::from(c == Conduction::Maybe);
-        }
-
-        let mut first = vec![0u32; n + 1];
-        for &(a, b, ..) in &list {
-            first[a as usize + 1] += 1;
-            first[b as usize + 1] += 1;
-        }
-        for i in 0..n {
-            first[i + 1] += first[i];
-        }
-        let mut next = first.clone();
-        let mut edges = vec![
-            Edge {
-                to: 0,
-                resistive: false,
-                gate: ALWAYS,
-            };
-            2 * list.len()
-        ];
-        let mut numbered = vec![0u32; parts.len()];
-        for &(a, b, resistive, cond) in &list {
-            let gate = match cond {
-                Conduction::On => ALWAYS,
-                Conduction::Maybe if parts[part(a)].unknown > max => 1,
-                Conduction::Maybe => {
-                    let k = &mut numbered[part(a)];
-                    *k += 1;
-                    1 << (*k - 1)
-                }
-            };
-            for (from, to) in [(a, b), (b, a)] {
-                let i = &mut next[from as usize];
-                edges[*i as usize] = Edge {
-                    to,
-                    resistive,
-                    gate,
-                };
-                *i += 1;
+impl Levels {
+    /// 強さ `s` のまま、`seeds` から届く未確定の節点を `list` に集めて `flag` を付ける。`stops` が真の節点には
+    /// 届くが、その先へは進まない。
+    #[allow(clippy::too_many_arguments)]
+    fn close(
+        g: &Shape<'_>,
+        flags: &mut [u8],
+        list: &mut Vec<u32>,
+        seeds: &[u32],
+        s: usize,
+        flag: u8,
+        (on, weak): (Option<u32>, bool),
+        stops: impl Fn(u32, u8) -> bool,
+    ) {
+        list.clear();
+        for &n in seeds {
+            if flags[n as usize] & (DONE | flag) == 0 {
+                flags[n as usize] |= flag;
+                list.push(n);
             }
         }
-        let level = |f: fn(SVal) -> SVal| {
-            Strength::ALL.map(|s| f(SVal::point(true, s)).hi_strength().to_u8())
-        };
-        Graph {
-            first,
-            edges,
-            parts,
-            reduce: [level(reduce_nonresistive), level(reduce_resistive)],
-        }
-    }
-
-    fn edges_of(&self, n: usize) -> &[Edge] {
-        &self.edges[self.first[n] as usize..self.first[n + 1] as usize]
-    }
-
-    /// 網を解く (モジュールの doc)。`max` は [`Graph::new`] と同じ値。
-    fn solve(&self, inp: &Inputs<'_>, max: u32) -> Solution {
-        let n = inp.own.len();
-        let mut w = Work {
-            any: Reach::new(n),
-            on: Reach::new(n),
-            arrived: vec![None; n],
-        };
-        let mut sol = Solution {
-            value: vec![SVal::HIZ; n],
-            driven: vec![SVal::HIZ; n],
-        };
-        // 1 つの組の結果 (使うのは今の部分の節点だけ)。
-        let mut one = Solution {
-            value: vec![SVal::HIZ; n],
-            driven: vec![SVal::HIZ; n],
-        };
-        let mut seen = vec![SVal::HIZ; n];
-        for p in &self.parts {
-            let quiet = |v: &[SVal]| p.nodes.iter().all(|&i| v[i as usize] == SVal::HIZ);
-            if quiet(inp.own) && quiet(inp.charge) {
-                continue; // 源が無ければ、どの組でも全部 HiZ
-            }
-            if p.unknown > max {
-                // 源ごとの方式: 「全部オフ」と「全部オン」の間 (届く範囲を源ごとに求める)。
-                self.assign(p, inp, (0, 1), &mut w, &mut seen, &mut sol);
+        let mut at = 0;
+        while let Some(&n) = list.get(at) {
+            at += 1;
+            if stops(n, flags[n as usize]) {
                 continue;
             }
-            self.assign(p, inp, (0, 0), &mut w, &mut seen, &mut sol);
-            for on in 1..1u32 << p.unknown {
-                self.assign(p, inp, (on, on), &mut w, &mut seen, &mut one);
-                for &i in &p.nodes {
-                    let i = i as usize;
-                    sol.value[i] = sol.value[i].hull(one.value[i]);
-                    sol.driven[i] = sol.driven[i].hull(one.driven[i]);
+            for e in g.edges(n) {
+                if usize::from(REDUCE[usize::from(e.resistive)][s]) == s
+                    && flags[e.to as usize] & (DONE | flag) == 0
+                    && passes(e.gate, on, weak)
+                {
+                    flags[e.to as usize] |= flag;
+                    list.push(e.to);
                 }
             }
         }
-        sol
     }
 
-    /// 部分 `p` を、オンのスイッチの組が `on.0` から `on.1` の間 (確定した組なら同じ) として解き、`out` の
-    /// `p` の節点に書く (モジュールの doc の 1〜5)。
-    fn assign(
-        &self,
-        p: &Part,
-        inp: &Inputs<'_>,
-        on: (u32, u32),
-        w: &mut Work,
-        seen: &mut [SVal],
-        out: &mut Solution,
-    ) {
-        self.spread(p, inp.kinds, inp.own, on, w, |_| true, &mut out.driven);
-        let driven = &out.driven;
-        let open = |n: usize| has_hiz(driven[n]);
-        let charged = |&n: &u32| open(n as usize) && inp.charge[n as usize] != SVal::HIZ;
-        if !p.nodes.iter().any(charged) {
-            for &n in &p.nodes {
-                out.value[n as usize] = driven[n as usize];
+    /// 全節点の範囲の下端 (`upper` なら上端) を `val` に求める (plan §4.9.3)。
+    ///
+    /// 上端は、0 と 1、`wand` と `wor` を入れ替えた下端の計算で、値の符号を戻したもの。
+    fn run(&mut self, g: &Shape<'_>, stage: Stage, upper: bool, on: Option<u32>) {
+        let n = g.nodes.len();
+        self.val.clear();
+        self.val.resize(n, 0);
+        self.flags.clear();
+        self.flags.resize(n, 0);
+        let end = |v: SVal| if upper { -ends(v).1 } else { ends(v).0 };
+        let is = |n: u32, k| g.nodes[n as usize].kind == k;
+        let (keeps_zero, keeps_one) = if upper {
+            (WiredKind::Wor, WiredKind::Wand)
+        } else {
+            (WiredKind::Wand, WiredKind::Wor)
+        };
+
+        // 値の決まっている節点。
+        for (i, node) in g.nodes.iter().enumerate() {
+            let out = match stage {
+                Stage::Drive => node.forced.is_some(),
+                Stage::Charge => node.forced.is_some() || self.sure[i],
+            };
+            if out {
+                self.flags[i] = DONE;
             }
+        }
+        // 源を強さごとに分ける。
+        for (i, node) in (0..).zip(g.nodes) {
+            let v = match (stage, node.forced) {
+                (Stage::Drive, Some(v)) => {
+                    let v = end(v);
+                    self.val[i as usize] = v;
+                    self.offer(g, i, v, on, |_, _| true);
+                    continue;
+                }
+                (Stage::Drive, None) => end(node.own),
+                (Stage::Charge, _) if self.flags[i as usize] & DONE != 0 => 0,
+                (Stage::Charge, _) => match node.capacity {
+                    Some(c) => end(charge_of(node.charge, c)),
+                    None => 0,
+                },
+            };
+            self.push(i, v);
+        }
+        if stage == Stage::Drive {
+            for r in g.rails {
+                let s = REDUCE[usize::from(r.resistive)][7] as i8;
+                let v = if r.one != upper { s } else { -s };
+                if passes(r.gate, on, v < 0) {
+                    self.push(r.node, v);
+                }
+            }
+        }
+
+        for s in (1..8usize).rev() {
+            if self.zeros[s].is_empty() && self.ones[s].is_empty() {
+                continue;
+            }
+            let zeros = std::mem::take(&mut self.zeros[s]);
+            let ones = std::mem::take(&mut self.ones[s]);
+            let Levels {
+                flags,
+                zero_list,
+                one_list,
+                ..
+            } = self;
+            // 0 が最も広い解: 1 が届いていないとみなして始め、交互に求め直す。1 の範囲は広がるだけ。
+            one_list.clear();
+            let (mut before, mut rounds) = (usize::MAX, 0);
+            loop {
+                for &n in &*zero_list {
+                    flags[n as usize] &= !ZERO;
+                }
+                Self::close(g, flags, zero_list, &zeros, s, ZERO, (on, true), |n, f| {
+                    f & ONE != 0 && is(n, keeps_one)
+                });
+                for &n in &*one_list {
+                    flags[n as usize] &= !ONE;
+                }
+                Self::close(g, flags, one_list, &ones, s, ONE, (on, false), |n, f| {
+                    f & ZERO != 0 && is(n, keeps_zero)
+                });
+                rounds += 1;
+                debug_assert!(rounds <= n + 2, "0/1 sides do not settle");
+                if one_list.len() == before || !one_list.iter().any(|&n| is(n, keeps_one)) {
+                    break;
+                }
+                before = one_list.len();
+            }
+            for list in [&*zero_list, &*one_list] {
+                for &n in list {
+                    flags[n as usize] |= DONE;
+                }
+            }
+            // 引き分け (wire) の節点からは両方の側を配る。
+            let (zero_list, one_list) = (
+                std::mem::take(&mut self.zero_list),
+                std::mem::take(&mut self.one_list),
+            );
+            let s8 = s as i8;
+            let weaker = |r: u8, s: i8| (r as i8) < s;
+            for &n in &one_list {
+                if self.flags[n as usize] & ZERO == 0 || !is(n, keeps_zero) {
+                    self.val[n as usize] = s8;
+                    self.offer(g, n, s8, on, weaker);
+                }
+            }
+            for &n in &zero_list {
+                if self.flags[n as usize] & ONE == 0 || !is(n, keeps_one) {
+                    self.val[n as usize] = -s8;
+                    self.offer(g, n, -s8, on, weaker);
+                }
+            }
+            for (slot, mut v) in [
+                (&mut self.zeros[s], zeros),
+                (&mut self.ones[s], ones),
+                (&mut self.zero_list, zero_list),
+                (&mut self.one_list, one_list),
+            ] {
+                v.clear();
+                *slot = v;
+            }
+        }
+        if upper {
+            for v in &mut self.val {
+                *v = -*v;
+            }
+        }
+    }
+
+    /// 節点 `n` に位置 `v` の値が来る (0 なら何もしない)。
+    fn push(&mut self, n: u32, v: i8) {
+        match v {
+            0 => {}
+            v if v < 0 => self.zeros[usize::from(v.unsigned_abs())].push(n),
+            v => self.ones[usize::from(v.unsigned_abs())].push(n),
+        }
+    }
+
+    /// 節点 `n` の値 `v` を、減衰後の強さ `r` で `wanted(r, |v|)` の隣に配る。
+    fn offer(
+        &mut self,
+        g: &Shape<'_>,
+        n: u32,
+        v: i8,
+        on: Option<u32>,
+        wanted: impl Fn(u8, i8) -> bool,
+    ) {
+        if v == 0 {
             return;
         }
-        self.spread(p, inp.kinds, inp.charge, on, w, open, seen);
-        for &n in &p.nodes {
-            let n = n as usize;
-            // 電荷はほかの trireg から届いたものを含むので、強さは自分の容量と違いうる (trireg でない節点もある)。
-            out.value[n] = trireg_value(driven[n], seen[n]);
+        for e in g.edges(n) {
+            let r = REDUCE[usize::from(e.resistive)][usize::from(v.unsigned_abs())];
+            if self.flags[e.to as usize] & DONE == 0
+                && wanted(r, v.abs())
+                && passes(e.gate, on, v < 0)
+            {
+                self.push(e.to, r as i8 * v.signum());
+            }
         }
     }
 
-    /// 部分 `p` の全部の源 (`src[n]` が HiZ でなく `pass` が真の節点) の値を広げ、節点ごとに `comb` した値を
-    /// `out` の `p` の節点に書く。`pass` が偽の節点は源にも通り道にも行き先にもしない (値は HiZ)。
-    #[allow(clippy::too_many_arguments)]
-    fn spread(
-        &self,
-        p: &Part,
-        kinds: &[WiredKind],
-        src: &[SVal],
-        (lo_on, hi_on): (u32, u32),
-        w: &mut Work,
-        pass: impl Fn(usize) -> bool,
-        out: &mut [SVal],
-    ) {
-        for &n in &p.nodes {
-            out[n as usize] = SVal::HIZ;
-        }
-        let Work { any, on, arrived } = w;
-        for &n in &p.nodes {
-            let n = n as usize;
-            let v = src[n];
-            if v == SVal::HIZ || !pass(n) {
-                continue;
+    /// 必ず駆動されている節点を `sure` に求める: HiZ を含まない `own`、値が z でない上書き、電源から、オンのスイッチで
+    /// 届く節点。上書きの節点は通り抜けない。
+    fn find_sure(&mut self, g: &Shape<'_>, on: Option<u32>) {
+        self.sure.clear();
+        self.sure.resize(g.nodes.len(), false);
+        self.stack.clear();
+        let Levels { sure, stack, .. } = self;
+        let mut reach = |n: u32, stack: &mut Vec<u32>| {
+            if !sure[n as usize] && g.nodes[n as usize].forced.is_none() {
+                sure[n as usize] = true;
+                stack.push(n);
             }
-            // 中間の点は端の点より弱く、減衰は強さの順を保つので、届く範囲は両端で決まる。
-            let ends = [(v.lo(), v.lo_strength()), (v.hi(), v.hi_strength())];
-            let ends = if v.is_point() { &ends[..1] } else { &ends[..] };
-            for &(pos, s) in ends {
-                if s == Strength::HighZ {
-                    continue;
-                }
-                let one = pos > SVal::HIZ.lo();
-                let at = |l: u8| match Strength::from_u8(l) {
-                    // 強さ 0 (届かない) は HiZ。
-                    Some(s) => SVal::point(one, s),
-                    None => SVal::HIZ,
-                };
-                any.run(self, n, s.to_u8(), hi_on, &pass);
-                if lo_on != hi_on {
-                    on.run(self, n, s.to_u8(), lo_on, &pass);
-                }
-                for &m in &any.touched {
-                    let m = m as usize;
-                    let strongest = at(any.best[m]);
-                    let r = if lo_on != hi_on {
-                        strongest.hull(at(on.best[m]))
-                    } else {
-                        strongest
-                    };
-                    arrived[m] = Some(arrived[m].map_or(r, |a| a.hull(r)));
-                }
-            }
-            // 届く節点の集合は強さに依らないので、最後の `any` の節点が全部。
-            for &m in &any.touched {
-                let m = m as usize;
-                if let Some(mut a) = arrived[m].take() {
-                    if has_hiz(v) {
-                        a = a.hull(SVal::HIZ);
+        };
+        for (i, node) in (0..).zip(g.nodes) {
+            match node.forced {
+                Some(SVal::HIZ) => {}
+                Some(_) => {
+                    for e in g.edges(i) {
+                        if passes(e.gate, on, false) {
+                            reach(e.to, stack);
+                        }
                     }
-                    out[m] = comb(kinds[m], out[m], a);
+                }
+                None => {
+                    let (lo, hi) = ends(node.own);
+                    if lo > 0 || hi < 0 {
+                        reach(i, stack);
+                    }
+                }
+            }
+        }
+        for r in g.rails {
+            if passes(r.gate, on, false) {
+                reach(r.node, stack);
+            }
+        }
+        while let Some(n) = stack.pop() {
+            for e in g.edges(n) {
+                if passes(e.gate, on, false) {
+                    reach(e.to, stack);
                 }
             }
         }
     }
+}
+
+impl Part {
+    fn clear(&mut self) {
+        self.nodes.clear();
+        self.first.clear();
+        self.first.push(0);
+        self.edges.clear();
+        self.rails.clear();
+        self.unknown.clear();
+    }
+
+    /// 制御 x/z のスイッチ `switch` の条件の番号。[`MAX_ENUMERATED`] 個を超えたスイッチは区別しない
+    /// (総当たりしないので使わない)。
+    fn gate(&mut self, switch: u32) -> u8 {
+        let known = self.unknown.iter().position(|&s| s == switch);
+        known.unwrap_or_else(|| {
+            if self.unknown.len() <= MAX_ENUMERATED {
+                self.unknown.push(switch);
+            }
+            self.unknown.len() - 1
+        }) as u8
+    }
+
+    /// 解いて `solved` に置く。総当たりの作業量が `limit` を超えたために、広めの範囲で済ませたら真。
+    fn solve(&mut self, limit: u64) -> bool {
+        let Part {
+            nodes,
+            first,
+            edges,
+            rails,
+            unknown,
+            solved,
+            lv,
+            drive,
+            shared,
+        } = self;
+        let n = nodes.len();
+        let mut wide = false;
+        // 総当たりする組の数 (しなければ `None`)。
+        let mut sets = None;
+        if !unknown.is_empty()
+            && nodes
+                .iter()
+                .any(|n| n.kind != WiredKind::Wire && n.forced.is_none())
+        {
+            // `edges` は節点どうしの辺を両向きで持つ。
+            let size = (n + edges.len() + 2 * rails.len()) as u64;
+            if unknown.len() <= MAX_ENUMERATED && size << unknown.len() <= limit {
+                sets = Some(1u32 << unknown.len());
+            } else {
+                wide = true;
+            }
+        }
+        let picks = || (0..sets.unwrap_or(1)).map(|i| sets.map(|_| i));
+
+        let empty = (i8::MAX, i8::MIN);
+        drive.clear();
+        drive.resize(n, empty);
+        let g = Shape {
+            nodes: &nodes[..],
+            first,
+            edges,
+            rails,
+        };
+        for on in picks() {
+            for upper in [false, true] {
+                lv.run(&g, Stage::Drive, upper, on);
+                for (d, &v) in drive.iter_mut().zip(&lv.val) {
+                    *d = hull(*d, (v, v));
+                }
+            }
+        }
+        solved.clear();
+        solved.extend(nodes.iter().zip(&*drive).map(|(n, &d)| Solved {
+            value: sval(d),
+            held: d == (0, 0) && n.forced.is_none(),
+        }));
+
+        // 電荷 (plan §4.9.2)。結果の 4 値を次の電荷にして、値が変わらなくなるまで解き直す。
+        if !nodes
+            .iter()
+            .any(|n| n.capacity.is_some() && n.forced.is_none())
+        {
+            return wide;
+        }
+        for round in 0.. {
+            // 2 回目の解き直しからは、電荷は x へ変わるだけなので必ず止まる。
+            debug_assert!(round <= n + 2, "charges do not settle");
+            shared.clear();
+            shared.resize(n, None);
+            let g = Shape {
+                nodes: &nodes[..],
+                first,
+                edges,
+                rails,
+            };
+            for on in picks() {
+                lv.find_sure(&g, on);
+                if lv.sure.iter().all(|&s| s) {
+                    continue;
+                }
+                for upper in [false, true] {
+                    lv.run(&g, Stage::Charge, upper, on);
+                    for (i, c) in shared.iter_mut().enumerate() {
+                        if !lv.sure[i] && g.nodes[i].forced.is_none() {
+                            let v = (lv.val[i], lv.val[i]);
+                            *c = Some(c.map_or(v, |c| hull(c, v)));
+                        }
+                    }
+                }
+            }
+            let (mut changed, mut recharged) = (round == 0, false);
+            for (i, node) in nodes.iter_mut().enumerate() {
+                let Some(c) = shared[i] else { continue };
+                let d = sval(drive[i]);
+                let mut v = trireg_value(d, sval(c));
+                if let Some(cap) = node.capacity {
+                    if d != SVal::HIZ {
+                        v = settle_ambiguous(v, cap);
+                    }
+                    let q = match v.to_logic() {
+                        _ if node.fades => Logic::X,
+                        Logic::Z => Logic::X,
+                        l if round > 0 && l != node.charge => Logic::X,
+                        l => l,
+                    };
+                    recharged |= q != node.charge;
+                    node.charge = q;
+                }
+                changed |= v != solved[i].value;
+                solved[i].value = v;
+            }
+            if !changed || !recharged {
+                break;
+            }
+        }
+        wide
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 網を解く (plan §4.9.5)
+// ---------------------------------------------------------------------------------------------
+
+/// まだ部分に入っていない節点。
+const OUTSIDE: u32 = u32::MAX;
+
+/// 網 1 つを解く作業領域。添字は網の中の節点の番号。中身は [`solve`] のたびに作り直し、呼び出しの間は意味を持たない
+/// (容量だけを使い回す)。
+#[derive(Debug, Default)]
+pub(crate) struct SwitchScratch {
+    part: Part,
+    own: Vec<SVal>,
+    forced: Vec<Option<SVal>>,
+    /// 部分の中の番号 ([`OUTSIDE`] = 入っていない)。
+    local: Vec<u32>,
+    /// 部分の節点 (見つけた順 = 部分の中の番号順)。
+    found: Vec<u32>,
+    /// 部分の節点 (番号順)。
+    order: Vec<u32>,
+    todo: Vec<bool>,
+    dirty: Vec<bool>,
+    /// `dirty` の節点 (古い要素を含みうる)。
+    queue: BinaryHeap<Reverse<u32>>,
+    /// 遅延のある単位の節点の最後の値 (最後にまとめて予約する)。
+    late: Vec<SVal>,
+    late_units: Vec<UnitId>,
+    vals: Vec<SVal>,
+    /// 制御になっている節点の、書く前の 4 値。
+    before: Vec<(u32, Logic)>,
+}
+
+/// 中身は状態ではないので、写さない (スナップショットに入れない)。
+impl Clone for SwitchScratch {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+/// 中身は状態ではないので、いつも等しい。
+impl PartialEq for SwitchScratch {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for SwitchScratch {}
+
+/// 網 `c` を解いて、節点の単位に書く (`ActiveItem::Comp`)。解いた節点と調べた辺の延べ数を返す。
+///
+/// 初期化 (`CtxMode::Init`、plan M2 §4.12 の 3) でも呼ばれる。そのときは枠・電荷・強度の面が初期値になっていて、
+/// 書き込みは変化事象を起こさない。
+pub(crate) fn solve(cx: &mut RtCtx<'_>, c: CompId) -> Result<u64, RuntimeError> {
+    solve_released(cx, c, &[])
+}
+
+/// [`solve`] と同じだが、`released` (単位、ビットの範囲 `[lo, hi)`) は今 `release` したビットで、ネットの遅延を
+/// 使わずに書く (plan §4.9.6)。
+pub(crate) fn solve_released(
+    cx: &mut RtCtx<'_>,
+    c: CompId,
+    released: &[(UnitId, u32, u32)],
+) -> Result<u64, RuntimeError> {
+    let mut w = std::mem::take(&mut cx.sched.scratch.switch);
+    let r = Solver {
+        c,
+        base: cx.design.nets.comps[c].nodes.start,
+        tables: cx.sched.switch_tables.clone(),
+        w: &mut w,
+    }
+    .run(cx, released);
+    cx.sched.scratch.switch = w;
+    r
+}
+
+struct Solver<'w> {
+    c: CompId,
+    /// 網の最初の節点 (`NetTable::comp_nodes` の番号)。
+    base: u32,
+    tables: std::sync::Arc<SwitchTables>,
+    w: &'w mut SwitchScratch,
+}
+
+/// 節点の列を単位ごとに分ける (節点は (単位, ビット) の昇順で、網の単位は全ビットが節点なので、必ず連続する)。
+fn by_unit(nodes: &[CompNode]) -> impl Iterator<Item = &[CompNode]> {
+    nodes.chunk_by(|a, b| a.unit == b.unit)
+}
+
+impl Solver<'_> {
+    fn run(
+        mut self,
+        cx: &mut RtCtx<'_>,
+        released: &[(UnitId, u32, u32)],
+    ) -> Result<u64, RuntimeError> {
+        let design = cx.design;
+        let nodes = design.nets.comp_nodes_of(self.c);
+        // 期限が今の時刻の予約を先に反映する。制御・電荷・今の値はこの後で読む。
+        if cx.mode() != CtxMode::Init {
+            for run in by_unit(nodes) {
+                delay::flush_unit(cx, run[0].unit)?;
+            }
+        }
+        // 枠と上書きは、解いている間は変わらない。
+        let n = nodes.len();
+        let w = &mut *self.w;
+        fn fill<T: Clone>(v: &mut Vec<T>, n: usize, x: T) {
+            v.clear();
+            v.resize(n, x);
+        }
+        fill(&mut w.own, n, SVal::HIZ);
+        fill(&mut w.forced, n, None);
+        fill(&mut w.late, n, SVal::HIZ);
+        fill(&mut w.local, n, OUTSIDE);
+        fill(&mut w.todo, n, true);
+        fill(&mut w.dirty, n, false);
+        w.queue.clear();
+        w.late_units.clear();
+        let mut at = 0;
+        for run in by_unit(nodes) {
+            let u = run[0].unit;
+            let end = at + run.len();
+            own_strength(design, cx.arena, u, 0, &mut w.own[at..end]);
+            for (lo, hi) in forced_unit_bits(cx, u, 0, run.len() as u32) {
+                let m = &design.nets.unit_members(u)[0];
+                for b in lo..hi {
+                    let v = read_bits(design, cx.arena, m.sig, m.elem, m.bit_lo + b, 1).bit(0);
+                    w.forced[at + b as usize] = Some(SVal::from_logic(v, DriveStrength::STRONG));
+                }
+            }
+            at = end;
+        }
+
+        let mut work = 0;
+        for i in 0..n as u32 {
+            if self.w.todo[i as usize] {
+                work += self.step(cx, i)?;
+            }
+        }
+        // 書いた節点が制御するスイッチの周りを解き直す。
+        let limit = 3 * work;
+        while work < limit
+            && let Some(Reverse(i)) = self.w.queue.pop()
+        {
+            if self.w.dirty[i as usize] {
+                work += self.step(cx, i)?;
+            }
+        }
+        self.publish_late(cx, released)?;
+        #[cfg(test)]
+        tests::WORK.with(|w| w.set(w.get() + work));
+        Ok(work)
+    }
+
+    /// 節点 `n` の部分を、制御の今の値で解いて書く。調べた節点と辺の数を返す。
+    fn step(&mut self, cx: &mut RtCtx<'_>, n: u32) -> Result<u64, RuntimeError> {
+        let work = self.collect(cx, n);
+        if self.w.part.solve(ENUMERATION_LIMIT) {
+            self.note_wide(cx);
+        }
+        let design = cx.design;
+        let nodes = design.nets.comp_nodes_of(self.c);
+        let how = match cx.mode() {
+            CtxMode::Init => How::Init,
+            _ => How::Event,
+        };
+        self.w.before.clear();
+        for i in 0..self.w.order.len() {
+            let i = self.w.order[i];
+            self.w.todo[i as usize] = false;
+            self.w.dirty[i as usize] = false;
+            if !self.tables.controls(self.base + i).is_empty() {
+                let v = node_logic(cx, &nodes[i as usize]);
+                self.w.before.push((i, v));
+            }
+        }
+        let order = std::mem::take(&mut self.w.order);
+        for run in
+            order.chunk_by(|&a, &b| a + 1 == b && nodes[a as usize].unit == nodes[b as usize].unit)
+        {
+            let CompNode { unit: u, bit: lo } = nodes[run[0] as usize];
+            let unit = &design.nets.units[u];
+            let w = &mut *self.w;
+            let solved = |i: &u32| w.part.solved[w.local[*i as usize] as usize];
+            w.vals.clear();
+            w.vals.extend(run.iter().map(|i| solved(i).value));
+            let held: Vec<bool> = match unit.decay {
+                Some(_) => run.iter().map(|i| solved(i).held).collect(),
+                None => Vec::new(),
+            };
+            if how == How::Event && unit.delay.is_some_and(|d| !d.is_zero()) {
+                // 単位の値がそろってから 1 回だけ予約する。遅延の間は制御の値も変わらない。
+                let at = run[0] as usize;
+                w.late[at..at + run.len()].copy_from_slice(&w.vals);
+                w.late_units.push(u);
+            } else {
+                publish_strength(cx, u, lo, &w.vals, how)?;
+            }
+            if !held.is_empty() {
+                delay::note_hold(cx, u, lo, &held);
+            }
+        }
+        for &i in &order {
+            self.w.local[i as usize] = OUTSIDE;
+        }
+        self.w.order = order;
+        for k in 0..self.w.before.len() {
+            let (i, old) = self.w.before[k];
+            if node_logic(cx, &nodes[i as usize]) == old {
+                continue;
+            }
+            for &s in self.tables.controls(self.base + i) {
+                let s = &design.nets.switches[s as usize];
+                for t in [s.a, s.b] {
+                    if let SwitchTerm::Node(j) = t
+                        && !self.w.todo[j as usize]
+                        && !self.w.dirty[j as usize]
+                    {
+                        self.w.dirty[j as usize] = true;
+                        self.w.queue.push(Reverse(j));
+                    }
+                }
+            }
+        }
+        Ok(work)
+    }
+
+    /// 節点 `n` からオフでないスイッチをたどって部分を作る。
+    fn collect(&mut self, cx: &RtCtx<'_>, n: u32) -> u64 {
+        let design = cx.design;
+        let nodes = design.nets.comp_nodes_of(self.c);
+        let SwitchScratch {
+            part,
+            own,
+            forced,
+            local,
+            found,
+            order,
+            ..
+        } = &mut *self.w;
+        part.clear();
+        found.clear();
+        found.push(n);
+        local[n as usize] = 0;
+        let (mut at, mut work) = (0, 0);
+        while let Some(&i) = found.get(at) {
+            at += 1;
+            let links = self.tables.links(self.base + i);
+            work += 1 + links.len() as u64;
+            part.nodes.push(node_input(
+                cx,
+                &nodes[i as usize],
+                own[i as usize],
+                forced[i as usize],
+            ));
+            for l in links {
+                let s = &design.nets.switches[l.switch as usize];
+                let (resistive, ctl) = match s.kind {
+                    SwitchKind::Tran { resistive } => (resistive, None),
+                    SwitchKind::Tranif {
+                        ctl_high,
+                        resistive,
+                    } => (resistive, s.ctl.map(|c| (ctl_high, c))),
+                };
+                let gate = match ctl {
+                    None => ALWAYS,
+                    Some((on, c)) => match read_logic(cx, c.sig, c.elem, c.bit) {
+                        Logic::X | Logic::Z => part.gate(l.switch),
+                        v if (v == Logic::L1) == on => ALWAYS,
+                        _ => continue,
+                    },
+                };
+                match l.to {
+                    Far::Rail(one) => part.rails.push(RailEdge {
+                        node: at as u32 - 1,
+                        one,
+                        resistive,
+                        gate,
+                    }),
+                    Far::Node(j) => {
+                        if local[j as usize] == OUTSIDE {
+                            local[j as usize] = found.len() as u32;
+                            found.push(j);
+                        }
+                        part.edges.push(Edge {
+                            to: local[j as usize],
+                            resistive,
+                            gate,
+                        });
+                    }
+                }
+            }
+            part.first.push(part.edges.len() as u32);
+        }
+        order.clone_from(found);
+        order.sort_unstable();
+        work
+    }
+
+    /// 遅延のある単位の値を、単位ごとに 1 回だけ予約する (`release` したビットはその場で書く)。
+    fn publish_late(
+        &mut self,
+        cx: &mut RtCtx<'_>,
+        released: &[(UnitId, u32, u32)],
+    ) -> Result<(), RuntimeError> {
+        let nodes = cx.design.nets.comp_nodes_of(self.c);
+        let mut units = std::mem::take(&mut self.w.late_units);
+        units.sort_unstable();
+        units.dedup();
+        for &u in &units {
+            let at = nodes.partition_point(|n| n.unit < u);
+            let w = cx.design.nets.units[u].width as usize;
+            let vals = &self.w.late[at..at + w];
+            for &(_, lo, hi) in released.iter().filter(|r| r.0 == u) {
+                publish_strength(cx, u, lo, &vals[lo as usize..hi as usize], How::Release)?;
+            }
+            publish_strength(cx, u, 0, vals, How::Event)?;
+        }
+        self.w.late_units = units;
+        Ok(())
+    }
+
+    /// 総当たりの上限を超えたことを、網ごとに 1 回だけ知らせる (plan §4.9.3)。
+    fn note_wide(&self, cx: &mut RtCtx<'_>) {
+        if cx.mode() == CtxMode::Init || std::mem::replace(&mut cx.sched.comp_wide[self.c], true) {
+            return;
+        }
+        let design = cx.design;
+        let node = &design.nets.comp_nodes_of(self.c)[self.w.order[0] as usize];
+        let m = &design.nets.unit_members(node.unit)[0];
+        let info = &design.signals[m.sig];
+        let name = match cx.names() {
+            Some(names) => names.resolve(info.name).to_string(),
+            None => format!("sig{}", m.sig.as_u32()),
+        };
+        let elem = m.elem.map(|e| format!("[#{e}]")).unwrap_or_default();
+        let bit = m.bit_lo + node.bit;
+        let time = cx.sched.now;
+        cx.out().diag(&RtDiag {
+            code: codes::RT0020,
+            severity: Severity::Note,
+            time,
+            message: format!(
+                "the switch network of net `{name}{elem}` (bit {bit}) has too many switches with an \
+                 unknown control next to wand/wor nets to try every combination; some of its nets \
+                 may be x where a smaller network would give 0 or 1 (reported once per network)"
+            ),
+        });
+    }
+}
+
+/// 節点の今の 4 値 (制御として見える値。全メンバが同じなので先頭のメンバ)。
+fn node_logic(cx: &RtCtx<'_>, n: &CompNode) -> Logic {
+    let m = &cx.design.nets.unit_members(n.unit)[0];
+    read_logic(cx, m.sig, m.elem, m.bit_lo + n.bit)
+}
+
+/// 節点の入力。電荷は強度の面の今の値 (直前の値。上書き中は上書きの値) から読む。
+fn node_input(cx: &RtCtx<'_>, n: &CompNode, own: SVal, forced: Option<SVal>) -> Node {
+    let unit = &cx.design.nets.units[n.unit];
+    let mut node = Node {
+        kind: unit.kind.wired(),
+        own,
+        forced,
+        capacity: None,
+        charge: Logic::X,
+        fades: unit.decay == Some(0),
+    };
+    if let (ResKind::Trireg { charge }, Some(off)) = (unit.kind, unit.strength_off) {
+        node.capacity = Some(charge);
+        // 減衰 0 は、保持に入ると同時に x (`resolve_unit_range` と同じ)。z は z の上書きの後だけで、x を保つ。
+        if !node.fades {
+            let plane = cx.arena.slice(off, plane_words(unit.width));
+            node.charge = match plane_get(plane, n.bit).to_logic() {
+                Logic::Z => Logic::X,
+                v => v,
+            };
+        }
+    }
+    node
 }
 
 #[cfg(test)]
-mod tests {
-    //! 解法の核 ([`Graph::solve`]) と総当たりの参照モデル (svsim-logic-ref、plan §3.8) の差分。源の値は
-    //! 120 通り全部から選ぶ。MIR から組んだ網は `tests/net_switch.rs`・`tests/net_switch_diff.rs`。
-
-    use super::*;
-    use svsim_logic::strength::DriveStrength;
-    use svsim_logic_ref::strength::{RefSVal, RefWired};
-    use svsim_logic_ref::switch::{RefNode, RefSwitch, RefSwitchKind, solve_network_bruteforce};
-    use svsim_logic_ref::value::RefLogic;
-
-    type Sw = (u32, u32, bool, Conduction);
-
-    fn rng(s: &mut u64) -> u64 {
-        *s ^= *s << 13;
-        *s ^= *s >> 7;
-        *s ^= *s << 17;
-        *s
-    }
-
-    fn reference(kinds: &[WiredKind], own: &[SVal], sws: &[Sw]) -> Vec<SVal> {
-        let nodes: Vec<RefNode> = kinds
-            .iter()
-            .zip(own)
-            .map(|(k, v)| RefNode {
-                kind: match k {
-                    WiredKind::Wire => RefWired::Wire,
-                    WiredKind::Wand => RefWired::Wand,
-                    WiredKind::Wor => RefWired::Wor,
-                },
-                own: RefSVal::from_plan(v.lo(), v.hi()),
-            })
-            .collect();
-        let sws: Vec<RefSwitch> = sws
-            .iter()
-            .map(|&(a, b, r, c)| RefSwitch {
-                kind: if r {
-                    RefSwitchKind::Rtranif1
-                } else {
-                    RefSwitchKind::Tranif1
-                },
-                a: a as usize,
-                b: b as usize,
-                ctl: match c {
-                    Conduction::On => RefLogic::One,
-                    Conduction::Maybe => RefLogic::X,
-                },
-            })
-            .collect();
-        solve_network_bruteforce(&nodes, &sws)
-            .into_iter()
-            .map(|v| SVal::new(v.plan_lo(), v.plan_hi()))
-            .collect()
-    }
-
-    /// 解く。`max` は総当たりの上限 (0 なら源ごとの方式)。`charge` は節点の電荷。
-    fn solve(
-        kinds: &[WiredKind],
-        own: &[SVal],
-        charge: &[SVal],
-        sws: &[Sw],
-        max: u32,
-    ) -> Vec<SVal> {
-        let inp = Inputs { kinds, own, charge };
-        Graph::new(own.len(), sws.iter().copied(), max)
-            .solve(&inp, max)
-            .value
-    }
-
-    fn driven_only(kinds: &[WiredKind], own: &[SVal], sws: &[Sw], max: u32) -> Vec<SVal> {
-        solve(kinds, own, &vec![SVal::HIZ; own.len()], sws, max)
-    }
-
-    /// 乱数の電荷 (3 節点に 2 つ)。
-    fn random_charge(s: &mut u64, n: usize) -> Vec<SVal> {
-        (0..n)
-            .map(|_| {
-                let c = [Strength::Small, Strength::Medium, Strength::Large][(rng(s) % 3) as usize];
-                match rng(s) % 9 {
-                    0..=2 => charge_of(Logic::L0, c),
-                    3..=5 => charge_of(Logic::L1, c),
-                    6 => charge_of(Logic::X, c),
-                    _ => SVal::HIZ,
-                }
-            })
-            .collect()
-    }
-
-    /// 乱数の網 (節点 ≤ 6、スイッチ ≤ 6)。総当たりの組み合わせの数を `budget` 以下にする。
-    fn random_net(s: &mut u64, budget: u64) -> (Vec<WiredKind>, Vec<SVal>, Vec<Sw>) {
-        let n = 1 + rng(s) % 6;
-        let kinds = (0..n)
-            .map(|_| WiredKind::ALL[(rng(s) % 6).saturating_sub(3) as usize])
-            .collect();
-        let sws: Vec<Sw> = (0..rng(s) % 7)
-            .map(|_| {
-                let c = if rng(s).is_multiple_of(3) {
-                    Conduction::Maybe
-                } else {
-                    Conduction::On
-                };
-                let r = rng(s) % 2 == 1;
-                ((rng(s) % n) as u32, (rng(s) % n) as u32, r, c)
-            })
-            .collect();
-        let maybe = sws.iter().filter(|w| w.3 == Conduction::Maybe).count();
-        let mut left = budget >> maybe;
-        let own = (0..n)
-            .map(|_| {
-                let v = SVal::ALL[(rng(s) % 120) as usize];
-                let points = u64::from(v.hi() - v.lo()) + 1;
-                if rng(s).is_multiple_of(4) {
-                    SVal::HIZ
-                } else if points <= left {
-                    left /= points;
-                    v
-                } else {
-                    SVal::new(v.lo(), v.lo())
-                }
-            })
-            .collect();
-        (kinds, own, sws)
-    }
-
-    /// 総当たりの定義 (plan §3.8) と全件一致すること。源ごとの方式は、必ず総当たりの範囲を含み、制御 x/z の
-    /// スイッチが無ければ一致すること。戻り値は (網の数、源ごとの方式が違う網の数、4 値まで違う網の数)。
-    fn compare(cases: u64, seed: u64, budget: u64) -> (u64, u64, u64) {
-        let mut s = seed;
-        let (mut diff, mut diff4) = (0, 0);
-        for case in 0..cases {
-            let (kinds, own, sws) = random_net(&mut s, budget);
-            let want = reference(&kinds, &own, &sws);
-            let what = || format!("case {case}: {kinds:?} {own:?} {sws:?}");
-            assert_eq!(driven_only(&kinds, &own, &sws, 6), want, "{}", what());
-            let wide = driven_only(&kinds, &own, &sws, 0);
-            for (g, w) in wide.iter().zip(&want) {
-                assert_eq!(g.hull(*w), *g, "{} got {wide:?} want {want:?}", what());
-            }
-            if sws.iter().all(|w| w.3 == Conduction::On) {
-                assert_eq!(wide, want, "{}", what());
-            }
-            diff += u64::from(wide != want);
-            diff4 += u64::from(logic(&wide) != logic(&want));
-        }
-        (cases, diff, diff4)
-    }
-
-    fn logic(v: &[SVal]) -> Vec<Logic> {
-        v.iter().map(|v| v.to_logic()).collect()
-    }
-
-    #[test]
-    fn enumeration_matches_brute_force() {
-        println!("{:?}", compare(4_000, 0x5eed_0001, 500));
-    }
-
-    #[test]
-    #[ignore = "long: 300k networks"]
-    fn enumeration_matches_brute_force_long() {
-        println!("{:?}", compare(300_000, 0x5eed_0002, 4_000));
-    }
-
-    /// 電荷の共有 (§4.9 の 5) の定義の総当たり: スイッチの組と、源の範囲の端の点 (と HiZ) の選び方ごとに、
-    /// 駆動されていない節点の間だけで電荷を分け合う。
-    fn charge_oracle(
-        kinds: &[WiredKind],
-        own: &[SVal],
-        charge: &[SVal],
-        sws: &[Sw],
-    ) -> Vec<Vec<Logic>> {
-        let maybe = sws.iter().filter(|w| w.3 == Conduction::Maybe).count();
-        let mut seen: Vec<Vec<Logic>> = vec![vec![]; own.len()];
-        // 値の候補: 端の点と、含むなら HiZ。
-        let ends = |v: SVal| {
-            let mut e = vec![SVal::new(v.lo(), v.lo()), SVal::new(v.hi(), v.hi())];
-            if is_ambiguous(v) {
-                e.push(SVal::HIZ);
-            }
-            e.dedup();
-            e
-        };
-        for mask in 0..1u32 << maybe {
-            let mut k = 0;
-            let on: Vec<Sw> = sws
-                .iter()
-                .filter(|w| {
-                    if w.3 == Conduction::On {
-                        return true;
-                    }
-                    k += 1;
-                    mask >> (k - 1) & 1 == 1
-                })
-                .map(|w| (w.0, w.1, w.2, Conduction::On))
-                .collect();
-            let picks: Vec<Vec<SVal>> = own.iter().map(|&v| ends(v)).collect();
-            let mut idx = vec![0; own.len()];
-            loop {
-                let src: Vec<SVal> = picks.iter().zip(&idx).map(|(p, &i)| p[i]).collect();
-                let d = reference(kinds, &src, &on);
-                let open = |n: u32| d[n as usize] == SVal::HIZ;
-                let q: Vec<SVal> = (0..own.len())
-                    .map(|n| if open(n as u32) { charge[n] } else { SVal::HIZ })
-                    .collect();
-                let sub: Vec<Sw> = on
-                    .iter()
-                    .copied()
-                    .filter(|w| open(w.0) && open(w.1))
-                    .collect();
-                let q = reference(kinds, &q, &sub);
-                for (n, l) in seen.iter_mut().enumerate() {
-                    let v = if open(n as u32) { q[n] } else { d[n] };
-                    if !l.contains(&v.to_logic()) {
-                        l.push(v.to_logic());
-                    }
-                }
-                let Some(i) = (0..idx.len()).find(|&i| idx[i] + 1 < picks[i].len()) else {
-                    break;
-                };
-                idx[i] += 1;
-                idx[..i].fill(0);
-            }
-        }
-        seen
-    }
-
-    /// 駆動と電荷の混ざった網の 4 値が [`charge_oracle`] と一致すること。源ごとの方式の 4 値は必ずそれを含む。
-    #[test]
-    fn charge_sharing_matches_definition() {
-        let mut s = 0x5eed_0004;
-        let (mut wide_x, mut narrow) = (0, 0);
-        for case in 0..3_000 {
-            let (kinds, mut own, sws) = random_net(&mut s, 1 << 20);
-            for v in &mut own {
-                if rng(&mut s).is_multiple_of(2) {
-                    *v = SVal::HIZ;
-                }
-            }
-            let charge = random_charge(&mut s, own.len());
-            let seen = charge_oracle(&kinds, &own, &charge, &sws);
-            let got = solve(&kinds, &own, &charge, &sws, 6);
-            let wide = solve(&kinds, &own, &charge, &sws, 0);
-            for (n, l) in seen.iter().enumerate() {
-                let want = match l[..] {
-                    [v] => v,
-                    _ => Logic::X,
-                };
-                let what = || {
-                    format!("case {case} node {n}: {kinds:?} {own:?} {charge:?} {sws:?} {got:?}")
-                };
-                assert_eq!(got[n].to_logic(), want, "{}", what());
-                let w = wide[n].to_logic();
-                assert!(w == want || w == Logic::X, "{} {wide:?}", what());
-                wide_x += u32::from(w != want);
-                narrow += u32::from(wide[n].hull(got[n]) != wide[n]);
-            }
-        }
-        println!(
-            "per-source method: {wide_x} nodes wider in 4-state, {narrow} narrower in strength"
-        );
-    }
-
-    /// 全節点が trireg の網を、結果の 4 値を電荷にして落ち着くまで解き直す。戻り値は解くたびの節点の値
-    /// (1 個なら、解き直しても変わらない)。
-    fn resolve_until_stable(
-        own: &[SVal],
-        caps: &[Strength],
-        q: Vec<SVal>,
-        sws: &[Sw],
-    ) -> Vec<Vec<SVal>> {
-        let kinds = vec![WiredKind::Wire; own.len()];
-        let full = |charge: &[SVal]| {
-            let inp = Inputs {
-                kinds: &kinds,
-                own,
-                charge,
-            };
-            let Solution { mut value, driven } =
-                Graph::new(own.len(), sws.iter().copied(), 6).solve(&inp, 6);
-            for ((v, &d), &c) in value.iter_mut().zip(&driven).zip(caps) {
-                if is_ambiguous(d) {
-                    *v = settle_ambiguous(*v, c);
-                }
-            }
-            value
-        };
-        let mut hist = vec![full(&q)];
-        while hist.len() < 10 {
-            let v = &hist[hist.len() - 1];
-            let q: Vec<SVal> = v
-                .iter()
-                .zip(caps)
-                .map(|(v, &c)| charge_of(v.to_logic(), c))
-                .collect();
-            let next = full(&q);
-            if &next == v {
-                break;
-            }
-            hist.push(next);
-        }
-        hist
-    }
-
-    /// 同じ入力で解き直すと値が変わる網の割合の測定 (plan §4.9 の 5、[要VCS確認 V-85])。制御 x/z のスイッチの
-    /// 無い、保持だけの網では必ず変わらない。変わる網も、もう 1 回解けば落ち着く。
-    #[test]
-    #[ignore = "measurement; run with --release -- --ignored --nocapture"]
-    fn repeated_solve_stability() {
-        let pick = |s: &mut u64, v: &[SVal]| v[(rng(s) % v.len() as u64) as usize];
-        let we = DriveStrength::uniform(Strength::Weak);
-        let lv = |l, d| SVal::from_logic(l, d);
-        let drives = [
-            SVal::HIZ,
-            SVal::HIZ,
-            SVal::HIZ,
-            SVal::ST0,
-            SVal::ST1,
-            SVal::STX,
-            SVal::ST0.hull(SVal::HIZ),
-            SVal::ST1.hull(SVal::HIZ),
-            lv(Logic::L0, we),
-            lv(Logic::L1, we),
-            lv(Logic::X, we),
-        ];
-        for (name, drives) in [("hold only", &drives[..1]), ("driven", &drives[..])] {
-            for unknown in [false, true] {
-                let mut s = 0x5eed_0005;
-                let (mut changed, mut changed4) = (0, 0);
-                let mut smallest = (usize::MAX, String::new());
-                let total = 200_000;
-                for _ in 0..total {
-                    let (kinds, _, mut sws) = random_net(&mut s, 1);
-                    if !unknown {
-                        sws.retain(|w| w.3 == Conduction::On);
-                    }
-                    let n = kinds.len();
-                    let own: Vec<SVal> = (0..n).map(|_| pick(&mut s, drives)).collect();
-                    let (mut caps, mut q) = (vec![], vec![]);
-                    for _ in 0..n {
-                        let c = [Strength::Small, Strength::Medium, Strength::Large]
-                            [(rng(&mut s) % 3) as usize];
-                        let v = [Logic::L0, Logic::L1, Logic::X][(rng(&mut s) % 7 / 3) as usize];
-                        caps.push(c);
-                        q.push(charge_of(v, c));
-                    }
-                    let h = resolve_until_stable(&own, &caps, q.clone(), &sws);
-                    assert!(h.len() <= 2, "{own:?} {q:?} {sws:?} {h:?}");
-                    if h.len() == 1 {
-                        continue;
-                    }
-                    assert!(unknown || drives.len() > 1);
-                    changed += 1;
-                    changed4 += u32::from(logic(&h[0]) != logic(&h[1]));
-                    if 10 * n + sws.len() < smallest.0 {
-                        let f = |v: &[SVal]| {
-                            let mut t = String::new();
-                            for v in v {
-                                svsim_logic::strength::format_strength(*v, &mut t);
-                                t.push(' ');
-                            }
-                            t
-                        };
-                        let text = format!(
-                            "own {}charge {}{sws:?} first {}second {}",
-                            f(&own),
-                            f(&q),
-                            f(&h[0]),
-                            f(&h[1])
-                        );
-                        smallest = (10 * n + sws.len(), text);
-                    }
-                }
-                println!(
-                    "{name}, unknown switches {unknown}: {changed}/{total} change \
-                     ({changed4} in 4-state) {}",
-                    smallest.1
-                );
-            }
-        }
-    }
-
-    /// 上限を超えた部分だけが源ごとの方式になり、ほかの部分は厳密なまま。部分ごとの総当たりは全体の総当たりと
-    /// 同じ。
-    #[test]
-    fn parts_are_independent() {
-        let w = WiredKind::Wire;
-        let sth = |v: bool| SVal::point(v, Strength::Strong);
-        // St0 –tran– Pu1 –tranif1(x)– Pu0 (総当たりでは 650、源ごとでは 65X) を 2 つ。
-        let own = [sth(false), SVal::PU1, SVal::PU0].repeat(2);
-        let mut sws = vec![];
-        for b in [0, 3] {
-            sws.push((b, b + 1, false, Conduction::On));
-            sws.push((b + 1, b + 2, false, Conduction::Maybe));
-        }
-        let kinds = [w; 6];
-        let v = driven_only(&kinds, &own, &sws, 1);
-        assert_eq!(v, reference(&kinds, &own, &sws));
-        assert_eq!(v[2].to_logic(), Logic::L0);
-        // 2 つ目の部分だけ上限を超える。
-        sws.push((3, 5, true, Conduction::Maybe));
-        let v = driven_only(&kinds, &own, &sws, 1);
-        assert_eq!(v[2].to_logic(), Logic::L0);
-        assert_eq!(v[5].to_logic(), Logic::X);
-    }
-
-    /// 上限 [`MAX_ENUMERATED`] を決めるための時間の測定。
-    #[test]
-    #[ignore = "measurement; run with --release -- --ignored --nocapture"]
-    fn enumeration_cost() {
-        for (name, nodes) in [("star", 0u32), ("chain", 1), ("64-node chain", 64)] {
-            for k in [0u32, 2, 4, 6, 8, 10, 12, 14] {
-                let n = (k + 1).max(nodes);
-                let sws: Vec<Sw> = (1..n)
-                    .map(|i| {
-                        let c = if i <= k {
-                            Conduction::Maybe
-                        } else {
-                            Conduction::On
-                        };
-                        (if name == "star" { 0 } else { i - 1 }, i, false, c)
-                    })
-                    .collect();
-                let kinds = vec![WiredKind::Wire; n as usize];
-                let own: Vec<SVal> = (0..n)
-                    .map(|i| if i % 4 == 0 { SVal::ST0 } else { SVal::PU1 })
-                    .collect();
-                let time = |max| {
-                    let reps = if max == 0 { 1000 } else { 1 + (2000 >> k) };
-                    let t = std::time::Instant::now();
-                    for _ in 0..reps {
-                        std::hint::black_box(driven_only(&kinds, &own, &sws, max));
-                    }
-                    t.elapsed().as_secs_f64() * 1e6 / f64::from(reps)
-                };
-                println!(
-                    "{name} k={k}: {:.1} us (per source {:.1} us)",
-                    time(20),
-                    time(0)
-                );
-            }
-        }
-    }
-
-    /// 結果が節点の番号とスイッチの順・向きに依らない (決定性)。
-    #[test]
-    fn independent_of_numbering() {
-        let mut s = 0x5eed_0003;
-        for _ in 0..5_000 {
-            let (kinds, own, mut sws) = random_net(&mut s, 1 << 40);
-            let max = (rng(&mut s) % 7) as u32;
-            let charge = random_charge(&mut s, own.len());
-            let base = solve(&kinds, &own, &charge, &sws, max);
-            let n = own.len();
-            // 節点の並べ替え `to[i]`。
-            let mut to: Vec<usize> = (0..n).collect();
-            for i in (1..n).rev() {
-                to.swap(i, (rng(&mut s) % (i as u64 + 1)) as usize);
-            }
-            for i in (1..sws.len()).rev() {
-                sws.swap(i, (rng(&mut s) % (i as u64 + 1)) as usize);
-            }
-            let (mut k2, mut o2, mut c2) = (kinds.clone(), own.clone(), charge.clone());
-            for i in 0..n {
-                k2[to[i]] = kinds[i];
-                o2[to[i]] = own[i];
-                c2[to[i]] = charge[i];
-            }
-            let s2: Vec<Sw> = sws
-                .iter()
-                .map(|w| (to[w.1 as usize] as u32, to[w.0 as usize] as u32, w.2, w.3))
-                .collect();
-            let v2 = solve(&k2, &o2, &c2, &s2, max);
-            for i in 0..n {
-                assert_eq!(v2[to[i]], base[i]);
-            }
-        }
-    }
-}
+#[path = "switch_tests.rs"]
+mod tests;

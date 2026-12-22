@@ -988,3 +988,166 @@ fn strength_only_force_and_release_reach_mos_gates() {
         assert_eq!(late, ["1 1/We1", "2 1/St1", "3 1/We1"], "{order}");
     }
 }
+
+/// 1 本のネット 0 (幅 4) だけの設計: 単独の単位か、`tranif1` の自己ループのある網の節点。
+fn alone_or_in_network(kind: ResKind, networked: bool) -> (Nets, usize) {
+    let mut n = Nets::new(
+        Spec::default()
+            .sig(SignalKind::Net, L4)
+            .var(L1) // スイッチの制御 (x のまま。自己ループなので値に効かない)
+            .var(L4) // 追従の右辺
+            .initial()
+            .initial()
+            .sens(&[(0, EdgeFilter::Any)])
+            .sens(&[(2, EdgeFilter::Any)]),
+    );
+    let k = n.slot(0, ST);
+    let mut u = Unit::new(kind, ResMode::Strength, 4, 0, 0).taps(&[(k, 0)]);
+    if networked {
+        u.comp = Some(0);
+        let kind = SwitchKind::Tranif {
+            ctl_high: true,
+            resistive: false,
+        };
+        let ctl = SwitchCtl {
+            sig: sid(1),
+            elem: None,
+            bit: 0,
+        };
+        n.comps.push(vec![(kind, 0, 0, Some(ctl))]);
+    }
+    n.units.push(u);
+    let d = n.slot_sig(k);
+    (n, d)
+}
+
+const TRIREG: ResKind = ResKind::Trireg { charge: Medium };
+
+/// §10.6.2、plan §4.9.6 (W-30): 駆動の無い `trireg` の `release` は、上書きの最後の 4 値を電荷として保つ (z は x)。
+/// 駆動があればその値。ビットごと。スイッチの有無で変わらない。[要VCS確認 V-125]
+#[test]
+fn released_trireg_keeps_the_forced_value() {
+    for networked in [false, true] {
+        for order in ORDERS {
+            let t = trace();
+            let (n, d) = alone_or_in_network(TRIREG, networked);
+            let prog = vec![
+                st(d, 0, 4, 0b0110, 0),
+                delay(1),
+                st(d, 0, 3, 0, 0b111), // ビット 3 だけ駆動を続ける
+                delay(1),
+                show(&t, 0),
+                force(0, 4, 0b1001),
+                show(&t, 0),
+                release(0),
+                show(&t, 0), // ビット 3 は駆動の 0
+                stmt(Go::Force, 1, 2, (0b01, 0b10)),
+                show(&t, 0),
+                release(1),
+                show(&t, 0), // [1:0] = z1 → x1
+                force(0, 4, 0),
+                from_sig(Go::Write, 0, 2), // 追従の値 (変数の初期値 x) が最後の値
+                release(0),
+                show(&t, 0),
+                delay(1),
+                show(&t, 0),
+            ];
+            let sites = vec![f(&[all(0)]), f(&[bits(0, 0, 2)])];
+            run_ok(&mut sim_ov(&n, vec![prog, vec![]], sites, order));
+            assert_eq!(
+                *t.borrow(),
+                [
+                    "2 0110/Me0",
+                    "2 1001/St1",
+                    "2 0001/Me1",
+                    "2 00z1/St1",
+                    "2 00x1/Me1",
+                    "2 0xxx/MeX",
+                    "3 0xxx/MeX"
+                ],
+                "{networked} {order}"
+            );
+        }
+    }
+}
+
+/// plan §4.9.6: `force` の間は減衰しない。減衰の起点は `release` の時刻。
+#[test]
+fn decay_starts_at_release() {
+    for networked in [false, true] {
+        let t = trace();
+        let (mut n, d) = alone_or_in_network(TRIREG, networked);
+        n.units[0].decay = Some(10);
+        let prog = vec![
+            st(d, 0, 4, 0, 0),
+            delay(1),
+            st(d, 0, 4, 0, 0xf), // 11 に減衰
+            delay(5),
+            force(0, 1, 1), // ビット 0 の減衰を取り消す
+            delay(24),
+            release(0), // 30。ビット 0 は 40 に減衰
+        ];
+        let w = watcher(&t, "t", 0, 0, 9);
+        let mut s = sim_ov(
+            &n,
+            vec![prog, w],
+            vec![f(&[bits(0, 0, 1)])],
+            SchedOrder::Fifo,
+        );
+        run_ok(&mut s);
+        // 時刻 0 の値は、待ち始めた後に解かれる網のときだけ見える。
+        t.borrow_mut().retain(|l| !l.starts_with("0 "));
+        assert_eq!(
+            *t.borrow(),
+            ["6 t=0001", "11 t=xxx1", "40 t=xxxx"],
+            "{networked}"
+        );
+    }
+}
+
+/// plan §4.9.5、§4.9.6: 遅延のあるネット。予約した値は上書き中のビットに書かれない。`release` の値は、網の中なら
+/// 今の駆動で解いた値 (遅延なし)、単独のネットなら遅延を通った今の値 (M2-T12)。
+#[test]
+fn release_of_a_delayed_net() {
+    for networked in [false, true] {
+        let t = trace();
+        let (mut n, d) = alone_or_in_network(ResKind::Wire, networked);
+        n.units[0].delay = Some(DelaySpec {
+            rise: 5,
+            fall: 5,
+            turnoff: None,
+        });
+        let prog = vec![
+            st(d, 0, 4, 0, 0),
+            delay(10),              // 5: 0000
+            st(d, 0, 4, 0b1111, 0), // 15 に届く
+            delay(1),
+            force(0, 2, 0b10),
+            show(&t, 0), // 11: 0010
+            delay(6),
+            show(&t, 0),            // 17: 1110 (上書き中の 2 ビットは変わらない)
+            st(d, 0, 4, 0b0001, 0), // 22 に届く
+            delay(1),
+            release(0),
+            show(&t, 0), // 18: 解放した 2 ビットだけが変わる
+            delay(5),
+            show(&t, 0), // 23: 0001
+        ];
+        let sites = vec![f(&[bits(0, 0, 2)])];
+        run_ok(&mut sim_ov(&n, vec![prog, vec![]], sites, SchedOrder::Fifo));
+        assert_eq!(
+            *t.borrow(),
+            [
+                "11 0010/St0",
+                "17 1110/St0",
+                if networked {
+                    "18 1101/St1"
+                } else {
+                    "18 1111/St1"
+                },
+                "23 0001/St1"
+            ],
+            "{networked}"
+        );
+    }
+}

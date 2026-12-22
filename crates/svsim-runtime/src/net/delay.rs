@@ -518,6 +518,27 @@ pub(crate) fn schedule_unit_strength(
     Ok(())
 }
 
+/// 強度の単位 `u` のビット `[lo, lo + vals.len())` に、遅延を使わずに `vals` を書いた (`release`。plan M2 §4.9.6)。
+/// 予約中の値があれば、そのビットを同じ値に直す (古い値に戻らないように)。書くことが無くなった予約は取り消す。
+pub(crate) fn amend_unit(cx: &mut RtCtx<'_>, u: UnitId, lo: u32, vals: &[SVal]) {
+    let unit = &cx.design.nets.units[u];
+    let key = PendingKey::Unit(u);
+    let table = &mut cx.sched.pending;
+    let Some(&id) = table.by_key.get(&key) else {
+        return;
+    };
+    let p = &mut table.slots[id];
+    let (Some(_), Some(off)) = (p.time, unit.strength_off) else {
+        return;
+    };
+    for (i, &v) in (lo..).zip(vals) {
+        plane_set(&mut p.words, i, v);
+    }
+    if p.words == cx.arena.slice(off, plane_words(unit.width)) {
+        cancel(cx, key);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // trireg の減衰 (§28.16.2 (記憶)、plan §4.7。[要VCS確認 V-84])
 // ---------------------------------------------------------------------------------------------

@@ -12,10 +12,13 @@ use svsim_common::WordArena;
 use svsim_logic::ops::resolve::{pull_z_l64, wired_l64};
 use svsim_logic::strength::{DriveStrength, SVal, Strength, comb_table};
 use svsim_logic::{L64, Logic, words_for};
-use svsim_mir::{MirDesign, ResKind, ResMode, SignalId, SlotFormat, StoreKind, UnitId, VType};
+use svsim_mir::{
+    MirDesign, NetUnit, ResKind, ResMode, SignalId, SlotFormat, StoreKind, UnitId, VType,
+};
 
-use super::{bit_place, delay, planar_of, plane_get, plane_set, plane_words, read_bits};
+use super::{bit_place, delay, planar_of, plane_get, plane_set, plane_words, read_bits, switch};
 use crate::ctx::{CtxMode, RtCtx, RuntimeError, ValueRef, get_bits};
+use crate::r#override::forced_unit_bits;
 use crate::sched::NetWatch;
 
 /// 解決の結果の反映の仕方。
@@ -25,6 +28,9 @@ pub(crate) enum How {
     Event,
     /// 時刻 0 の前の初期化 (§4.12): 遅延があってもすぐに書く。
     Init,
+    /// 今 `release` したビット ([`keeps_override`] の単位): 遅延があってもすぐに書き、予約中の値も直す
+    /// (plan §4.9.6)。
+    Release,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -169,6 +175,79 @@ pub(crate) fn settle_ambiguous(r: SVal, charge: Strength) -> SVal {
 }
 
 // ---------------------------------------------------------------------------------------------
+// 上書き (`force`。plan §4.9.6)
+// ---------------------------------------------------------------------------------------------
+
+/// 上書き中のビットの強度の面に、上書きの値を持つ単位か: 網の単位 (隣に伝える値) と `trireg` (`release` の後の電荷)。
+/// 上書き中のビットの面は [`override_unit_bits`] だけが書き、[`commit_strength`] は書かない。ほかの単位の面は、
+/// 上書き中もドライバの解決の値のまま。
+fn keeps_override(unit: &NetUnit) -> bool {
+    unit.comp.is_some() || matches!(unit.kind, ResKind::Trireg { .. })
+}
+
+/// 信号 `sig` (の要素 `elem`) のビット `[lo, lo + w)` を上書きした (値は格納に書いてあること): [`keeps_override`] の
+/// 単位の強度の面に、上書きの値 (強度 strong、z は HiZ) を書く。上書き中は駆動の状態なので減衰を取り消す。
+/// 網は、4 値が同じでも強度が変わりうるので必ず起こす。
+pub(crate) fn override_unit_bits(
+    cx: &mut RtCtx<'_>,
+    sig: SignalId,
+    elem: Option<u64>,
+    lo: u32,
+    w: u32,
+) {
+    let design = cx.design;
+    for g in super::segs_overlapping(design, sig, elem, lo, w) {
+        let unit = &design.nets.units[g.unit];
+        let (Some(off), true) = (unit.strength_off, keeps_override(unit)) else {
+            continue;
+        };
+        let s = lo.max(g.sig_bit_lo);
+        let e = (lo + w).min(g.sig_bit_lo + g.width);
+        let ulo = g.unit_bit_lo + (s - g.sig_bit_lo);
+        for i in 0..e - s {
+            let v = read_bits(design, cx.arena, sig, elem, s + i, 1).bit(0);
+            let v = SVal::from_logic(v, DriveStrength::STRONG);
+            plane_set(cx.arena.slice_mut(off, plane_words(unit.width)), ulo + i, v);
+        }
+        if unit.decay.is_some() {
+            delay::note_hold(cx, g.unit, ulo, &vec![false; (e - s) as usize]);
+        }
+        if let Some(c) = unit.comp {
+            cx.sched.enqueue_comp(c);
+        }
+    }
+}
+
+/// [`override_unit_bits`] で面を書いた単位のビット `[lo, hi)` を `release` した: その場で解き直す (次の文で解決後の値が
+/// 読める。§10.6.2 推定)。駆動の無い `trireg` は上書きの最後の値を電荷として保つ (z なら x)。
+///
+/// `freed` は同じビットを 2 回含んでもよい (別名のメンバごと)。
+pub(crate) fn release_unit_bits(
+    cx: &mut RtCtx<'_>,
+    mut freed: Vec<(UnitId, u32, u32)>,
+) -> Result<(), RuntimeError> {
+    freed.sort_unstable();
+    freed.dedup();
+    let design = cx.design;
+    let comp = |u: UnitId| design.nets.units[u].comp;
+    for &(u, lo, hi) in freed.iter().filter(|f| comp(f.0).is_none()) {
+        resolve_unit_range(cx, u, lo, hi - lo, How::Release)?;
+    }
+    let mut comps: Vec<_> = freed.iter().filter_map(|f| comp(f.0)).collect();
+    comps.sort_unstable();
+    comps.dedup();
+    for c in comps {
+        let of: Vec<_> = freed
+            .iter()
+            .copied()
+            .filter(|f| comp(f.0) == Some(c))
+            .collect();
+        switch::solve_released(cx, c, &of)?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
 // 解決
 // ---------------------------------------------------------------------------------------------
 
@@ -189,6 +268,7 @@ pub(crate) fn resolve_unit_range(
         return Ok(());
     }
     if how == How::Event {
+        // (`release` では、上書きを外す前に反映してある。)
         delay::flush_unit(cx, u)?;
     }
     // 減衰のある trireg だけ、保持に入った・出たビットを数える (§4.7)。
@@ -207,15 +287,19 @@ pub(crate) fn resolve_unit_range(
             sv.resize(w as usize, SVal::HIZ);
             own_strength(design, cx.arena, u, lo, &mut sv);
             if let (ResKind::Trireg { charge }, Some(off)) = (unit.kind, unit.strength_off) {
+                let forced = forced_unit_bits(cx, u, lo, lo + w);
                 if unit.decay.is_some() {
                     held.extend(sv.iter().map(|&d| d == SVal::HIZ));
+                    for &(a, b) in &forced {
+                        held[(a - lo) as usize..(b - lo) as usize].fill(false);
+                    }
                 }
                 let plane = cx.arena.slice(off, plane_words(unit.width));
                 for (d, i) in sv.iter_mut().zip(lo..) {
-                    let prev = if unit.decay == Some(0) {
-                        Logic::X
-                    } else {
-                        plane_get(plane, i).to_logic()
+                    let prev = match plane_get(plane, i).to_logic() {
+                        _ if unit.decay == Some(0) => Logic::X,
+                        Logic::Z => Logic::X, // 上書きの最後の値が z だった
+                        v => v,
                     };
                     let r = trireg_value(*d, charge_of(prev, charge));
                     *d = if is_ambiguous(*d) {
@@ -223,6 +307,10 @@ pub(crate) fn resolve_unit_range(
                     } else {
                         r
                     };
+                }
+                // 上書き中のビットは上書きの値のまま。
+                for i in forced.into_iter().flat_map(|(a, b)| a..b) {
+                    sv[(i - lo) as usize] = plane_get(plane, i);
                 }
             }
             let r = publish_strength(cx, u, lo, &sv, how);
@@ -299,7 +387,11 @@ pub(crate) fn publish_strength(
     if how == How::Event && unit.delay.is_some_and(|d| !d.is_zero()) {
         return delay::schedule_unit_strength(cx, u, lo, vals);
     }
-    commit_strength(cx, u, lo, vals)
+    commit_strength(cx, u, lo, vals)?;
+    if how == How::Release && unit.delay.is_some() {
+        delay::amend_unit(cx, u, lo, vals);
+    }
+    Ok(())
 }
 
 /// `Res4` の単位のビット `[lo, lo + w)` に書く。
@@ -319,7 +411,8 @@ pub(crate) fn commit4(
     Ok(())
 }
 
-/// 強度の単位のビット `[lo, lo + vals.len())` に書く (強度の面とメンバ。変化の検出つき、R-2)。
+/// 強度の単位のビット `[lo, lo + vals.len())` に書く (強度の面とメンバ。変化の検出つき、R-2)。上書き中のビットには
+/// 書かない ([`keeps_override`] の単位の面と、メンバ)。
 pub(crate) fn commit_strength(
     cx: &mut RtCtx<'_>,
     u: UnitId,
@@ -330,11 +423,17 @@ pub(crate) fn commit_strength(
     let off = unit
         .strength_off
         .expect("a Strength unit has a strength plane (verified MIR)");
+    let forced = if keeps_override(unit) {
+        forced_unit_bits(cx, u, lo, lo + vals.len() as u32)
+    } else {
+        Vec::new()
+    };
+    let is_forced = |at| forced.iter().any(|&(a, b)| a <= at && at < b);
     let plane = cx.arena.slice_mut(off, plane_words(unit.width));
     let mut range: Option<(usize, usize)> = None;
     for (i, &v) in vals.iter().enumerate() {
         let at = lo + i as u32;
-        if plane_get(plane, at) != v {
+        if plane_get(plane, at) != v && !is_forced(at) {
             plane_set(plane, at, v);
             range = Some((range.map_or(i, |r| r.0), i + 1));
         }
@@ -399,20 +498,22 @@ pub(crate) fn wake_strength_gates(cx: &mut RtCtx<'_>, sig: SignalId) {
 }
 
 /// 信号 `sig` (の要素 `elem`) のビット `[lo, lo + w)` の単位の値を、メンバに書き直す (ネットの `release`。
-/// §10.6.2、plan §5.1。M2-T12 が使う)。遅延の予約と強度の面・電荷は変えない。
+/// §10.6.2、plan §5.1。M2-T12 が使う)。遅延の予約と強度の面は変えない。
 ///
-/// - 強度の単位 (網の単位を含む): 強度の面 (上書きの間も解決の値のまま) から書く。
-/// - `Res4` の単位 (trireg は無い): ドライバの枠から解いて書く。
+/// - 強度の単位: 強度の面 (上書きの間も解決の値のまま) から書く。
+/// - `Res4` の単位: ドライバの枠から解いて書く。
+/// - [`keeps_override`] の単位 (網の単位と trireg): 書かずに、単位のビットの範囲を `freed` に足す (全部の対象を
+///   外した後で [`release_unit_bits`] が解き直す)。
 ///
 /// 4 値が同じでも強度は変わりうる (We1 のネットを 1 に `force` していた等) ので、強度を読むゲートは
-/// 必ず起こす (同じ入力での再評価は結果を変えない)。網の単位は、上書きの値 (強度 strong) と解決の値が違うときだけ
-/// 網も起こす (R-2)。
+/// 必ず起こす (同じ入力での再評価は結果を変えない)。
 pub(crate) fn refresh_signal_range(
     cx: &mut RtCtx<'_>,
     sig: SignalId,
     elem: Option<u64>,
     lo: u32,
     w: u32,
+    freed: &mut Vec<(UnitId, u32, u32)>,
 ) -> Result<(), RuntimeError> {
     let design = cx.design;
     for g in super::segs_overlapping(design, sig, elem, lo, w) {
@@ -420,25 +521,19 @@ pub(crate) fn refresh_signal_range(
         let e = (lo + w).min(g.sig_bit_lo + g.width);
         let (ulo, n) = (g.unit_bit_lo + (s - g.sig_bit_lo), e - s);
         let unit = &design.nets.units[g.unit];
+        if keeps_override(unit) {
+            freed.push((g.unit, ulo, ulo + n));
+            continue;
+        }
         let mut words = Vec::new();
-        let mut comp = None;
         if let Some(off) = unit.strength_off {
             let plane = cx.arena.slice(off, plane_words(unit.width));
             let sv: Vec<SVal> = (ulo..ulo + n).map(|i| plane_get(plane, i)).collect();
             planar_of(&sv, &mut words);
-            comp = unit.comp.filter(|_| {
-                sv.iter().zip(s..).any(|(&v, i)| {
-                    let old = read_bits(design, cx.arena, sig, elem, i, 1).bit(0);
-                    v != SVal::from_logic(old, DriveStrength::STRONG)
-                })
-            });
         } else {
             solve4(cx, g.unit, ulo, n, &mut words);
         }
         write_members(cx, g.unit, ulo, n, &words)?;
-        if let Some(c) = comp {
-            cx.sched.enqueue_comp(c);
-        }
     }
     wake_strength_gates(cx, sig);
     Ok(())

@@ -7,6 +7,7 @@
 //! | `force`/`release`/`proc_assign`/`deassign`/`override_write` | `RtCtx` の同名のメソッド (interp の命令) |
 //! | `store` | `StoreKind::Overridable` の信号への全部の書き込み: `RtCtx::store` (手続きの代入・NBA の反映・直接の連続代入) と、ネットの解決の結果の書き込み (`net::resolve` の `write_members`) |
 //! | `strength_at` | `RtCtx::strength_of` (`Overridable` の信号だけ) |
+//! | `forced_unit_bits` | スイッチ網と、`trireg`・網の単位の反映 (`net::switch`、`net::resolve`) |
 //!
 //! # 状態
 //! 信号ごとに 2 つの層を持つ ([`OverrideState`])。優先は `force` > `assign` > 普通の書き込み。
@@ -36,6 +37,9 @@
 //! # `release` の後の値 (§10.6.2、[要VCS確認 V-91])
 //! `assign` が有効ならその値、単位で管理するビット (ネットと、連続のドライバを持つ変数。m-21) は
 //! ドライバの解決の値、ほかの変数は今の値のまま。上書きされていなかったビットには何もしない。
+//!
+//! 駆動の無い `trireg` は、上書きの最後の値を電荷として保つ (z なら x。スイッチ網の中でも外でも同じ。plan §4.9.6、
+//! [要VCS確認 V-125])。
 
 use std::collections::BTreeMap;
 
@@ -49,8 +53,10 @@ use svsim_mir::{
 };
 
 use crate::ctx::{CtxMode, ResolvedPlace, RtCtx, RuntimeError, ValueRef, get_bits};
-use crate::net::resolve::{patch_planar, refresh_signal_range, wake_strength_gates};
-use crate::net::{read_bits, segs_overlapping, value_offset};
+use crate::net::resolve::{
+    override_unit_bits, patch_planar, refresh_signal_range, release_unit_bits, wake_strength_gates,
+};
+use crate::net::{delay, read_bits, segs_overlapping, value_offset};
 use crate::thread::{ThreadId, kill_thread, spawn_waiting};
 
 /// 上書きの持ち主: `force`/`assign` の文の位置と、それを実行したインスタンス (R-8)。
@@ -647,6 +653,7 @@ pub(crate) fn force(
     start_follower(cx, owner)?;
     for t in &ts {
         write_ranges(cx, (t.sig, t.off), t.lo, src, t.src_lo, &[(t.lo, t.hi)]);
+        override_unit_bits(cx, t.sig, t.elem, t.lo, t.hi - t.lo);
         // 4 値が同じでも強度は strong に変わりうる (R-2)。
         wake_strength_gates(cx, t.sig);
     }
@@ -660,12 +667,19 @@ pub(crate) fn release(
     site: OverrideSiteId,
 ) -> Result<(), RuntimeError> {
     let ts = check_mode(cx, inst, site)?;
+    // 期限が今の時刻の予約は、上書き中のビットに書かれないように先に反映する (`net::delay`)。
+    for t in &ts {
+        for g in segs_overlapping(cx.design, t.sig, t.elem, t.lo, t.hi - t.lo) {
+            delay::flush_unit(cx, g.unit)?;
+        }
+    }
     let mut gone = Vec::new();
     let freed: Vec<_> = ts
         .iter()
         .map(|t| cx.sched.overrides.unforce(t, &mut gone))
         .collect();
     retire(cx, gone)?;
+    let mut units = Vec::new();
     for (t, ranges) in ts.iter().zip(freed) {
         if ranges.is_empty() {
             continue;
@@ -679,11 +693,11 @@ pub(crate) fn release(
             // 強度を読むゲートとスイッチ網もここから起きる。
             // 単位で管理しないビット (手続きだけが書く変数) には書かない = 値を保つ。
             for (a, b) in ranges {
-                refresh_signal_range(cx, t.sig, t.elem, a, b - a)?;
+                refresh_signal_range(cx, t.sig, t.elem, a, b - a, &mut units)?;
             }
         }
     }
-    Ok(())
+    release_unit_bits(cx, units)
 }
 
 /// `assign` の層の値 `words` を格納に書く (`force` されているビットを除く)。
@@ -781,6 +795,9 @@ pub(crate) fn override_write(
                     .map(|(a, b, _)| (a, b))
                     .collect();
                 write_ranges(cx, (t.sig, t.off), t.lo, src, t.src_lo, &mine);
+                for (a, b) in mine {
+                    override_unit_bits(cx, t.sig, t.elem, a, b - a);
+                }
             }
             OverrideKind::Assign => {
                 if let Some(a) = st.assign.as_mut().filter(|a| a.owner == owner) {
@@ -831,6 +848,28 @@ pub(crate) fn strength_at(
     st.forced_in(off, bit, bit + 1).next()?;
     let v = read_bits(cx.design, cx.arena, sig, elem, bit, 1).bit(0);
     Some(SVal::from_logic(v, DriveStrength::STRONG))
+}
+
+/// 単位 `u` のビット `[lo, hi)` のうち `force` されている範囲 (昇順)。`force` は単位の全メンバに広げてある
+/// ([`targets`]) ので、先頭のメンバだけを見る。
+pub(crate) fn forced_unit_bits(
+    cx: &RtCtx<'_>,
+    u: svsim_mir::UnitId,
+    lo: u32,
+    hi: u32,
+) -> Vec<(u32, u32)> {
+    if cx.sched.overrides.is_empty() {
+        return Vec::new();
+    }
+    let m = &cx.design.nets.unit_members(u)[0];
+    let st = cx.sched.overrides.get(m.sig);
+    let off = value_offset(cx.design, m.sig, m.elem);
+    let (Some(st), Some(off)) = (st, off) else {
+        return Vec::new();
+    };
+    st.forced_in(off, m.bit_lo + lo, m.bit_lo + hi)
+        .map(|(a, b, _)| (a - m.bit_lo, b - m.bit_lo))
+        .collect()
 }
 
 #[cfg(test)]

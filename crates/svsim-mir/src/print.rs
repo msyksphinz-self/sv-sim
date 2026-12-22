@@ -23,7 +23,7 @@ use crate::ir::{
     Operand, OverrideSite, Place, Proc, ProcKind, ScopeRef, Sel, SigPlace, SmallArgs, StrRange,
     SysArg, SysArgRange, SysArgSlot, Terminator,
 };
-use crate::net::{DelaySpec, GateOut, NetTable, ResMode, SlotFormat, StoreKind};
+use crate::net::{DelaySpec, GateOut, NetTable, ResMode, SlotFormat, StoreKind, SwitchTerm};
 use svsim_logic::strength::DriveStrength;
 
 /// 表示の文脈。
@@ -868,6 +868,10 @@ fn print_nets(o: &mut String, d: &MirDesign) {
             pins.join(", ")
         );
     }
+    let term = |t: SwitchTerm| match t {
+        SwitchTerm::Node(i) => format!("n{i}"),
+        SwitchTerm::Rail { unit, bit } => format!("rail(unit{}.{bit})", unit.as_u32()),
+    };
     for (c, comp) in n.comps.iter_enumerated() {
         let nodes: Vec<String> = n
             .comp_nodes
@@ -896,10 +900,10 @@ fn print_nets(o: &mut String, d: &MirDesign) {
                             })
                             .unwrap_or_default();
                         format!(
-                            "{} n{} n{}{ctl} inst{}",
+                            "{} {} {}{ctl} inst{}",
                             w.kind.name(),
-                            w.a,
-                            w.b,
+                            term(w.a),
+                            term(w.b),
                             w.inst.as_u32()
                         )
                     })

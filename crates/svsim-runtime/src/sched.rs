@@ -27,6 +27,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use svsim_common::IndexVec;
 use svsim_logic::ops::edge::Edge;
@@ -38,6 +39,7 @@ use crate::ctx::{ResolvedPlace, RuntimeError, ValueRef};
 use crate::frame::{FrameArena, fnv1a_words};
 use crate::net::NetScratch;
 use crate::net::delay::{PendingId, PendingTable};
+use crate::net::switch::SwitchTables;
 use crate::r#override::OverrideTable;
 use crate::systask::SysState;
 use crate::thread::{Thread, ThreadId};
@@ -318,6 +320,12 @@ pub struct SchedState {
     gate_reruns: IndexVec<GateId, (u64, u64)>,
     /// スイッチ網の再実行の回数。
     comp_reruns: IndexVec<CompId, (u64, u64)>,
+    /// 注記 `RT0020` を出した網 (網ごとに 1 回だけ)。
+    pub(crate) comp_wide: IndexVec<CompId, bool>,
+    /// スイッチ網ごとの (同じ区切りの再実行の作業量の合計, 大きさ = 節点の数 + スイッチの数)。
+    comp_work: IndexVec<CompId, (u64, u64)>,
+    /// スイッチ網の辺の表 (設計から決まり、変わらない)。
+    pub(crate) switch_tables: Arc<SwitchTables>,
     /// 残りの燃料。
     pub(crate) fuel: u64,
     /// 実行中のスレッド (無ければ [`ThreadId::NONE`])。
@@ -333,6 +341,24 @@ pub struct SchedState {
     wake_buf: Vec<ThreadId>,
     /// ネットの処理の作業領域 (中身は呼び出しの間で空)。
     pub(crate) scratch: NetScratch,
+}
+
+/// [`comp_work_unit`] の定数: 1 時刻に、大きさ N の網の作業量を少なくとも `4·N²` まで許す。
+const COMP_DEPTH_WORK: u128 = 4;
+
+/// 大きさ `size` (N = 節点の数 + スイッチの数) のスイッチ網の再実行を `1 + 作業量 / D` 回と数えるときの
+/// `D = max(16, ceil(4·N² / max_delta))` (M2 plan §4.9.5)。1 時刻に許す作業量は約 `max(16·max_delta, 4·N²)`。
+///
+/// - 回数だけで数えると、大きい網の発振が止まるまでに時間が掛かりすぎる。そこで作業量 16 を再実行 1 回と数える。
+/// - ただし発振しない網でも、深さが N に比例する鎖で、1 段を解くのが網全体を解くことになる形 (電源が端子でなく
+///   節点のインバータの鎖) は、作業量が N² に比例する。実測で `0.42·N²` (段の並びと `--sched-order` に依らない)。
+///   約 10 倍の余裕を取って 4 にした。16 では 1,023 段のリングが止まるまで 9 秒近く掛かった。
+fn comp_work_unit(size: u64, max_delta: u64) -> u64 {
+    let square = u128::from(size) * u128::from(size);
+    let unit = square
+        .saturating_mul(COMP_DEPTH_WORK)
+        .div_ceil(u128::from(max_delta.max(1)));
+    u64::try_from(unit).unwrap_or(u64::MAX).max(16)
 }
 
 impl SchedState {
@@ -370,6 +396,14 @@ impl SchedState {
             reruns: IndexVec::new(),
             gate_reruns: design.nets.gates.iter().map(|_| (0, 0)).collect(),
             comp_reruns: design.nets.comps.iter().map(|_| (0, 0)).collect(),
+            comp_wide: design.nets.comps.iter().map(|_| false).collect(),
+            comp_work: design
+                .nets
+                .comps
+                .iter()
+                .map(|c| (0, (c.nodes.len() + c.switches.len()) as u64))
+                .collect(),
+            switch_tables: Arc::new(SwitchTables::new(design)),
             fuel,
             current: ThreadId::NONE,
             doomed: ThreadId::NONE,
@@ -915,7 +949,8 @@ impl SchedState {
     /// ループの中の同じスレッドが上限に達する)。費用は実行 1 回ごとに表の 1 要素の比較と加算。
     ///
     /// ゲートとスイッチ網も同じ規則で数える (0 遅延のゲートの発振を止める。M2 plan §4.4 の 3)。遅延の事象は
-    /// 必ず後の時刻に起きるので数えない。
+    /// 必ず後の時刻に起きるので数えない。スイッチ網は `1 + 作業量 / D` 回と数える ([`comp_work_unit`])。割るのは
+    /// 作業量の合計: 1 回ごとに割ると、D が 1 回の作業量より大きい網で 0 に切り捨てられる。
     #[inline]
     pub(crate) fn note_run(
         &mut self,
@@ -931,16 +966,33 @@ impl SchedState {
         };
         if e.0 != phase {
             *e = (phase, 0);
+            if let ActiveItem::Comp(c) = item {
+                self.comp_work[c].0 = 0;
+            }
             return Ok(());
         }
         e.1 += 1;
-        if e.1 > max_delta {
+        let mut count = e.1;
+        if let ActiveItem::Comp(c) = item {
+            let (work, size) = self.comp_work[c];
+            count = count.saturating_add(work / comp_work_unit(size, max_delta));
+        }
+        if count > max_delta {
             return Err(RuntimeError::ActiveLimit {
                 time: self.now,
                 limit: max_delta,
             });
         }
         Ok(())
+    }
+
+    /// スイッチ網 `c` を解いた作業量 (節点と辺の延べ数) を足す。区切りの中の最初の実行は再実行ではないので数えない。
+    /// 上限は次の [`note_run`](Self::note_run) が調べる。
+    pub(crate) fn note_comp_work(&mut self, c: CompId, work: u64) {
+        if self.comp_reruns[c].1 > 0 {
+            let w = &mut self.comp_work[c];
+            w.0 = w.0.saturating_add(work);
+        }
     }
 
     /// Inactive を全部 Active の末尾に移す (規則 3)。
@@ -991,6 +1043,21 @@ fn item_live(gens: &IndexVec<ThreadId, u64>, pending: &PendingTable, item: Activ
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M2 plan §4.9.5: 網の作業量を再実行 1 回に換算する単位 `max(16, ceil(4·N² / max_delta))`。桁あふれしない。
+    #[test]
+    fn comp_work_unit_values() {
+        for (size, max_delta, want) in [
+            (0, 1_000_000, 16),
+            (2_000, 1_000_000, 16),
+            (2_001, 1_000_000, 17),
+            (100_000, 1_000_000, 40_000),
+            (10, 0, 400),
+            (u64::MAX, 1, u64::MAX),
+        ] {
+            assert_eq!(comp_work_unit(size, max_delta), want, "{size} {max_delta}");
+        }
+    }
 
     /// §9.4.1 / TC70 / N-14: 時刻 0 からの `#(-1)` (2^64-1 刻み) も起きない。
     #[test]
