@@ -1,0 +1,16 @@
+1 B we=0 d=1 wl=0 bl=1 q=x qb=x
+2 B we=1 d=1 wl=0 bl=1 q=1 qb=0
+3 B we=0 d=1 wl=0 bl=1 q=1 qb=0
+4 B we=0 d=0 wl=0 bl=1 q=1 qb=0
+5 B we=1 d=0 wl=0 bl=1 q=0 qb=1
+6 B we=0 d=0 wl=0 bl=1 q=0 qb=1
+7 B we=0 d=1 wl=0 bl=1 q=0 qb=1
+8 B we=0 d=1 wl=1 bl=1 q=x qb=x
+9 B we=0 d=1 wl=0 bl=1 q=x qb=x
+10 B we=1 d=1 wl=0 bl=1 q=1 qb=0
+11 B we=0 d=1 wl=0 bl=1 q=1 qb=0
+12 C in=x c0=x c1=x c2=x
+13 C in=0 c0=1 c1=0 c2=1
+14 C in=1 c0=0 c1=1 c2=0
+15 C in=0 c0=1 c1=0 c2=1
+top.v:52: $finish called at 16 (1ns)

@@ -3,6 +3,6 @@
 top = "top"
 description = "tranif NAND SR latch (the two bits of one vector) with set and reset released at the same time: only whether the outputs settle to opposite values is shown; may oscillate in zero time"
 covers = ["m2a-req-8", "tranif0", "tranif1", "supply0", "supply1", "zero-delay-feedback"]
-timeout_sec = 20
+timeout_sec = 5
 # スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
 svsim_pending = "M2a"

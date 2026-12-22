@@ -1,0 +1,33 @@
+1 B1 a1=x g1=0 c1=0
+1 V1 a1=StX g1=Su0 c1=St0
+1 B2 p2=1 g2=0 c2=0
+1 V2 p2=Su1 g2=Su0 c2=St0
+1 B3 a3=1 g3=0 c3=0
+1 V3 a3=St1 g3=Su0 c3=Pu0
+1 B4 a4=x p4=1 c4=1
+1 V4 a4=StX p4=Su1 c4=St1
+1 B5 a5=x g5=0 c5=0 d5=0
+1 V5 a5=StX g5=Su0 c5=St0 d5=St0
+1 B6 k=0 m=1 a6=1 g6=0 c6=0
+1 V6 k=0 m=1 a6=St1 g6=Su0 c6=St0
+2 B6 k=1 m=1 a6=x g6=0 c6=0
+2 V6 k=1 m=1 a6=StX g6=Su0 c6=St0
+3 B6 k=x m=1 a6=x g6=0 c6=0
+3 V6 k=x m=1 a6=StX g6=Su0 c6=St0
+4 B6 k=x m=x a6=x g6=0 c6=x
+4 V6 k=x m=x a6=StX g6=Su0 c6=StL
+5 B6 k=1 m=x a6=x g6=0 c6=x
+5 V6 k=1 m=x a6=StX g6=Su0 c6=StL
+6 B6 k=1 m=0 a6=x g6=0 c6=z
+6 V6 k=1 m=0 a6=StX g6=Su0 c6=HiZ
+6 B7 sv=0 a7=x n7=0 c7=0
+6 V7 sv=0 a7=StX n7=Su0 c7=St0
+7 B7 sv=1 a7=1 n7=1 c7=1
+7 V7 sv=1 a7=St1 n7=Su1 c7=St1
+8 B7 sv=0 a7=x n7=0 c7=0
+8 V7 sv=0 a7=StX n7=Su0 c7=St0
+9 B7 sv=z a7=1 n7=1 c7=1
+9 V7 sv=z a7=St1 n7=St1 c7=St1
+10 B7 sv=x a7=x n7=x c7=x
+10 V7 sv=x a7=StX n7=SuX c7=StX
+top.v:86: $finish called at 11 (1ns)

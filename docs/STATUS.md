@@ -110,7 +110,7 @@
 | M2-T11 のレビュー | ゲート (承認)、スイッチ網 (差し戻し) | code-reviewer | done |
 | M2-T11b 計画 | plan §4.9 の作り直し (v1.10) | planner / plan-reviewer | done |
 | M2-T11b-ref | スイッチ網の参照モデル (性質の総当たり、経路の列挙、答えの検査器)。計画レビューの後 | implementer (別個体) | doing |
-| M2-T11b-icarus | 新旧の定義で値が変わるスイッチ網を設計集に足し、CI の Icarus と照合 (T11b の前) | test-planner | doing |
+| M2-T11b-icarus | 新旧の定義で値が変わるスイッチ網を設計集に足し、CI の Icarus と照合 (T11b の前) | test-planner | done |
 | M2-T11b | MIR の型 (Rail)・検証器・solve の作り直し。T12-fix・T11b-ref の後 | implementer | todo |
 | M2-T11c | gate_sens を (信号, ビット) 単位にする (性能)。T14b の後 | implementer | todo |
 | M2-T20b | VCS 確認集に V-122〜V-131 を足す | test-planner | todo |
@@ -333,6 +333,7 @@
 | 2026-12-22 | CI の不安定なテスト | fa39538 の CI で `compare_runner_is_strict` が失敗。`WorkDirs` の根のディレクトリ名がプロセス番号と時刻だけで、2 スレッドが同じ時刻に作ると衝突した。通し番号を付けて修正し、並行に作るテストを追加 | マネージャ |
 | 2026-12-22 | plan v1.9 のレビュー | 条件付き承認 (blocker 0、major 5)。計画担当の検算を見ずに書いた計算で、縮めたネットとの一致 32 万網・計算法 34 万網などを確認。**すべて採用**: R9-1 互いに制御し合う節点が同じ網にあると止まらない (部分ごとに制御を読み直して順に解く)、R9-2 上書き・`SuX` の電源の定義の不足 (`SuX` になりうる電源は境界にしない)、R9-3 引き分けの節点は両側を配る、R9-4 定義を CI の Icarus と照合する (T11b-icarus)、R9-5 T14a-slot → T11b の直列。v1.10 の後は再レビューせず、修正案との照合で進める | マネージャ |
 | 2026-12-22 | plan v1.10 | レビューの major 5・minor 8・question 2 をすべて反映。**承認**: 書いた節点が制御するスイッチの周りだけを解き直す段 (ベクタの逆順の鎖の二次を解消、上限を超えた分は次の Comp に回す)、`Rail` は `Su0`/`Su1` に確定する電源だけなので `rail_sens` を廃止。test-plan への W-13〜W-42・TC21・TC28 の反映は、T11b-icarus の後に test-planner が行う | マネージャ |
+| 2026-12-22 | M2-T11b-icarus | 21 設計を CI の Icarus 12 で実行 (run 50997861685)。予想は実行前に作成 (`predict.py` の計算)。**静的な網 (supply・inv_pair・rtran_levels) の判定行 22 行は 4 値がすべて新定義と一致、旧定義とは 0 行一致**。tran_collapse・pass_mux・sram・cross_vector も全行一致 (cross_vector の判定行 8 行も新定義)。→ **T11b に進む**。一致した 7 設計だけ期待出力を取り込んだ。不一致の判断: (1) inv_chain・cross_scalar・sr_latch・osc_*_scalar: Icarus は、制御が同じ網のスカラの節点のとき 1 段前の値を使うと見られる (inv_chain の 10 値がこの仮説どおり。同じたすき掛けをベクタで書くと Icarus も新定義と一致)。(2) bitline・tgate_latch: `not` の出力が z になる、どの定義でも出ない値で、原因は未調査。(3) wired: Icarus は網の中の wand/wor を区別しないと見られる (V-130 のまま)。(4) **ctl_x の W-23 は未解決**: 制御 x で c3 が Icarus は `65X`、新旧とも `650`。Icarus も制御 0 と 1 では 0 なので定義は変えないが、**V-87 を VCS で優先して確かめる**。(5) trireg は Icarus 未対応。osc_*_vector は Icarus も止まらない (制限時間を 5 秒に短縮)。残りの設計の known_diff と期待出力は T14b で付ける | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |

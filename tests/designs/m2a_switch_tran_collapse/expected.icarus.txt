@@ -1,0 +1,130 @@
+1 B d=000 ring=000 ref=0 line=000 ref=0
+1 V d=000 ring=St0 St0 St0 ref=St0 line=St0 St0 St0 ref=St0
+2 B d=001 ring=000 ref=0 line=000 ref=0
+2 V d=001 ring=St0 St0 St0 ref=St0 line=St0 St0 St0 ref=St0
+3 B d=00x ring=000 ref=0 line=000 ref=0
+3 V d=00x ring=St0 St0 St0 ref=St0 line=St0 St0 St0 ref=St0
+4 B d=00z ring=000 ref=0 line=000 ref=0
+4 V d=00z ring=St0 St0 St0 ref=St0 line=St0 St0 St0 ref=St0
+5 B d=010 ring=000 ref=0 line=xxx ref=x
+5 V d=010 ring=St0 St0 St0 ref=St0 line=StX StX StX ref=StX
+6 B d=011 ring=000 ref=0 line=xxx ref=x
+6 V d=011 ring=St0 St0 St0 ref=St0 line=StX StX StX ref=StX
+7 B d=01x ring=000 ref=0 line=xxx ref=x
+7 V d=01x ring=St0 St0 St0 ref=St0 line=StX StX StX ref=StX
+8 B d=01z ring=000 ref=0 line=xxx ref=x
+8 V d=01z ring=St0 St0 St0 ref=St0 line=StX StX StX ref=StX
+9 B d=0x0 ring=000 ref=0 line=xxx ref=x
+9 V d=0x0 ring=St0 St0 St0 ref=St0 line=StX StX StX ref=StX
+10 B d=0x1 ring=000 ref=0 line=xxx ref=x
+10 V d=0x1 ring=St0 St0 St0 ref=St0 line=StX StX StX ref=StX
+11 B d=0xx ring=000 ref=0 line=xxx ref=x
+11 V d=0xx ring=St0 St0 St0 ref=St0 line=StX StX StX ref=StX
+12 B d=0xz ring=000 ref=0 line=xxx ref=x
+12 V d=0xz ring=St0 St0 St0 ref=St0 line=StX StX StX ref=StX
+13 B d=0z0 ring=000 ref=0 line=000 ref=0
+13 V d=0z0 ring=St0 St0 St0 ref=St0 line=St0 St0 St0 ref=St0
+14 B d=0z1 ring=000 ref=0 line=000 ref=0
+14 V d=0z1 ring=St0 St0 St0 ref=St0 line=St0 St0 St0 ref=St0
+15 B d=0zx ring=000 ref=0 line=000 ref=0
+15 V d=0zx ring=St0 St0 St0 ref=St0 line=St0 St0 St0 ref=St0
+16 B d=0zz ring=000 ref=0 line=000 ref=0
+16 V d=0zz ring=St0 St0 St0 ref=St0 line=St0 St0 St0 ref=St0
+17 B d=100 ring=111 ref=1 line=xxx ref=x
+17 V d=100 ring=St1 St1 St1 ref=St1 line=StX StX StX ref=StX
+18 B d=101 ring=111 ref=1 line=xxx ref=x
+18 V d=101 ring=St1 St1 St1 ref=St1 line=StX StX StX ref=StX
+19 B d=10x ring=111 ref=1 line=xxx ref=x
+19 V d=10x ring=St1 St1 St1 ref=St1 line=StX StX StX ref=StX
+20 B d=10z ring=111 ref=1 line=xxx ref=x
+20 V d=10z ring=St1 St1 St1 ref=St1 line=StX StX StX ref=StX
+21 B d=110 ring=111 ref=1 line=111 ref=1
+21 V d=110 ring=St1 St1 St1 ref=St1 line=St1 St1 St1 ref=St1
+22 B d=111 ring=111 ref=1 line=111 ref=1
+22 V d=111 ring=St1 St1 St1 ref=St1 line=St1 St1 St1 ref=St1
+23 B d=11x ring=111 ref=1 line=111 ref=1
+23 V d=11x ring=St1 St1 St1 ref=St1 line=St1 St1 St1 ref=St1
+24 B d=11z ring=111 ref=1 line=111 ref=1
+24 V d=11z ring=St1 St1 St1 ref=St1 line=St1 St1 St1 ref=St1
+25 B d=1x0 ring=111 ref=1 line=xxx ref=x
+25 V d=1x0 ring=St1 St1 St1 ref=St1 line=StX StX StX ref=StX
+26 B d=1x1 ring=111 ref=1 line=xxx ref=x
+26 V d=1x1 ring=St1 St1 St1 ref=St1 line=StX StX StX ref=StX
+27 B d=1xx ring=111 ref=1 line=xxx ref=x
+27 V d=1xx ring=St1 St1 St1 ref=St1 line=StX StX StX ref=StX
+28 B d=1xz ring=111 ref=1 line=xxx ref=x
+28 V d=1xz ring=St1 St1 St1 ref=St1 line=StX StX StX ref=StX
+29 B d=1z0 ring=111 ref=1 line=111 ref=1
+29 V d=1z0 ring=St1 St1 St1 ref=St1 line=St1 St1 St1 ref=St1
+30 B d=1z1 ring=111 ref=1 line=111 ref=1
+30 V d=1z1 ring=St1 St1 St1 ref=St1 line=St1 St1 St1 ref=St1
+31 B d=1zx ring=111 ref=1 line=111 ref=1
+31 V d=1zx ring=St1 St1 St1 ref=St1 line=St1 St1 St1 ref=St1
+32 B d=1zz ring=111 ref=1 line=111 ref=1
+32 V d=1zz ring=St1 St1 St1 ref=St1 line=St1 St1 St1 ref=St1
+33 B d=x00 ring=xxx ref=x line=xxx ref=x
+33 V d=x00 ring=StX StX StX ref=StX line=StX StX StX ref=StX
+34 B d=x01 ring=xxx ref=x line=xxx ref=x
+34 V d=x01 ring=StX StX StX ref=StX line=StX StX StX ref=StX
+35 B d=x0x ring=xxx ref=x line=xxx ref=x
+35 V d=x0x ring=StX StX StX ref=StX line=StX StX StX ref=StX
+36 B d=x0z ring=xxx ref=x line=xxx ref=x
+36 V d=x0z ring=StX StX StX ref=StX line=StX StX StX ref=StX
+37 B d=x10 ring=xxx ref=x line=xxx ref=x
+37 V d=x10 ring=StX StX StX ref=StX line=StX StX StX ref=StX
+38 B d=x11 ring=xxx ref=x line=xxx ref=x
+38 V d=x11 ring=StX StX StX ref=StX line=StX StX StX ref=StX
+39 B d=x1x ring=xxx ref=x line=xxx ref=x
+39 V d=x1x ring=StX StX StX ref=StX line=StX StX StX ref=StX
+40 B d=x1z ring=xxx ref=x line=xxx ref=x
+40 V d=x1z ring=StX StX StX ref=StX line=StX StX StX ref=StX
+41 B d=xx0 ring=xxx ref=x line=xxx ref=x
+41 V d=xx0 ring=StX StX StX ref=StX line=StX StX StX ref=StX
+42 B d=xx1 ring=xxx ref=x line=xxx ref=x
+42 V d=xx1 ring=StX StX StX ref=StX line=StX StX StX ref=StX
+43 B d=xxx ring=xxx ref=x line=xxx ref=x
+43 V d=xxx ring=StX StX StX ref=StX line=StX StX StX ref=StX
+44 B d=xxz ring=xxx ref=x line=xxx ref=x
+44 V d=xxz ring=StX StX StX ref=StX line=StX StX StX ref=StX
+45 B d=xz0 ring=xxx ref=x line=xxx ref=x
+45 V d=xz0 ring=StX StX StX ref=StX line=StX StX StX ref=StX
+46 B d=xz1 ring=xxx ref=x line=xxx ref=x
+46 V d=xz1 ring=StX StX StX ref=StX line=StX StX StX ref=StX
+47 B d=xzx ring=xxx ref=x line=xxx ref=x
+47 V d=xzx ring=StX StX StX ref=StX line=StX StX StX ref=StX
+48 B d=xzz ring=xxx ref=x line=xxx ref=x
+48 V d=xzz ring=StX StX StX ref=StX line=StX StX StX ref=StX
+49 B d=z00 ring=000 ref=0 line=000 ref=0
+49 V d=z00 ring=Pu0 Pu0 Pu0 ref=Pu0 line=St0 St0 St0 ref=St0
+50 B d=z01 ring=000 ref=0 line=000 ref=0
+50 V d=z01 ring=Pu0 Pu0 Pu0 ref=Pu0 line=St0 St0 St0 ref=St0
+51 B d=z0x ring=000 ref=0 line=000 ref=0
+51 V d=z0x ring=Pu0 Pu0 Pu0 ref=Pu0 line=St0 St0 St0 ref=St0
+52 B d=z0z ring=000 ref=0 line=000 ref=0
+52 V d=z0z ring=Pu0 Pu0 Pu0 ref=Pu0 line=St0 St0 St0 ref=St0
+53 B d=z10 ring=111 ref=1 line=111 ref=1
+53 V d=z10 ring=Pu1 Pu1 Pu1 ref=Pu1 line=St1 St1 St1 ref=St1
+54 B d=z11 ring=111 ref=1 line=111 ref=1
+54 V d=z11 ring=Pu1 Pu1 Pu1 ref=Pu1 line=St1 St1 St1 ref=St1
+55 B d=z1x ring=111 ref=1 line=111 ref=1
+55 V d=z1x ring=Pu1 Pu1 Pu1 ref=Pu1 line=St1 St1 St1 ref=St1
+56 B d=z1z ring=111 ref=1 line=111 ref=1
+56 V d=z1z ring=Pu1 Pu1 Pu1 ref=Pu1 line=St1 St1 St1 ref=St1
+57 B d=zx0 ring=xxx ref=x line=xxx ref=x
+57 V d=zx0 ring=PuX PuX PuX ref=PuX line=StX StX StX ref=StX
+58 B d=zx1 ring=xxx ref=x line=xxx ref=x
+58 V d=zx1 ring=PuX PuX PuX ref=PuX line=StX StX StX ref=StX
+59 B d=zxx ring=xxx ref=x line=xxx ref=x
+59 V d=zxx ring=PuX PuX PuX ref=PuX line=StX StX StX ref=StX
+60 B d=zxz ring=xxx ref=x line=xxx ref=x
+60 V d=zxz ring=PuX PuX PuX ref=PuX line=StX StX StX ref=StX
+61 B d=zz0 ring=000 ref=0 line=000 ref=0
+61 V d=zz0 ring=We0 We0 We0 ref=We0 line=Pu0 Pu0 Pu0 ref=Pu0
+62 B d=zz1 ring=111 ref=1 line=111 ref=1
+62 V d=zz1 ring=We1 We1 We1 ref=We1 line=Pu1 Pu1 Pu1 ref=Pu1
+63 B d=zzx ring=xxx ref=x line=xxx ref=x
+63 V d=zzx ring=WeX WeX WeX ref=WeX line=PuX PuX PuX ref=PuX
+64 B d=zzz ring=zzz ref=z line=zzz ref=z
+64 V d=zzz ring=HiZ HiZ HiZ ref=HiZ line=HiZ HiZ HiZ ref=HiZ
+64 B different=0
+top.v:46: $finish called at 65 (1ns)
