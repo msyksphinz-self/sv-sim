@@ -193,7 +193,7 @@ impl Design {
     pub fn expected(&self) -> Result<Option<Expected>, DesignError> {
         let read = |f: &str| -> Result<Option<NormalizedOutput>, DesignError> {
             let p = self.dir.join(f);
-            match fs::read_to_string(&p) {
+            match fs::read(&p) {
                 Ok(t) => Ok(Some(normalize_output(&t))),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(DesignError::Io(p, e)),
@@ -215,7 +215,7 @@ impl Design {
     /// ことを見つけるのと、`order_dependent` の設計で各実行順の出力を照合するのに使う。
     pub fn icarus_expected(&self) -> Result<Option<NormalizedOutput>, DesignError> {
         let p = self.dir.join(EXPECTED_ICARUS);
-        match fs::read_to_string(&p) {
+        match fs::read(&p) {
             Ok(t) => Ok(Some(normalize_output(&t))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(DesignError::Io(p, e)),
@@ -312,7 +312,7 @@ mod tests {
         );
         assert_eq!(
             des.expected().unwrap().unwrap().output().lines,
-            vec!["a".to_owned()]
+            vec![b"a".to_vec()]
         );
         write(&d.join(EXPECTED_SVSIM), "b\n");
         write(
@@ -326,7 +326,7 @@ mod tests {
                 ids,
                 reason,
             } => {
-                assert_eq!(output.lines, vec!["b".to_owned()]);
+                assert_eq!(output.lines, vec![b"b".to_vec()]);
                 assert_eq!(ids, vec!["V-8".to_owned()]);
                 assert_eq!(reason, "Icarus: z");
             }
@@ -336,7 +336,7 @@ mod tests {
         // known_diff があっても Icarus の期待出力は別に読める (M1-T26)
         assert_eq!(
             des.icarus_expected().unwrap().unwrap().lines,
-            vec!["a".to_owned()]
+            vec![b"a".to_vec()]
         );
     }
 

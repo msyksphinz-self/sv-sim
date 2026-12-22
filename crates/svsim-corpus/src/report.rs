@@ -163,6 +163,12 @@ pub struct SubsetSummary {
     pub cases: usize,
     /// 部分集合の ID のうち、今回の結果に無かったものの数 (`--filter` で絞った場合など)。
     pub missing: usize,
+    /// 部分集合の固定の一覧 (`corpus/subsets/`) の件数 (= `cases + missing`)。**合格率の分母はこれ**
+    /// (今回の結果に無いケースも分母に入れる。M2-T4-fix)。
+    pub total: usize,
+    /// 最終判定 (Compare 込み) ごとの件数。全種類 ([`Verdict::FINAL`]) を 0 も含めて出す。`missing` は
+    /// どれにも数えない (合計は `cases`)。M2 の目標 (M2 plan.md §9.2) の分子は `AsExpected`。
+    pub verdicts: BTreeMap<Verdict, usize>,
     /// 段階判定の集計。
     pub stage_verdicts: PerStage<StageVerdictCounts>,
 }
@@ -279,11 +285,18 @@ impl Summary {
         results: &[CaseResult],
     ) {
         let picked: Vec<&CaseResult> = results.iter().filter(|r| ids.contains(&r.id)).collect();
+        let mut verdicts: BTreeMap<Verdict, usize> =
+            Verdict::FINAL.into_iter().map(|v| (v, 0)).collect();
+        for r in &picked {
+            *verdicts.entry(r.verdict).or_default() += 1;
+        }
         self.subsets.insert(
             name.to_string(),
             SubsetSummary {
                 cases: picked.len(),
                 missing: ids.len() - picked.len(),
+                total: ids.len(),
+                verdicts,
                 stage_verdicts: count_stage_verdicts(picked),
             },
         );
@@ -334,6 +347,17 @@ impl Summary {
             out.push(format!(
                 "  subset {name}: {} cases ({} missing)",
                 sub.cases, sub.missing
+            ));
+            let n = |v: Verdict| sub.verdicts.get(&v).copied().unwrap_or(0);
+            let ok = n(Verdict::AsExpected);
+            // 分母は固定の一覧の件数 (cases + missing)
+            out.push(format!(
+                "    verdict: AsExpected {ok}/{} ({:.1}%), Unexpected {}, Undetermined {}, missing {}",
+                sub.total,
+                100.0 * ok as f64 / sub.total.max(1) as f64,
+                n(Verdict::Unexpected),
+                n(Verdict::Undetermined),
+                sub.missing
             ));
             sv_line("  ", &sub.stage_verdicts, &mut out);
         }
@@ -639,6 +663,19 @@ mod tests {
         s.add_subset("m1", &ids, &rs);
         let sub = &s.subsets["m1"];
         assert_eq!((sub.cases, sub.missing), (2, 1));
+        // M2-T4-fix の 4: 最終判定の件数。分母は固定の一覧の件数 (今回の結果に無い zz も数える)
+        assert_eq!(sub.total, 3);
+        assert_eq!(sub.verdicts[&Verdict::AsExpected], 1);
+        assert_eq!(sub.verdicts[&Verdict::Unexpected], 1);
+        assert_eq!(sub.verdicts[&Verdict::Undetermined], 0);
+        assert!(
+            s.lines().contains(
+                &"    verdict: AsExpected 1/3 (33.3%), Unexpected 1, Undetermined 0, missing 1"
+                    .to_string()
+            ),
+            "{:?}",
+            s.lines()
+        );
         assert_eq!(sub.stage_verdicts.parse.as_expected, 1);
         assert_eq!(sub.stage_verdicts.parse.unexpected, 1);
         // JSON の形 (M1 plan.md §8.2)
@@ -650,6 +687,8 @@ mod tests {
             v["subsets"]["m1"]["stage_verdicts"]["parse"]["unexpected"],
             1
         );
+        assert_eq!(v["subsets"]["m1"]["verdicts"]["AsExpected"], 1);
+        assert_eq!(v["subsets"]["m1"]["total"], 3);
         assert_eq!(v["early_fail"][0]["id"], "c06");
         let line = serde_json::to_value(ResultLine::new(&rs[6])).unwrap();
         assert_eq!(line["stage_verdicts"]["preprocess"], "AsExpected");

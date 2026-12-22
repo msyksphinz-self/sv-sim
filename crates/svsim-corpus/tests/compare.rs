@@ -65,6 +65,8 @@ const LIST: &str = "\
 g_ok      normal          ivltests gold=g_ok.gold
 g_bad     normal          ivltests gold=g_bad.gold
 g_norm    normal          ivltests gold=g_norm.gold
+g_time    normal          ivltests gold=g_time.gold
+g_nofin   normal          ivltests gold=g_ok.gold
 un_ok     normal          ivltests unordered=un.gold
 un_bad    normal          ivltests gold=un.gold
 p_ok      normal          ivltests
@@ -99,9 +101,22 @@ fn build() -> (tempfile::TempDir, String) {
         format!("module top; initial begin {body}end endmodule\n")
     };
     let iv = |name: &str| format!("ivtest/ivltests/{name}.v");
-    for n in ["g_ok", "g_bad", "g_norm", "early"] {
+    for n in ["g_ok", "g_bad", "early"] {
         write(&work, &iv(n), &disp(&["a = 1", "PASSED"]));
     }
+    // $finish の行 (§20.2。M2-T4-fix)
+    for n in ["g_norm", "g_time", "g_nofin"] {
+        write(
+            &work,
+            &iv(n),
+            "module top; initial begin $display(\"a = 1\"); $display(\"PASSED\"); $finish; end endmodule\n",
+        );
+    }
+    write(
+        &work,
+        "ivtest/gold/g_time.gold",
+        "a = 1\nPASSED\n./ivltests/g_time.v:1: $finish called at 5 (1s)\n",
+    );
     write(&work, "ivtest/gold/g_ok.gold", "a = 1\nPASSED\n");
     write(&work, "ivtest/gold/g_bad.gold", "a = 2\nPASSED\n");
     // 正規化: Icarus の VCD info と $finish の行、CRLF、最後の改行なし
@@ -272,6 +287,15 @@ fn ivtest_compare_stage() {
         "{msg}"
     );
     assert_eq!(compare_of(&rs, "iv/g_norm"), pass());
+    // M2-T4-fix: $finish の時刻が違う、sv-sim だけが $finish の行を出す (直す前はどちらも Pass)
+    for id in ["iv/g_time", "iv/g_nofin"] {
+        assert_eq!(
+            compare_of(&rs, id),
+            p("Fail", "compare-finish-mismatch"),
+            "{id}"
+        );
+        assert_eq!(record(&rs, id)["verdict"], "Unexpected");
+    }
     // #4 unordered
     assert_eq!(compare_of(&rs, "iv/un_ok"), pass());
     assert_eq!(compare_of(&rs, "iv/un_bad"), p("Fail", "compare-mismatch"));

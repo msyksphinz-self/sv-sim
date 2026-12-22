@@ -25,6 +25,19 @@
 //! (それまでは `$readmemh` の相対パスはプロセスの作業ディレクトリから読む。M1 と同じ)。
 //! `target` が Simulate 以前のケース (sv-tests 等) は M1 と同じく VCD を書かない。
 //!
+//! # 出力の量の上限 (M2-T4-fix)
+//!
+//! ケースごとに、標準出力 ([`MAX_STDOUT_BYTES`]) と VCD ([`MAX_VCD_BYTES`]) の量に上限を付ける
+//! ([`OutputLimits`])。超えた分は捨て (メモリとディスクを使わない)、Simulate の結果は実行の終わり方に
+//! よらず `Fail { category: "output-limit" }` ([`OUTPUT_LIMIT`]) にする。判定はバイト数だけなので決定的。
+//! runtime には出力先から実行を止める手段が無いので、超えた後も燃料か最大時刻までは実行が続く。
+//! 実行時の診断 (標準エラー) は判定に使わないので溜めない。
+//!
+//! # 読むファイルの範囲 (既知の抜け。M2-T13/T18 で塞ぐ)
+//!
+//! `$readmemh`/`$readmemb` は runtime が直接ファイルを開くので、[`CheckoutGuard`] が効かず、チェックアウトの
+//! 外も読める。ファイル名は実行時に決まり、runner から差し替える口が無いので、ここでは塞げない。
+//!
 //! どの runner も [`pipeline`] の中では最初の段階 (Preprocess) が [`SkipMarked`] に包まれていて、UVM の
 //! ケース (`Skipped { reason: "uvm library not available" }`) とアダプタが `Skipped` の印を付けたケース
 //! (ivtest の SV のケース等) は実行しない (パイプラインは `Pass` 以外で止まるので、最初の段階で足りる)。
@@ -82,15 +95,15 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use svsim_common::diag::{DiagSink, Diagnostic};
 use svsim_common::source::{FileOrigin, SourceMap};
 use svsim_corpus::Error;
 use svsim_corpus::compare::{
-    CAT_BAD_SPEC, CAT_GOLD_MISSING, CAT_MISMATCH, CAT_NO_OUTPUT, CAT_NO_PASSED, CAT_OUTPUT_MISSING,
-    CompareSpec, compare_file, compare_gold, has_passed_line,
+    CAT_BAD_SPEC, CAT_GOLD_MISSING, CAT_NO_OUTPUT, CAT_NO_PASSED, CAT_OUTPUT_MISSING, CompareSpec,
+    compare_file, compare_gold, has_passed_line,
 };
 use svsim_corpus::discover::{SkipMarked, TestCase};
 use svsim_corpus::paths::{CheckoutGuard, check_rel_path};
@@ -102,7 +115,7 @@ use svsim_driver::output::one_line;
 use svsim_driver::simulate::{SimRun, VcdSettings, simulate_owned};
 use svsim_preproc::{PreprocOptions, ReadHook};
 use svsim_runtime::vcd::VcdOpener;
-use svsim_runtime::{ExitReason, MemorySink, RuntimeError, SimOptions, SimTime};
+use svsim_runtime::{ExitReason, OutputSink, RtDiag, RuntimeError, SimOptions, SimTime};
 use svsim_syntax::keywords::KeywordVersion;
 use svsim_syntax::lexer::lex_file;
 use svsim_syntax::token::{Punct, TokenKind};
@@ -131,8 +144,8 @@ pub type CompileCache = Arc<Mutex<HashMap<String, CompileOutput>>>;
 
 /// Simulate の runner が Compare の runner に渡すもの (M2-T4)。
 pub struct SimCapture {
-    /// シミュレーションの標準出力。
-    pub stdout: String,
+    /// シミュレーションの標準出力 (バイト列のまま)。
+    pub stdout: Vec<u8>,
     /// ケースの作業ディレクトリ (捨てると消える)。
     pub work: WorkDir,
 }
@@ -141,8 +154,15 @@ pub struct SimCapture {
 /// Simulate が `Pass` のケースだけを入れる。
 pub type CaptureCache = Arc<Mutex<HashMap<String, SimCapture>>>;
 
-/// 入れ物を共有する Elaborate、Simulate、Compare の runner の組。
+/// 入れ物を共有する Elaborate、Simulate、Compare の runner の組 (出力の上限は既定)。
 pub fn compile_runners() -> (CompileRunner, SimulateRunner, CompareRunner) {
+    compile_runners_with(OutputLimits::default())
+}
+
+/// [`compile_runners`] の、出力の上限を指定するもの。
+pub fn compile_runners_with(
+    limits: OutputLimits,
+) -> (CompileRunner, SimulateRunner, CompareRunner) {
     let cache = CompileCache::default();
     let captures = CaptureCache::default();
     (
@@ -153,6 +173,7 @@ pub fn compile_runners() -> (CompileRunner, SimulateRunner, CompareRunner) {
             cache,
             captures: Arc::clone(&captures),
             work: Arc::new(WorkDirs::default()),
+            limits,
         },
         CompareRunner { captures },
     )
@@ -225,17 +246,137 @@ impl Drop for WorkDirs {
     }
 }
 
+/// 標準出力の上限 (バイト) の既定値。2026-12-22 の実測の最大は ivtest の
+/// `pr2138979d` の 157,500 バイト、sv-tests は 375 バイトで、その約 100 倍 (暴走する `br1000` を除く)。
+pub const MAX_STDOUT_BYTES: u64 = 16 << 20;
+/// VCD の上限 (バイト。1 ケースの全ファイルの合計) の既定値。実測の最大は ivtest の
+/// `pr2994193` の 5,758 バイト。M2 の機能でもっと書くケースが動くようになるので、標準出力と同じにする。
+pub const MAX_VCD_BYTES: u64 = 16 << 20;
+
+/// 出力の量が上限を超えたときの `Fail` の分類。
+pub const OUTPUT_LIMIT: &str = "output-limit";
+
+/// 1 ケースの出力の量の上限 (モジュールの doc)。ちょうど上限までは許す。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct OutputLimits {
+    /// 標準出力 (バイト)。
+    pub stdout: u64,
+    /// VCD (バイト)。
+    pub vcd: u64,
+}
+
+impl Default for OutputLimits {
+    fn default() -> Self {
+        OutputLimits {
+            stdout: MAX_STDOUT_BYTES,
+            vcd: MAX_VCD_BYTES,
+        }
+    }
+}
+
+/// 使った量を数えて上限を超えたかを覚えるもの。`Clone` した値は同じ数を共有する。
+#[derive(Clone, Debug)]
+pub struct ByteBudget {
+    limit: u64,
+    used: Arc<AtomicU64>,
+}
+
+impl ByteBudget {
+    /// 上限 `limit` バイト。
+    pub fn new(limit: u64) -> ByteBudget {
+        ByteBudget {
+            limit,
+            used: Arc::default(),
+        }
+    }
+
+    /// `n` バイト使う。これまでの合計が上限以下なら `true`。一度超えたら、以後はずっと `false`。
+    fn take(&self, n: usize) -> bool {
+        let n = u64::try_from(n).unwrap_or(u64::MAX);
+        let before = self.used.load(Ordering::Relaxed);
+        let after = if before > self.limit {
+            before
+        } else {
+            before.saturating_add(n)
+        };
+        self.used.store(after, Ordering::Relaxed);
+        after <= self.limit
+    }
+
+    /// 上限を超えたか。
+    pub fn exceeded(&self) -> bool {
+        self.used.load(Ordering::Relaxed) > self.limit
+    }
+}
+
+/// 標準出力を上限まで溜める出力先。`Clone` した値は同じバッファを共有する。診断は捨てる。
+#[derive(Clone, Debug)]
+struct CappedSink {
+    buf: Arc<Mutex<Vec<u8>>>,
+    budget: ByteBudget,
+}
+
+impl CappedSink {
+    fn new(budget: ByteBudget) -> CappedSink {
+        CappedSink {
+            buf: Arc::default(),
+            budget,
+        }
+    }
+
+    /// 溜めた出力を取り出す。
+    fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.buf.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+}
+
+impl OutputSink for CappedSink {
+    fn write_stdout(&mut self, bytes: &[u8]) {
+        if self.budget.take(bytes.len()) {
+            self.buf
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .extend_from_slice(bytes);
+        }
+    }
+
+    fn diag(&mut self, _: &RtDiag) {}
+}
+
+/// 上限まで書き、超えたらエラーにする [`Write`] (runtime は VCD の書き出しを止める)。
+struct CappedWriter {
+    inner: Box<dyn Write>,
+    budget: ByteBudget,
+}
+
+impl Write for CappedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if !self.budget.take(buf.len()) {
+            return Err(std::io::Error::other("the output limit is exceeded"));
+        }
+        self.inner.write_all(buf)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// VCD を作業ディレクトリに書く [`VcdOpener`] (モジュールの doc)。名前は作業ディレクトリからの相対パスで、
 /// 外に出る名前 (絶対パス、`..` 等。[`check_rel_path`]) は開かない。途中のディレクトリは作る。
+/// 書いた量は `budget` で数え、超えたら書き込みのエラーにする。
 pub struct WorkVcdOpener {
     dir: PathBuf,
+    budget: ByteBudget,
 }
 
 impl WorkVcdOpener {
-    /// `dir` (作業ディレクトリ) に書く。
-    pub fn new(dir: &Path) -> WorkVcdOpener {
+    /// `dir` (作業ディレクトリ) に `budget` の範囲で書く。
+    pub fn new(dir: &Path, budget: ByteBudget) -> WorkVcdOpener {
         WorkVcdOpener {
             dir: dir.to_path_buf(),
+            budget,
         }
     }
 }
@@ -256,7 +397,10 @@ impl VcdOpener for WorkVcdOpener {
             std::fs::create_dir_all(parent)?;
         }
         let f = std::fs::File::create(p)?;
-        Ok(Box::new(std::io::BufWriter::new(f)))
+        Ok(Box::new(CappedWriter {
+            inner: Box::new(std::io::BufWriter::new(f)),
+            budget: self.budget.clone(),
+        }))
     }
 }
 
@@ -334,6 +478,7 @@ pub struct SimulateRunner {
     cache: CompileCache,
     captures: CaptureCache,
     work: Arc<WorkDirs>,
+    limits: OutputLimits,
 }
 
 impl StageRunner for SimulateRunner {
@@ -361,9 +506,13 @@ impl StageRunner for SimulateRunner {
         } else {
             None
         };
+        let stdout_budget = ByteBudget::new(self.limits.stdout);
+        let vcd_budget = ByteBudget::new(self.limits.vcd);
+        let sink = CappedSink::new(stdout_budget.clone());
+        let run_sink = sink.clone();
         let vcd = match &work {
             Some(w) => VcdSettings {
-                opener: Some(Box::new(WorkVcdOpener::new(w.path()))),
+                opener: Some(Box::new(WorkVcdOpener::new(w.path(), vcd_budget.clone()))),
                 ..VcdSettings::default()
             },
             None => VcdSettings::default(),
@@ -375,43 +524,46 @@ impl StageRunner for SimulateRunner {
                     let out = compile(&cfg, CompileStage::Mir);
                     let o = compile_outcome(&out, env);
                     if o != StageOutcome::Pass {
-                        return (o, None);
+                        return Err(o);
                     }
                     out
                 }
             };
-            let sink = MemorySink::new();
             let opts = SimOptions {
                 fuel: SIM_FUEL,
                 max_time: Some(SIM_MAX_TIME),
-                plusargs: plusargs.clone(),
+                plusargs,
                 ..SimOptions::default()
             };
-            match simulate_owned(out, opts, vcd, Box::new(sink.clone())) {
-                Some(run) => (sim_outcome(&run, &sink.stdout_string()), Some(sink)),
-                None => (
-                    StageOutcome::Fail {
-                        category: "no-mir".into(),
-                        message: "no MIR was generated".into(),
-                    },
-                    None,
-                ),
-            }
+            simulate_owned(out, opts, vcd, Box::new(run_sink)).ok_or_else(|| StageOutcome::Fail {
+                category: "no-mir".into(),
+                message: "no MIR was generated".into(),
+            })
         }));
-        let (outcome, sink) = match r {
-            Ok(v) => v,
-            Err(p) => (panic_outcome(&*p), None),
+        let run = match r {
+            Ok(Ok(run)) => run,
+            Ok(Err(o)) => return o,
+            Err(p) => return panic_outcome(&*p),
         };
+        for (what, b) in [("standard output", &stdout_budget), ("VCD", &vcd_budget)] {
+            if b.exceeded() {
+                // 実行がどう終わったかも書く (暴走の原因の手がかり。例: 0 遅延のループの RT0002)
+                let end = match &run.result.reason {
+                    ExitReason::Error(e) => format!("; the run ended with {}: {e}", e.code().0),
+                    _ => String::new(),
+                };
+                return StageOutcome::Fail {
+                    category: OUTPUT_LIMIT.into(),
+                    message: format!("the {what} is larger than {} bytes{end}", b.limit),
+                };
+            }
+        }
+        let stdout = sink.take();
+        let outcome = sim_outcome(&run, &String::from_utf8_lossy(&stdout));
         if outcome == StageOutcome::Pass
-            && let (Some(work), Some(sink)) = (work, sink)
+            && let Some(work) = work
         {
-            lock_captures(&self.captures).insert(
-                case.id.clone(),
-                SimCapture {
-                    stdout: sink.stdout_string(),
-                    work,
-                },
-            );
+            lock_captures(&self.captures).insert(case.id.clone(), SimCapture { stdout, work });
         }
         outcome
     }
@@ -466,18 +618,15 @@ impl StageRunner for CompareRunner {
 
 /// 照合の結果を段階の結果にする。
 fn compare_outcome(spec: &CompareSpec, cap: &SimCapture, env: &RunEnv) -> StageOutcome {
-    let read_expected = |rel: &str| -> Result<String, StageOutcome> {
+    let read_expected = |rel: &str| -> Result<Vec<u8>, StageOutcome> {
         let guard = CheckoutGuard::new(&env.checkout_dir).map_err(|e| checkout_missing(&e, env))?;
-        guard
-            .read(Path::new(rel))
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .map_err(|e| StageOutcome::Fail {
-                category: CAT_GOLD_MISSING.into(),
-                message: strip_checkout(&e.to_string(), env),
-            })
+        guard.read(Path::new(rel)).map_err(|e| StageOutcome::Fail {
+            category: CAT_GOLD_MISSING.into(),
+            message: strip_checkout(&e.to_string(), env),
+        })
     };
     let mismatch = |m: svsim_corpus::compare::Mismatch| StageOutcome::Fail {
-        category: CAT_MISMATCH.into(),
+        category: m.category().into(),
         message: m.to_string(),
     };
     match spec {
@@ -513,8 +662,7 @@ fn compare_outcome(spec: &CompareSpec, cap: &SimCapture, env: &RunEnv) -> StageO
                     message: format!("the simulation did not write `{output}`"),
                 };
             };
-            compare_file(&g, &String::from_utf8_lossy(&actual), *skip)
-                .map_or(StageOutcome::Pass, mismatch)
+            compare_file(&g, &actual, *skip).map_or(StageOutcome::Pass, mismatch)
         }
         CompareSpec::Passed => {
             if has_passed_line(&cap.stdout) {
@@ -523,7 +671,7 @@ fn compare_outcome(spec: &CompareSpec, cap: &SimCapture, env: &RunEnv) -> StageO
                 // 行数と最後の行はツールの行 ($finish called at 等) を除いて数える
                 let n = svsim_difftest::normalize::normalize_output(&cap.stdout);
                 let lines = n.lines.len();
-                let last = n.lines.last().map_or("", String::as_str);
+                let last = String::from_utf8_lossy(n.lines.last().map_or(&[], Vec::as_slice));
                 StageOutcome::Fail {
                     category: CAT_NO_PASSED.into(),
                     message: format!(
@@ -1266,6 +1414,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
+    use svsim_corpus::compare::{CAT_END_MISMATCH, CAT_MISMATCH, CAT_NOTHING_COMPARED};
     use svsim_corpus::discover::Expectation;
     use svsim_corpus::stage::UVM_SKIP_REASON;
 
@@ -2009,7 +2158,10 @@ mod tests {
                 "x = 3\r\nPASSED\r\ntop.v:1: $finish called at 0 (1s)\n",
             ),
             ("gold/pass-bad.gold", "x = 4\nPASSED\n"),
-            ("gold/pass-unord.gold", "PASSED\nx = 3\n"),
+            (
+                "gold/pass-unord.gold",
+                "PASSED\nx = 3\ntop.v:1: $finish called at 0 (1s)\n",
+            ),
             ("gold/vcd-any.vcd", "anything\n"),
         ]);
         let (el, sim, cmp) = compile_runners();
@@ -2103,6 +2255,114 @@ mod tests {
         );
     }
 
+    // M2-T4-fix の 1、2、5 (§20.2): Icarus のゴールドとの $finish の時刻・有無、バイト、1 行も比べない diff=。
+    // 直す前はどれも Pass になった。時刻は設計全体の精度の刻み (§3.14.3)
+    #[test]
+    fn compare_runner_is_strict() {
+        let (d, env) = setup(&[
+            (
+                "f.v",
+                "`timescale 1ns/1ps\nmodule top; initial begin $display(\"a\"); #25 $finish; end endmodule\n",
+            ),
+            (
+                "f0.v",
+                "module top; initial begin $display(\"a\"); $finish(0); end endmodule\n",
+            ),
+            (
+                "vcd.v",
+                "module top; reg a; initial begin $dumpfile(\"t.vcd\"); $dumpvars(0, top); a = 0; end endmodule\n",
+            ),
+            (
+                "byte.v",
+                "module top; initial $display(\"%c\", 8'hfe); endmodule\n",
+            ),
+            ("g/ok", "a\nf.v:2: $finish called at 25000 (1ps)\n"),
+            ("g/ns", "a\nf.v:2: $finish called at 25 (1ns)\n"),
+            ("g/none", "a\n"),
+            ("g/any", "x\n"),
+        ]);
+        std::fs::write(d.path().join("g/byte"), b"\xff\n").unwrap();
+        std::fs::write(d.path().join("g/byte-ok"), b"\xfe\n").unwrap();
+        let (el, sim, cmp) = compile_runners();
+        let run = |f: &str, spec: CompareSpec| {
+            let c = compare_case(f, spec);
+            assert_eq!(el.run(&c, &env), StageOutcome::Pass, "{f}");
+            assert_eq!(sim.run(&c, &env), StageOutcome::Pass, "{f}");
+            outcome_kind(&cmp.run(&c, &env)).1
+        };
+        let gold = |g: &str| CompareSpec::Gold {
+            gold: g.into(),
+            unordered: false,
+        };
+        assert_eq!(run("f.v", gold("g/ok")), "");
+        assert_eq!(run("f.v", gold("g/ns")), CAT_END_MISMATCH);
+        assert_eq!(run("f.v", gold("g/none")), CAT_END_MISMATCH);
+        assert_eq!(run("f0.v", gold("g/none")), "");
+        assert_eq!(run("f0.v", gold("g/ok")), CAT_END_MISMATCH);
+        assert_eq!(run("byte.v", gold("g/byte")), CAT_MISMATCH);
+        assert_eq!(run("byte.v", gold("g/byte-ok")), "");
+        let file = CompareSpec::File {
+            output: "t.vcd".into(),
+            gold: Some("g/any".into()),
+            skip: 10_000,
+        };
+        assert_eq!(run("vcd.v", file), CAT_NOTHING_COMPARED);
+    }
+
+    // M2-T4-fix の 3: 標準出力と VCD の上限。直す前は上限が無く Pass (または燃料切れまで溜め続けた)
+    #[test]
+    fn output_limits() {
+        let (_d, env) = setup(&[
+            (
+                "out.v",
+                "module top; initial begin repeat (10) $display(\"123456789\"); $display(\"PASSED\"); end endmodule\n",
+            ),
+            (
+                "loop.v",
+                "module top; initial forever #(41'h100_0000_0000) $display(\"123456789\"); endmodule\n",
+            ),
+            (
+                "vcd.v",
+                "module top; reg [31:0] a; initial begin $dumpfile(\"t.vcd\"); $dumpvars(0, top); a = 0; repeat (1000) #1 a = a + 1; $display(\"PASSED\"); end endmodule\n",
+            ),
+        ]);
+        let go = |f: &str, stdout: u64, vcd: u64| {
+            let (el, sim, _cmp) = compile_runners_with(OutputLimits { stdout, vcd });
+            let c = compare_case(f, CompareSpec::Passed);
+            assert_eq!(el.run(&c, &env), StageOutcome::Pass);
+            let o = sim.run(&c, &env);
+            let kept = lock_captures(&sim.captures).len();
+            assert_eq!(kept, usize::from(o == StageOutcome::Pass), "{f}");
+            o
+        };
+        let limit = |what: &str, n: u64| StageOutcome::Fail {
+            category: OUTPUT_LIMIT.into(),
+            message: format!("the {what} is larger than {n} bytes"),
+        };
+        // 10 * 10 + 7 = 107 バイト。ちょうど上限なら合格
+        assert_eq!(go("out.v", 107, 0), StageOutcome::Pass);
+        assert_eq!(go("out.v", 106, 0), limit("standard output", 106));
+        assert_eq!(go("vcd.v", 100, 1 << 20), StageOutcome::Pass);
+        assert_eq!(go("vcd.v", 100, 2000), limit("VCD", 2000));
+        // 終わらないケース (2^40 ごとに表示して最大時刻に達する): 上限を超えていれば Timeout より優先する
+        assert_eq!(go("loop.v", 1 << 20, 0), StageOutcome::Timeout);
+        assert_eq!(go("loop.v", 1000, 0), limit("standard output", 1000));
+    }
+
+    // 上限を超えた後は溜めない (後の短い出力も捨てる)
+    #[test]
+    fn capped_sink_stops_at_the_limit() {
+        let b = ByteBudget::new(5);
+        let mut s = CappedSink::new(b.clone());
+        s.write_stdout(b"123");
+        s.write_stdout(b"45");
+        assert!(!b.exceeded());
+        s.write_stdout(b"678");
+        s.write_stdout(b"");
+        assert!(b.exceeded());
+        assert_eq!(s.take(), b"12345");
+    }
+
     // M2-T4 (TC54 #9): ケースごとの作業ディレクトリ。Simulate が Pass でなければすぐ消え、Compare の後も消える
     #[test]
     fn work_dirs_are_per_case_and_removed() {
@@ -2155,7 +2415,7 @@ mod tests {
     #[test]
     fn work_vcd_opener_stays_inside() {
         let d = tempfile::tempdir().unwrap();
-        let mut o = WorkVcdOpener::new(d.path());
+        let mut o = WorkVcdOpener::new(d.path(), ByteBudget::new(100));
         assert!(o.open("a/b.vcd").is_ok());
         assert!(d.path().join("a/b.vcd").is_file());
         for bad in ["../x.vcd", "/tmp/x.vcd", "a/../../x.vcd", ""] {

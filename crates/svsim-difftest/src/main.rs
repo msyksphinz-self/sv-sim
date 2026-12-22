@@ -5,13 +5,14 @@
 //!   [--iverilog CMD] [--vvp CMD] [--generation G]`: Icarus で期待出力を作る
 //!   ([`svsim_difftest::icarus`])。golden で失敗した設計があれば終了コード 1。
 //!   `--iverilog`/`--vvp` の既定は環境変数 `IVERILOG`/`VVP`、それも無ければ `iverilog`/`vvp`。
-//! - `normalize FILE`: 正規化した出力を表示する (§9.3)。
+//! - `normalize FILE`: 正規化した出力を表示する (§9.3)。取り出した `$finish`/`$stop` の列は標準エラーに出す。
 //! - `compare-vcd EXPECTED ACTUAL`: 2 つの VCD を比べる。違えば終了コード 1。
 //!
 //! 終了コード: 0 = 成功、1 = 失敗、2 = 使い方の誤り。
 
 #![forbid(unsafe_code)]
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -204,13 +205,22 @@ fn cmd_normalize(args: &[String]) -> ExitCode {
     let [file] = args else {
         return usage_error("normalize takes one FILE");
     };
-    match read(file) {
-        Ok(t) => {
-            print!("{}", normalize_output(&t).to_text());
-            ExitCode::SUCCESS
+    let text = match std::fs::read(file) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("svsim-difftest: {file}: {e}");
+            return ExitCode::from(1);
         }
-        Err(c) => c,
+    };
+    let n = normalize_output(&text);
+    if let Err(e) = std::io::stdout().write_all(&n.to_bytes()) {
+        eprintln!("svsim-difftest: {e}");
+        return ExitCode::from(1);
     }
+    for end in &n.ends {
+        eprintln!("{end}");
+    }
+    ExitCode::SUCCESS
 }
 
 fn cmd_compare_vcd(args: &[String]) -> ExitCode {

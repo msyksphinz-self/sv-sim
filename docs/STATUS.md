@@ -107,7 +107,7 @@
 | M2-T8 | elab のドライバ表 v2 (波3) — レビュー済み、修正後承認 | implementer | done |
 | M2-T8-fix | T8 のレビュー指摘 (ガードの見逃し、EL0016 の誤検出、幅の違う接続の既定、二次の計算量) | implementer | doing |
 | M2-T4 | ivtest の Compare 段階と基準計測 B0 (波1) — レビュー済み、修正後承認 | implementer | done |
-| M2-T4-fix | Compare の甘さの修正 ($finish の時刻、バイト比較、出力の上限) と B0 の再計測 | implementer | doing |
+| M2-T4-fix | Compare の甘さの修正 ($finish の時刻、バイト比較、出力の上限) と B0 の再計測 | implementer | done |
 | M2-T5 | sema の M2a 部分 (波1、M2-T5-fix 済み) | implementer | done |
 
 ## 決定事項ログ
@@ -303,6 +303,8 @@
 | 2026-12-22 | M2-T8 のレビュー | 修正後承認 (blocker 0、major 3)。NetClass はランダムな階層 6 万件で参照モデルと全件一致。**決定**: (1) M-1 は案 (a): T14a でメンバ 2 個以上の class をすべて複数メンバの単位にし、`PortLinkKind::Alias` の PortConn を作らない (§4.2 の条件 5 をポートの向きによらず適用)。T14a はこの配線と同時に `unresolved_nets` を外す。(2) 幅の違う**入力・出力**の接続は既定を `Conn` (M1 と同じ拡張) にし、VCS の ce89 が z なら条件を外す (`inout` は下位だけの別名のまま)。(3) 同じ型のネットをつなぎ、外側に遅延 (trireg の電荷強度も) が無く内側にあれば内側のものを使う (暫定、VCS 確認 V-122)。(4) `m[i]` のように先頭の添字が変数の書き込みと連続ドライバの重なりは、最長の静的接頭辞 (§11.5.3) が変数全体なので EL0016 で正しい (M1 では動いていた) | マネージャ |
 | 2026-12-22 | M2-T10 | 取り込み。PERF-1 (counter_1m) は揺れの範囲 (命令数 +2%)。**trireg の規則を再訂正 (plan v1.5)**: 曖昧な駆動は「駆動の両端 (HiZ を除く) と電荷の hull」。前の決定 comb(d, c) は trireg (large) を weak で曖昧に駆動すると 4 値まで変わり §6.6.4 (駆動中は駆動の値) に反する。エージェントの判断を了承: 連続代入の遅延の規則は書き込む葉の幅で選ぶ、強度だけの変化もネットの遅延の対象、減衰 0 は即 x、減衰の起点はドライバが切れた時刻、曖昧な駆動は減衰を取り消す (いずれも V-84/V-99/V-100 の範囲で暫定)。**T14a が守る MIR の条件**: プロセス・ゲートの枠は InitAction で「駆動するビットは X、ほかは Z」、定数の枠・強度の面・メンバの初期値は runtime が作る (面の領域の確保だけ)、trireg・supply* は Strength (ネットの遅延があり tri0/tri1 か force の対象の単位も Strength を推奨)、`trireg #(r,f,decay)` の 3 番目は NetUnit.decay に入れ DelaySpec.turnoff は None、proc_insts は連続代入・ポート接続を先に並べる。**T11/T12 への引き渡し**: ゲートは net::gate::{eval, commit}、網は net::switch::solve、上書きは override::*、thread::{spawn_detached, kill_thread} がスタブ (RT0010) | マネージャ |
 | 2026-12-22 | M2-T3a-fix | 取り込み。検証器に、単位のビットへの直接の書き込み、枠・単位・タップの整合、枠の局所番号の使い方、force の対象、強度の面の重なり、trireg の形式の検査を追加。4 万要素の検証 3.06 s → 48 ms。指示より厳しい 3 点 (手続きの Store/NBA も単位のビットに直接書けない、Strength 形式の枠に 4 値の書き手は不可、上書きの対象の種類を全インスタンスで確認) を了承。**T14a への申し送り**: 規則 (5) の `SlotEntry.off` に配列の先頭を入れる誤りは検証器では見つからないので、T14a のゴールドで確かめる。単位の無いネットに直接のドライバが 2 つ以上ある形も検証器は見ない | マネージャ |
+| 2026-12-22 | 誤り | マネージャの誤り: 61a77aa を runtime のテスト 24 件が失敗したままプッシュした (T10 のテスト用の MIR が、T3a-fix の厳しくなった検証器に合っていなかった。終了コードを確かめずに進めた)。次のコミットで修正。以後は全検査の終了コードが 0 のときだけコミット・プッシュする | マネージャ |
+| 2026-12-22 | M2-T4-fix | 取り込み。Compare が `$finish`/`$stop` の種類と時刻も比べるようになった。B0 の件数は不変 (AsExpected 1088 / Unexpected 101 / Undetermined 580)、見かけの合格は 0 件。HEAD で Unexpected になった 11 件は Icarus の独自の受け入れ (V-123)。残り: (1) `should_fail` のケースで panic・output-limit・workdir-failed が AsExpected になる → 失敗扱いに直す (該当 0 件)、(2) br1000 の無限ループの調査、(3) `$readmemh` の閉じ込めは T13/T18 | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
