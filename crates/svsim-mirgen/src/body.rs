@@ -32,7 +32,8 @@ use svsim_elab::{ElabDesign, SiteKey, Specialization, TypedModule};
 use svsim_mir::{
     ArgRange, AutoId, AutoInfo, Block, BlockId, Body, CodeRef, FRAME_HEADER_WORDS, FrameBuilder,
     FrameClasses, FuncId, FuncKind, InstLoc, Lifetime, LocalSigId, MirDesign, MirScopeId,
-    MirSpecId, Operand, ProcId, ProcKind, SmallArgs, TempId, TempInfo, Terminator, VType,
+    MirSpecId, Operand, OverrideSiteId, ProcId, ProcKind, SmallArgs, TempId, TempInfo, Terminator,
+    VType,
 };
 use svsim_sema::hir::{DeclId, DeclKind, ExprId, ModuleDef, StmtId, StmtKind, SubrId};
 
@@ -304,13 +305,29 @@ impl<'a> Src<'a> {
 // 本体 1 個の文脈
 // ---------------------------------------------------------------------------------------------
 
-/// 後で作る fork の子 (§9.3.2)。
+/// 後で作る本体の元。
+#[derive(Clone, Copy, Debug)]
+pub enum JobKind {
+    /// fork の子の文 (§9.3.2)。
+    Fork(StmtId),
+    /// `force`/`assign` の右辺の追従 (§10.6)。
+    Follow {
+        /// 上書きの位置。
+        site: OverrideSiteId,
+        /// 右辺。
+        rhs: ExprId,
+        /// 書く値の型。
+        ty: VType,
+    },
+}
+
+/// 後で作る fork の子と、上書きの追従の本体。
 #[derive(Clone, Debug)]
 pub struct Job {
     /// 子のプロセス (枠は確保済み)。
     pub proc: ProcId,
-    /// 子の文。
-    pub stmt: StmtId,
+    /// 本体の元。
+    pub kind: JobKind,
     /// 特殊化。
     pub spec: MirSpecId,
     /// 子から見た親の automatic 変数の段数 (親が automatic のサブルーチンなら 1 以上)。
@@ -327,7 +344,7 @@ pub struct Lw<'a, 'g> {
     pub classes: &'g mut FrameClasses,
     /// 診断。
     pub diags: &'g mut DiagSink,
-    /// 後で作る fork の子。
+    /// 後で作る本体 (fork の子、上書きの追従)。
     pub jobs: &'g mut Vec<Job>,
     /// 既定の出どころ。
     pub src: Src<'a>,
@@ -544,6 +561,11 @@ pub fn generate_bodies(g: &mut Generated, elab: &ElabDesign, diags: &mut DiagSin
                 crate::stmt::port_conn(&mut lw, pc, cm, csp, &drives[pid]);
                 Terminator::WaitStatic
             }
+            ProcSource::GateInput { gate, term } => {
+                let e = m.gates[*gate as usize].terminals[*term as usize];
+                crate::stmt::gate_input(&mut lw, e, &drives[pid]);
+                Terminator::WaitStatic
+            }
         };
         install_proc(lw, pid, default);
     }
@@ -600,7 +622,7 @@ pub fn generate_bodies(g: &mut Generated, elab: &ElabDesign, diags: &mut DiagSin
         install_func(lw, fid, Terminator::Return);
     }
 
-    // ---- fork の子 (作業の列。子の中の fork も同じ列に積まれる) ----
+    // ---- fork の子と上書きの追従 (作業の列。子の中の fork なども同じ列に積まれる) ----
     let mut k = 0;
     while k < jobs.len() {
         let job = jobs[k].clone();
@@ -637,8 +659,17 @@ pub fn generate_bodies(g: &mut Generated, elab: &ElabDesign, diags: &mut DiagSin
             in_sysargs: false,
             spec: job.spec,
         };
-        crate::stmt::lower_stmt(&mut lw, job.stmt);
-        install_proc(lw, job.proc, Terminator::Halt);
+        let default = match job.kind {
+            JobKind::Fork(stmt) => {
+                crate::stmt::lower_stmt(&mut lw, stmt);
+                Terminator::Halt
+            }
+            JobKind::Follow { site, rhs, ty } => {
+                crate::overrides::follow_body(&mut lw, site, rhs, ty);
+                Terminator::Jump(lw.b.entry())
+            }
+        };
+        install_proc(lw, job.proc, default);
     }
 }
 
@@ -702,27 +733,53 @@ fn install_func(lw: Lw<'_, '_>, fid: FuncId, default: Terminator) {
     d.funcs[fid].body = body;
 }
 
-/// fork の子のプロセスの枠を確保する (本体は後で [`Job`] から作る)。
-pub(crate) fn reserve_fork_child(lw: &mut Lw<'_, '_>, stmt: StmtId, scope: MirScopeId) -> ProcId {
-    let span = lw.src.m.stmts[stmt].span;
+/// 後で作るプロセスの枠を確保する。
+fn reserve_proc(lw: &mut Lw<'_, '_>, kind: ProcKind, scope: MirScopeId, span: Span) -> ProcId {
     let mut classes_tmp = FrameClasses::new();
-    let stub = BodyBuilder::new(IndexVec::new(), FrameBuilder::new(), lw.b.span)
+    let body = BodyBuilder::new(IndexVec::new(), FrameBuilder::new(), lw.b.span)
         .finish(Terminator::Halt, &mut classes_tmp)
         .0;
     let pid = lw.d.procs.push(svsim_mir::Proc {
-        kind: ProcKind::ForkChild { parent: lw.code },
+        kind,
         spec: lw.spec,
         scope,
-        body: stub,
+        body,
         span,
     });
     lw.d.specs[lw.spec].procs.push(pid);
+    pid
+}
+
+/// fork の子のプロセスの枠を確保する (本体は後で [`Job`] から作る)。
+pub(crate) fn reserve_fork_child(lw: &mut Lw<'_, '_>, stmt: StmtId, scope: MirScopeId) -> ProcId {
+    let span = lw.src.m.stmts[stmt].span;
+    let pid = reserve_proc(lw, ProcKind::ForkChild { parent: lw.code }, scope, span);
     lw.jobs.push(Job {
         proc: pid,
-        stmt,
+        kind: JobKind::Fork(stmt),
         spec: lw.spec,
         up: lw.up.saturating_add(u8::from(lw.subr.is_some())),
         subr: lw.subr,
+    });
+    pid
+}
+
+/// 上書きの右辺の追従の本体の枠を確保する (本体は後で [`Job`] から作る)。右辺は automatic 変数を読まない
+/// (sema の `SM0031`) ので、親のフレームは要らない。
+pub(crate) fn reserve_follower(
+    lw: &mut Lw<'_, '_>,
+    site: OverrideSiteId,
+    rhs: ExprId,
+    ty: VType,
+) -> ProcId {
+    let (scope, span) = (lw.scope, lw.b.span);
+    let pid = reserve_proc(lw, ProcKind::Override { site }, scope, span);
+    lw.jobs.push(Job {
+        proc: pid,
+        kind: JobKind::Follow { site, rhs, ty },
+        spec: lw.spec,
+        up: 0,
+        subr: None,
     });
     pid
 }

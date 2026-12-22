@@ -17,6 +17,7 @@
 //!   評価。§10.4.2、R-27)。代入内遅延 (§9.4.5) は「右辺を一時値に → `Delay` → 書く」、ノンブロッキングなら
 //!   `ScheduleNba { delay }`。ブロッキングの代入内イベント制御は「右辺を一時値に → イベント制御 → 書く」
 //!   (N-11。ノンブロッキングの代入内イベント制御は sema が `UN0210`)。
+//! - 手続き的連続代入 (§10.6): `overrides.rs`。
 //!
 //! [`Job`]: crate::body::Job
 
@@ -336,8 +337,8 @@ fn stmt(lw: &mut Lw<'_, '_>, s: StmtId, work: &mut Vec<SW>) {
                 let _ = expr(lw, src, r);
             }
         }
-        // 手続き的連続代入は M2-T14b で下ろす。それまでは design.rs の一時的なガード (UN0499) が先に止める。
-        StmtKind::ProcCont { .. } | StmtKind::ProcContEnd { .. } => {}
+        StmtKind::ProcCont { kind, lhs, rhs } => crate::overrides::start(lw, *kind, *lhs, *rhs),
+        StmtKind::ProcContEnd { kind, target } => crate::overrides::end(lw, *kind, *target),
     }
 }
 
@@ -548,6 +549,21 @@ pub fn net_decl_assign(lw: &mut Lw<'_, '_>, decl: DeclId, drives: &[DriveLeaf]) 
     // 宣言の遅延は副作用の無い定数 (sema の `UN0222`) なので、右辺の値を固定しなくてよい。
     let delay = drive_delay(lw, net_decl_assign_delay(src.m, decl).as_ref());
     drive(lw, &lv, v, delay);
+}
+
+/// ゲートの入力の端子の式を隠れたネットに写す連続代入の本体 (§28.3、M2 plan.md §4.10)。使うのは最下位ビットだけ。
+pub fn gate_input(lw: &mut Lw<'_, '_>, e: ExprId, drives: &[DriveLeaf]) {
+    let src = lw.src;
+    let (Some(r), &[DriveLeaf::Slot(slot)]) = (src.typed.root(e), drives) else {
+        return;
+    };
+    let v = expr(lw, src, r);
+    let v = coerce(lw, v, ty_of(src, r), VType::LOGIC1);
+    lw.b.push(Inst::Store {
+        dst: svsim_mir::SigPlace::whole(slot),
+        src: v,
+        driver: None,
+    });
 }
 
 /// 変数宣言の初期化子の関数の本体 (§6.8、§5.5。`InitAction::Run`)。

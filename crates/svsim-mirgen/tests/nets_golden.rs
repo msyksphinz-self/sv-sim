@@ -1,12 +1,13 @@
 //! 解決単位を作る/作らないのゴールド (M2-TC40、M2 plan.md §4.2、CR-10) と、局所番号の規則 (5) (M2-TC41、
-//! §4.3)。TC40 の 8・10・11・14 (ゲート・`tran`・`force`) は M2-T14b。
+//! §4.3)。TC40 の 10 (`tran`) は M2-T14b の残り。
 
 mod design_util;
 
 use design_util::*;
 use svsim_common::Idx;
 use svsim_mir::{
-    BitSel, InitAction, Inst, InstId, LocalSigId, ResKind, ResMode, SlotFormat, StoreKind,
+    BitSel, DelaySpec, GateOut, InitAction, Inst, InstId, LocalSigId, ResKind, ResMode, SlotFormat,
+    StoreKind,
 };
 
 /// 単位・枠の要約: `種別 解き方 [信号[要素][先頭のビット +: 幅]] 枠:枠の先頭のビット[>単位のビット+:幅] 遅延`
@@ -501,4 +502,108 @@ fn slot_initial_values_are_shared() {
     };
     n(1);
     n(20);
+}
+
+/// ゲートの要約: `種類 出力... <- 入力...`。端子は `名前[要素].ビット` で、枠なら `>d番号`、強度付きの読みは `!`。
+fn gates(g: &Gen) -> Vec<String> {
+    let d = g.d();
+    let n = &d.nets;
+    n.gates
+        .indices()
+        .map(|k| {
+            let pin = |p: &svsim_mir::GatePin| {
+                let e = p.elem.map(|e| format!("[{e}]")).unwrap_or_default();
+                let o = match p.out {
+                    Some(GateOut::Slot(s)) => format!(">d{}", s.as_u32()),
+                    _ => String::new(),
+                };
+                let r = if p.reads_strength { "!" } else { "" };
+                format!("{}{e}.{}{o}{r}", g.s(d.signals[p.sig].name), p.bit)
+            };
+            let (outs, ins): (Vec<_>, Vec<_>) = n.pins(k).iter().partition(|p| p.out.is_some());
+            let list =
+                |v: Vec<&svsim_mir::GatePin>| v.into_iter().map(pin).collect::<Vec<_>>().join(" ");
+            format!("{} {} <- {}", n.gates[k].kind.name(), list(outs), list(ins))
+        })
+        .collect()
+}
+
+/// TC40 の 14 (§4.2、§4.10): 既定の強度の n 入力ゲートと buf/not は、ドライバが 1 つなら直接書く。0 の遅延は無いのと
+/// 同じ (m-9)。
+#[test]
+fn plain_gates_write_directly() {
+    let g = check("wire y; and #0 g(y, a, b);", &[]);
+    assert_eq!(gates(&g), ["and y.0 <- a.0 b.0"]);
+    let n = &g.d().nets;
+    assert_eq!(n.gates.iter().next().unwrap().delay, None);
+    assert_eq!(n.gate_sens.get(g.sig("top", "a")).len(), 1);
+    assert!(n.gate_sens.get(g.sig("top", "y")).is_empty());
+    assert!(n.gate_strength_sens.is_empty());
+    let g = check("wire [3:0] y; not #(2, 3) (y[1], y[3], p[5]);", &[]);
+    assert_eq!(gates(&g), ["not y.1 y.3 <- p.5"]);
+    let d = g.d().nets.gates.iter().next().unwrap().delay;
+    let want = DelaySpec {
+        rise: 2,
+        fall: 3,
+        turnoff: None,
+    };
+    assert_eq!(d, Some(want));
+}
+
+/// TC40 の 8 (§4.2 の 3、V-120): z/L/H を出しうるゲートは 1 つでも強度の枠 (1 ビット) に書く。既定でない強度の
+/// ゲートは 4 値の枠。
+#[test]
+fn gates_with_driver_slots() {
+    let g = check(
+        "wire [7:0] w; wire d, e; bufif1 (w[3], d, e);",
+        &["Wire Strength w[3+:1] <- d0:0"],
+    );
+    assert_eq!(gates(&g), ["bufif1 w.3>d0 <- d.0 e.0"]);
+    let s = g.d().nets.slots.iter().next().unwrap();
+    assert_eq!((s.format, s.bit_lo), (SlotFormat::Strength, 3));
+    assert_eq!(g.d().signals[s.sig].ty.width(), Some(1));
+    let g = check(
+        "wire w; and (pull0, weak1) (w, a, b);",
+        &["Wire Strength w[0+:1] <- d0:0"],
+    );
+    let s = g.d().nets.slots.iter().next().unwrap();
+    assert_eq!(s.format, SlotFormat::Value4);
+    // MOS のデータは強度付きで読む (R-2)。
+    let g = check(
+        "wire w, t; pullup (t); cmos (w, t, a, b);",
+        &[
+            "Wire Strength w[0+:1] <- d0:0",
+            "Wire Strength t[0+:1] <- c1:0",
+        ],
+    );
+    assert_eq!(gates(&g), ["cmos w.0>d0 <- t.0! a.0 b.0"]);
+    assert_eq!(
+        g.d().nets.gate_strength_sens.get(g.sig("top", "t")).len(),
+        1
+    );
+    // 同じネットの 2 つの出力 (§28.5)。
+    let g = check(
+        "wire w; buf (w, w, a);",
+        &["Wire Res4(Strong) w[0+:1] <- d0:0 d1:0"],
+    );
+    assert_eq!(gates(&g), ["buf w.0>d0 w.0>d1 <- a.0"]);
+}
+
+/// §4.10、規則 (6): 入力の式は隠れたネット、定数は値ごとに 1 つ。出力が範囲外だけのゲートは作らない (§11.5.1)。
+#[test]
+fn hidden_gate_inputs() {
+    let g = check(
+        "wire [1:0] y; and (y[0], a & b, 1'b1, c), (y[1], 1'b1, {a, b}); buf (y[2], a);",
+        &[],
+    );
+    assert_eq!(
+        gates(&g),
+        [
+            "and y.0 <- $gate0$in1.0 $const1.0 c.0",
+            "and y.1 <- $const1.0 b.0"
+        ]
+    );
+    let hidden = g.d().signals.iter();
+    let hidden = hidden.filter(|s| s.kind == svsim_mir::SignalKind::Hidden);
+    assert_eq!(hidden.count(), 2);
 }

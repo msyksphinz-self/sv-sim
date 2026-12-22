@@ -4,5 +4,3 @@
 top = "top"
 description = "procedural continuous assign/deassign: procedural writes ignored and RHS followed while assigned, force overrides and release returns to the assign value, deassign keeps the value, re-assign, double deassign, D flip-flop with asynchronous clear/preset"
 covers = ["m2a-req-14", "assign-deassign", "force-over-assign", "dff-async-clear-preset"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

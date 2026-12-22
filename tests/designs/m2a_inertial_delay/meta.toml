@@ -6,7 +6,5 @@
 top = "top"
 description = "inertial delay: pulses shorter than the delay are filtered (buf #4, assign #4), two cascaded delayed continuous assigns, re-evaluation to the pending value keeps the schedule (assign #5, or #5), cancellation, vector rise/fall/turnoff delay selection; $monitor output"
 covers = ["m2a-req-12", "inertial-delay", "continuous-assign-delay", "gate-delay", "vector-delay", "monitor"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
 known_diff = ["V-99"]
 known_diff_reason = "A vector continuous assignment whose new value contains x (s = 4'b0x01 at time 130): Icarus 12 uses the fall delay (133); sv-sim uses the rise delay for any change that is neither to zero nor to z (IEEE 1800-2023 §10.3.3, docs/milestones/M2/plan.md §4.11), so 132. To be settled by V-99. All other lines are identical"
-svsim_pending = "M2a"

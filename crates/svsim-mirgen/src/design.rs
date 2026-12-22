@@ -40,23 +40,27 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use svsim_common::diag::{DiagCode, DiagSink, Diagnostic, Label};
 use svsim_common::source::Span;
-use svsim_common::{ArenaLayoutBuilder, Idx, IndexVec, Interner};
+use svsim_common::{ArenaLayoutBuilder, Idx, IndexVec, Interner, Symbol};
 use svsim_elab::{ElabDesign, HierTarget, NetDecl, SiteKey, SiteKind, Specialization, TypedModule};
+use svsim_logic::{Logic, LogicVec};
 use svsim_mir::{
     AutoId, AutoInfo, Block, Body, ConstPool, DebugInfo, DrivePosId, DriveTable, DriverId,
     DriverInfo, DriverKind, EdgeFilter, FrameBuilder, FrameClasses, Func, FuncId, FuncKind,
     InitAction, InstId, InstInfo, InstTarget, Lifetime, LocalSigId, MirDesign, MirScopeId,
     MirSpecId, ParamDir, ParamInfo, ParamPlace, Proc, ProcId, ProcInst, ProcInstId, ProcKind,
     ScopeInfo, ScopeKind, ScopeRef, SensId, SensItem, SensList, SigRef, SignalAlias, SignalId,
-    SignalInfo, SignalKind, SlotEntry, SpecInfo, StaticSensTable, StoreKind, Terminator,
+    SignalInfo, SignalKind, SlotEntry, SpecInfo, StaticSensTable, Storage, StoreKind, Terminator,
+    VType,
 };
 use svsim_sema::hir::{self, DeclId, ModuleDef, PortDir, StmtKind, SubrId, SubrKind};
 use svsim_sema::typeck::TExprId;
 
 use crate::codes;
+use crate::gates::{self, PinSrc};
 use crate::init::{InitEval, fill_of, fold_init, intern_const};
 use crate::layout::{LayoutFail, alloc_storage, signal_kind_of, var_decl_of};
 use crate::nets::{self, DriveIndex, DriveSrc};
+use crate::overrides;
 use crate::ports::{PortAction, PortConnSource, decide, out_conversions, port_child_decls};
 use crate::slots::{
     DriveLeaf, DrivePart, ReadLeaf, SiteRes, SlotOrigin, SpecMap, has_dynamic_select,
@@ -83,6 +87,13 @@ pub enum ProcSource {
     },
     /// コラプスしないポート接続 (§23.3.3、plan.md §5.6)。
     PortConn(Box<PortConnSource>),
+    /// ゲートの入力の端子の式を、隠れたネット (規則 (6)) に写す連続代入 (§28.3、M2 plan.md §4.10)。
+    GateInput {
+        /// `ModuleDef::gates` の添字。
+        gate: u32,
+        /// 端子の番号。
+        term: u32,
+    },
 }
 
 /// 関数の本体の元。
@@ -232,11 +243,11 @@ pub fn generate_instances(
     diags: &mut DiagSink,
 ) -> Option<Generated> {
     let hir = &*elab.hir;
-    if !m2a_not_wired_guard(elab, diags) {
-        return None;
-    }
     // 解決単位の判定 (ポートコラプスの前。M2 plan.md §4.5 の判定の順序)。
     let judged = nets::judge(elab);
+    if !m2a_not_wired_guard(elab, &judged, diags) {
+        return None;
+    }
     let drive_ix = DriveIndex::new(elab);
     let n_specs = elab.specs.len();
     let mut scopes: IndexVec<MirScopeId, ScopeInfo> = IndexVec::new();
@@ -571,6 +582,12 @@ pub fn generate_instances(
     let mut proc_src: IndexVec<ProcId, ProcSource> = IndexVec::new();
     let mut sens: IndexVec<SensId, SensList> = IndexVec::new();
     let mut drives: IndexVec<ProcId, Vec<DriveLeaf>> = IndexVec::new();
+    // ゲートの入力のつなぎ方 (特殊化ごと)。
+    let pin_tables: Vec<gates::PinTable> = elab
+        .specs
+        .iter()
+        .map(|sp| gates::pin_table(elab, sp))
+        .collect();
     for (sid, sp) in elab.specs.iter_enumerated() {
         let m = &hir.modules[sp.module];
         let msid = mir_spec(sid);
@@ -592,6 +609,15 @@ pub fn generate_instances(
                 .get(pcs.port as usize)
                 .map_or(m.span, |c| c.span);
             cont.push((span, ProcSource::PortConn(Box::new(pcs))));
+        }
+        for (g, pins) in pin_tables[sid.index()].iter().enumerate() {
+            for (t, p) in pins.iter().enumerate() {
+                if *p == Some(PinSrc::Expr) {
+                    let (gate, term) = (g as u32, t as u32);
+                    let span = m.exprs[m.gates[g].terminals[t]].span;
+                    cont.push((span, ProcSource::GateInput { gate, term }));
+                }
+            }
         }
         cont.sort_by_key(|(s, _)| *s);
         let w = &mut work[sid.index()];
@@ -628,6 +654,12 @@ pub fn generate_instances(
                     }
                     if lv {
                         reads.extend(pc.child_slots.iter().map(|(_, s)| *s));
+                    }
+                }
+                ProcSource::GateInput { gate, term } => {
+                    let e = m.gates[*gate as usize].terminals[*term as usize];
+                    if let Some(r) = typed.root(e) {
+                        walk_reads(typed, r, false, &mut add);
                     }
                 }
                 ProcSource::Behavioral { .. } => {}
@@ -674,7 +706,7 @@ pub fn generate_instances(
                 ProcSource::PortConn(pc) => {
                     w.pc_proc[pc.def as usize][pc.port as usize] = Some(p);
                 }
-                ProcSource::Behavioral { .. } => {}
+                ProcSource::GateInput { .. } | ProcSource::Behavioral { .. } => {}
             }
             proc_src.push(src);
             w.cont_procs.push(p);
@@ -834,15 +866,28 @@ pub fn generate_instances(
                 aliases: Vec::new(),
                 drivers: Vec::new(),
                 decl: var_decl_of(decl, dt),
-                // 単位のメンバは [`nets::build`] が、上書きの対象は M2-T14b が設定する。
+                // 単位のメンバは [`nets::build`] が、上書きの対象は [`overrides::mark`] が設定する。
                 store: StoreKind::Plain,
                 net: None,
             });
             inst_slots.push(SlotEntry { sig, off });
         }
-        // 規則 (3)〜(5) は全インスタンスの宣言の後で埋める。
-        for _ in map.n_decl_slots..map.n_slots() {
-            inst_slots.push(placeholder);
+        // 規則 (3)〜(5) は全インスタンスの宣言の後で埋める。規則 (6) の隠れたネットはここで作る。
+        for o in &map.slots[map.n_decl_slots as usize..] {
+            let SlotOrigin::GateInput { gate, term } = *o else {
+                inst_slots.push(placeholder);
+                continue;
+            };
+            let e = m.gates[gate as usize].terminals[term as usize];
+            let name = interner.intern(&format!("$gate{gate}$in{term}"));
+            let (scope, span) = (map.root_scope(), m.exprs[e].span);
+            match hidden_net(&mut signals, &mut builder, name, iid, scope, span) {
+                Some(e) => inst_slots.push(e),
+                None => {
+                    err(diags, codes::EL0402, span, HIDDEN_OVERFLOW);
+                    return None;
+                }
+            }
         }
         let rstart = inst_refs.len() as u32;
         inst_refs.extend(std::iter::repeat_n(iid, map.n_refs() as usize));
@@ -882,6 +927,11 @@ pub fn generate_instances(
             diags,
         },
     )?;
+    let sig_of = |n: NetDecl| entry_of(&inst_slots, n).sig;
+    if !overrides::check(elab, &judged, &signals, sig_of, interner, diags) {
+        return None;
+    }
+    overrides::mark(elab, &built, &mut signals, sig_of);
     // 規則 (3)〜(5) と inst_refs。
     for (iid, inst) in elab.insts.iter_enumerated() {
         let map = &maps[mir_spec(inst.spec)];
@@ -920,6 +970,7 @@ pub fn generate_instances(
                         ..e
                     }
                 }),
+                SlotOrigin::GateInput { .. } => continue, // 作ってある
                 SlotOrigin::Decl(_) => unreachable!(),
             };
             // 解決できない位置は elab が診断済み (エラボが成功した設計には無い)。
@@ -950,6 +1001,67 @@ pub fn generate_instances(
     if built.table.drives.is_empty() {
         built.table.drives = DriveTable::default();
     }
+
+    // 規則 (6) の局所番号: 特殊化ごとに (ゲート, 端子) → 番号。
+    let gate_slots: Vec<BTreeMap<(u32, u32), LocalSigId>> = elab
+        .specs
+        .indices()
+        .map(|sid| {
+            let map = &maps[mir_spec(sid)];
+            let v = map.slots.iter().enumerate();
+            v.filter_map(|(k, o)| match *o {
+                SlotOrigin::GateInput { gate, term } => Some(((gate, term), LocalSigId::new(k))),
+                _ => None,
+            })
+            .collect()
+        })
+        .collect();
+    // ---- 6c. ゲートの表 (M2 plan.md §4.10) ----
+    // 定数の入力は、値ごとに設計で 1 つの隠れたネット (初期値がその値で、ドライバは無い)。
+    let mut const_nets: BTreeMap<u8, (SignalId, Logic)> = BTreeMap::new();
+    for (iid, inst) in elab.insts.iter_enumerated() {
+        let gs = &hir.modules[elab.specs[inst.spec].module].gates;
+        for (g, pins) in pin_tables[inst.spec.index()].iter().enumerate() {
+            for p in pins {
+                let Some(PinSrc::Const(v)) = *p else { continue };
+                let std::collections::btree_map::Entry::Vacant(slot) = const_nets.entry(v as u8)
+                else {
+                    continue;
+                };
+                let name = interner.intern(&format!("$const{}", v.to_char()));
+                let scope = maps[mir_spec(inst.spec)].root_scope();
+                let Some(e) = hidden_net(&mut signals, &mut builder, name, iid, scope, gs[g].span)
+                else {
+                    err(diags, codes::EL0402, gs[g].span, HIDDEN_OVERFLOW);
+                    return None;
+                };
+                slot.insert((e.sig, v));
+            }
+        }
+    }
+    gates::build(
+        elab,
+        &mut built,
+        |n| entry_of(&inst_slots, n).sig,
+        |iid, g, t| {
+            let sid = elab.insts[iid].spec;
+            let map = &maps[mir_spec(sid)];
+            let start = insts[iid].slots.start;
+            let sig = |s: LocalSigId| inst_slots[(start + s.as_u32()) as usize].sig;
+            match pin_tables[sid.index()][g as usize][t as usize] {
+                Some(PinSrc::Bit { leaf, elem, bit }) => {
+                    let s = leaf_slot(map, &elab.specs[sid], leaf)
+                        .expect("a signal read by a gate has a slot");
+                    (sig(s), elem, bit)
+                }
+                Some(PinSrc::Const(v)) => (const_nets[&(v as u8)].0, None, 0),
+                Some(PinSrc::Expr) => (sig(gate_slots[sid.index()][&(g, t)]), None, 0),
+                None => unreachable!("only input terminals are looked up"),
+            }
+        },
+    );
+    crate::switches::build(elab, &mut built);
+    gates::build_sens(&mut built, signals.len());
 
     // ---- 7. proc_insts (§6.5 規則 1) と static_sens ----
     let mut proc_insts: IndexVec<ProcInstId, ProcInst> = IndexVec::new();
@@ -1056,7 +1168,7 @@ pub fn generate_instances(
             }
             svsim_elab::DriverKind::Subr(_) => (DriverKind::Proc, None),
             // 定数のドライバ (pull、`unconnected_drive`) は MIR の `DriverKind` に種類が無いので、枠だけに
-            // 現れる (由来は `None`)。ゲートとスイッチは M2-T14b (それまで UN0499 で止まる)。
+            // 現れる (由来は `None`)。ゲートも同じで、表 ([`gates`]) から引ける。スイッチはまだ来ない (UN0499)。
             svsim_elab::DriverKind::Gate { .. }
             | svsim_elab::DriverKind::Pull { .. }
             | svsim_elab::DriverKind::Switch { .. }
@@ -1094,6 +1206,11 @@ pub fn generate_instances(
             }
         }
     }
+    init.extend(const_nets.values().map(|&(sig, v)| InitAction::Const {
+        sig,
+        elem: None,
+        value: consts.push_logic(false, LogicVec::filled(1, v).as_ref()),
+    }));
     init.append(&mut built.init);
     for (iid, inst) in elab.insts.iter_enumerated() {
         let map = &maps[mir_spec(inst.spec)];
@@ -1130,7 +1247,7 @@ pub fn generate_instances(
             funcs: spec_funcs[sid.index()].clone(),
             timescale: sp.timescale,
             root_scope: map.root_scope(),
-            // M2-T3a: 上書きの位置は M2-T14b が作る。
+            // 本体を下ろすときに足す (`overrides.rs`)。
             overrides: IndexVec::new(),
         });
     }
@@ -1166,6 +1283,38 @@ pub fn generate_instances(
     })
 }
 
+/// `EL0402` の文言 (隠れたネット)。
+const HIDDEN_OVERFLOW: &str = "the hidden nets of the gate terminals do not fit in the 2^32-word \
+                               arena (plan §5.3)";
+
+/// ゲートの入力の隠れたネット (1 ビットの 4 値) を作る。アリーナが溢れたら `None`。
+fn hidden_net(
+    signals: &mut IndexVec<SignalId, SignalInfo>,
+    layout: &mut ArenaLayoutBuilder,
+    name: Symbol,
+    inst: InstId,
+    scope: MirScopeId,
+    span: Span,
+) -> Option<SlotEntry> {
+    let ty = VType::LOGIC1;
+    let off = layout.alloc(ty.storage_words(), 1).ok()?;
+    let sig = signals.push(SignalInfo {
+        name,
+        inst,
+        scope,
+        kind: SignalKind::Hidden,
+        ty,
+        storage: Storage { off, array: None },
+        span,
+        aliases: Vec::new(),
+        drivers: Vec::new(),
+        decl: None,
+        store: StoreKind::Plain,
+        net: None,
+    });
+    Some(SlotEntry { sig, off })
+}
+
 /// `EL0408` の文言。
 const INCONSISTENT_DRIVE: &str = "internal error: the instances of one specialization disagree on \
                                   what this continuous driver drives (M2 plan §4.3)";
@@ -1191,6 +1340,11 @@ fn number_drives(
         ProcSource::ContAssign { .. } | ProcSource::PortConn(_) => {
             let (key, leaves) = drive_leaves(elab, sp, src);
             (key, leaves.map_or(1, |(t, r)| lvalue_leaves(t, r).len()))
+        }
+        ProcSource::GateInput { gate, term } => {
+            let (gate, term) = (*gate, *term);
+            let slot = map.push_slot(SlotOrigin::GateInput { gate, term });
+            return Some(vec![DriveLeaf::Slot(slot)]);
         }
         ProcSource::Behavioral { .. } => return Some(Vec::new()),
     };
@@ -1265,13 +1419,18 @@ fn drive_leaves<'a>(
             (DriveSrc::Port(pc.def, pc.port), r.map(|r| (t, r)))
         }
         ProcSource::NetDeclAssign { decl } => (DriveSrc::NetDecl(*decl), None),
-        ProcSource::Behavioral { .. } => unreachable!("not a continuous driver"),
+        ProcSource::GateInput { .. } | ProcSource::Behavioral { .. } => {
+            unreachable!("not a continuous driver of a declared net")
+        }
     }
 }
 
-/// 連続の書き込み先の選択が定数か (§10.3.2、表 10-1)。連続代入の左辺、ポート接続の書き込み側、`pullup`/`pulldown`
-/// の端子 (§28.10、A.3.3) を見て、定数でなければ `EL0407` にして `false` (どのビットのドライバか決まらない)。定数
-/// 関数を含む定数の添字は elab が畳み込んである。同じ位置は 1 回だけ診断する (特殊化が 2 つある場合など)。
+/// 連続の書き込み先の選択が定数か (§10.3.2、表 10-1)。連続代入の左辺、ポート接続の書き込み側、`inout` の接続の両側
+/// (§23.3.3)、ゲートの出力・`inout` の端子 (§28.3、A.3.3) を見て、定数でなければ `EL0407` にして `false` (どのビットの
+/// ドライバか決まらない)。定数関数を含む定数の添字は elab が畳み込んである。同じ位置は 1 回だけ診断する (特殊化が 2 つ
+/// ある場合など)。
+///
+/// 選択が定数なのに elab がつなげなかった `inout` の接続は `UN0408` にする (黙って未接続にしない)。
 fn check_constant_selects(
     elab: &ElabDesign,
     procs: &IndexVec<ProcId, Proc>,
@@ -1280,16 +1439,21 @@ fn check_constant_selects(
     diags: &mut DiagSink,
 ) -> bool {
     let mut bad: BTreeSet<Span> = BTreeSet::new();
+    let mut unlinked: BTreeSet<Span> = BTreeSet::new();
     let mut check = |t: &TypedModule, root: TExprId| {
         let leaves = lvalue_leaves(t, root).into_iter();
-        bad.extend(
-            leaves
-                .filter(|&e| has_dynamic_select(t, e))
-                .map(|e| t.texprs[e].span),
-        );
+        let dynamic: Vec<Span> = leaves
+            .filter(|&e| has_dynamic_select(t, e))
+            .map(|e| t.texprs[e].span)
+            .collect();
+        bad.extend(&dynamic);
+        dynamic.is_empty()
     };
     for (p, src) in proc_src.iter_enumerated() {
-        if matches!(src, ProcSource::Behavioral { .. }) {
+        if matches!(
+            src,
+            ProcSource::GateInput { .. } | ProcSource::Behavioral { .. }
+        ) {
             continue;
         }
         let sp = &elab.specs[maps[procs[p].spec].elab_spec];
@@ -1299,23 +1463,56 @@ fn check_constant_selects(
     }
     for sp in elab.specs.iter().filter(|s| !s.insts.is_empty()) {
         for g in &elab.hir.modules[sp.module].gates {
-            // ほかのゲートは M2-T14b (それまで `UN0499`)。
-            if g.kind.class() == hir::GateClass::Pull {
-                let roots = g.terminals.iter().filter_map(|t| sp.typed.root(*t));
-                roots.for_each(|r| check(&sp.typed, r));
+            for (i, t) in g.terminals.iter().enumerate() {
+                if matches!(
+                    g.terminal_role(i),
+                    hir::TerminalRole::Output | hir::TerminalRole::Inout
+                ) && let Some(r) = sp.typed.root(*t)
+                {
+                    check(&sp.typed, r);
+                }
             }
         }
+        for (def, ch) in sp.children.iter().enumerate() {
+            let csp = &elab.specs[ch.spec];
+            let links = nets::links_between(
+                &elab.drivers,
+                sp.insts[0],
+                elab.child(sp.insts[0], def as u32),
+            );
+            for c in ch.port_conns.iter().filter(|c| c.dir == PortDir::Inout) {
+                let Some(r) = c.expr.and_then(|e| sp.typed.root(e)) else {
+                    continue; // 未接続
+                };
+                let mut ok = check(&sp.typed, r);
+                let ce = csp.ports.get(c.port as usize).and_then(|p| p.expr);
+                if let Some(cr) = ce.and_then(|e| csp.typed.root(e)) {
+                    ok &= check(&csp.typed, cr);
+                }
+                if ok && !links.iter().any(|l| l.port == c.port) {
+                    unlinked.insert(c.span);
+                }
+            }
+        }
+    }
+    for &span in &unlinked {
+        err(
+            diags,
+            codes::UN0408,
+            span,
+            "unsupported: this inout port connection cannot be joined to a net (§23.3.3)",
+        );
     }
     for &span in &bad {
         err(
             diags,
             codes::EL0407,
             span,
-            "a continuous assignment, output port connection or pull source must drive its target \
-             through constant selects (§10.3.2)",
+            "a continuous assignment, output or inout port connection, or gate terminal must drive \
+             its target through constant selects (§10.3.2, §23.3.3, §28.3)",
         );
     }
-    bad.is_empty()
+    bad.is_empty() && unlinked.is_empty()
 }
 
 /// 階層参照の解決先のインスタンス。
@@ -1329,11 +1526,9 @@ fn target_inst(t: HierTarget) -> Option<InstId> {
 }
 
 /// **一時的なガード** ([`codes::UN0499`]): M2a の構文で、まだ実行しないものがあれば `UN0499` を出して `false`。
-/// 対象は設計で使われる (特殊化のある) モジュールだけ。残りは M2-T14b (ゲート・スイッチ、`inout`、手続き的
-/// 連続代入) で配線したら外す。
-/// 書式の `%v` (文字列リテラルの書式だけ。変数の書式の `$display(s)` は実行時まで分からない) も対象
-/// (M2-T5-fix。T3a/T14b/T16a で `%v` を実装したら外す)。
-fn m2a_not_wired_guard(elab: &ElabDesign, diags: &mut DiagSink) -> bool {
+/// 対象は設計で使われる (特殊化のある) モジュールだけ。残りは双方向のスイッチと、幅の違うネット
+/// どうしの接続で両方向に値が伝わるもの。`%v` は本体を下ろすときに止める (`subr.rs`)。
+fn m2a_not_wired_guard(elab: &ElabDesign, judged: &nets::Judged, diags: &mut DiagSink) -> bool {
     let hir = &*elab.hir;
     let mut ok = true;
     let mut seen = std::collections::BTreeSet::new();
@@ -1350,48 +1545,29 @@ fn m2a_not_wired_guard(elab: &ElabDesign, diags: &mut DiagSink) -> bool {
                 format!("{what} is not executed yet (M2a work in progress)"),
             );
         };
-        for g in &m.gates {
-            if g.kind.class() == hir::GateClass::Pull {
-                continue; // 定数のドライバ (`nets.rs`)
-            }
-            bad(g.span, "a gate or switch primitive");
+        for span in crate::switches::guard(m) {
+            bad(span, "a bidirectional switch (`tran` and its variants)");
             ok = false;
         }
-        for p in &m.ports {
-            if p.dir == PortDir::Inout {
-                bad(p.span, "an inout port");
-                ok = false;
-            }
-        }
-        for (_, st) in m.stmts.iter_enumerated() {
-            if matches!(
-                st.kind,
-                StmtKind::ProcCont { .. } | StmtKind::ProcContEnd { .. }
-            ) {
-                bad(
-                    st.span,
-                    "a procedural continuous assignment (assign/deassign/force/release)",
-                );
-                ok = false;
-            }
-            // `%v` (強度の表示、§21.2.1.5): sema は通すが、書式化と `StrengthOf` の引数は
-            // M2-T3a/T14b/T16a で実装する。実装したらこの検査を外す。
-            if let StmtKind::SysTask { task, args } = &st.kind
-                && has_strength_conv(m, *task, args)
-            {
-                bad(st.span, "the `%v` (strength) format specification");
-                ok = false;
-            }
-        }
     }
-    for span in one_way_conflicts(elab) {
+    for span in one_way_conflicts(elab, judged) {
         err(
             diags,
             codes::UN0499,
             span,
-            "a second (or implicit `tri0`/`tri1`/`supply`/`trireg`) driver of a net that is connected to a net \
+            "a second driver (or an implicit one: `tri0`/`tri1`/`supply`/`trireg`, or a `force`) of a net that is connected to a net \
              of a different width through a port (§23.3.3) is not executed yet (M2a work in \
              progress)",
+        );
+        ok = false;
+    }
+    for span in one_way_wired(elab) {
+        err(
+            diags,
+            codes::UN0499,
+            span,
+            "a port connection from a net to a `wand`/`wor`/`triand`/`trior` net of a different width (§23.3.3) \
+             is not executed yet when the net types differ (M2a work in progress)",
         );
         ok = false;
     }
@@ -1402,15 +1578,14 @@ fn m2a_not_wired_guard(elab: &ElabDesign, diags: &mut DiagSink) -> bool {
 /// あるもの。ポートの強制 (§23.3.3) では両側が 1 つのネットなので、連続代入のままでは黙って誤った値になる。
 ///
 /// 規則 (M2-T14a のレビューの決定 (2)): つながるビット (下位の、両側にあるビット) の書き込み先に、その接続のほかの
-/// ドライバか、種別の暗黙のドライバ (`tri0`/`tri1`/`supply0`/`supply1`) があれば止める。もとの側でその値を読むかは
+/// ドライバか、種別の暗黙のドライバ (`tri0`/`tri1`/`supply0`/`supply1`) か、`force` があれば止める。もとの側でその値を読むかは
 /// 調べない (部分選択・階層名・孫のポートを通した読みを数え落とすため)。拡張されたビットだけの重なりは通す。
 ///
 /// 戻り値はほかのドライバの位置 (暗黙のドライバだけなら接続の位置。重なりなし)。同じ形の接続は静的な別名になるので
 /// 対象にならない。相手の側が変数や式なら、逆向きの値が見える先は無いので止めない。幅の違う双方向の接続 (M2-T14b)
 /// で外す。
-fn one_way_conflicts(elab: &ElabDesign) -> BTreeSet<Span> {
+fn one_way_conflicts(elab: &ElabDesign, judged: &nets::Judged) -> BTreeSet<Span> {
     use hir::NetKind as N;
-    use svsim_elab::{DriverKind as K, PortLinkKind};
     let tab = &elab.drivers;
     let mut out = BTreeSet::new();
     for c in &tab.classes {
@@ -1419,37 +1594,11 @@ fn one_way_conflicts(elab: &ElabDesign) -> BTreeSet<Span> {
         let implicit = matches!(
             c.kind,
             N::Tri0 | N::Tri1 | N::Supply0 | N::Supply1 | N::Trireg
-        );
+        ) || judged.is_forced(tab.members(c));
         if ds.is_empty() || (ds.len() < 2 && !implicit) {
             continue;
         }
-        let blocked = |x: &svsim_elab::ClassDriver| -> bool {
-            let d = &tab.drivers[x.driver as usize];
-            let (K::PortIn { child, port } | K::PortOut { child, port }) = d.kind else {
-                return false;
-            };
-            let Some(link) = d.link.map(|l| &tab.links[l as usize]) else {
-                return false;
-            };
-            // 組の最下位のビットに当たる、接続の値のビット。
-            let bit = d.src_lo + (x.bit_lo - d.bits.map_or(0, |b| b.0));
-            if link.kind != PortLinkKind::Conn || bit >= link.widths.0.min(link.widths.1) {
-                return false;
-            }
-            if matches!(d.kind, K::PortOut { .. }) {
-                let cs = elab.spec_of(child);
-                let cm = &elab.hir.modules[cs.module];
-                return port_child_decls(cm, &cs.ports[port as usize])
-                    .iter()
-                    .any(|x| matches!(cm.decls[*x].kind, hir::DeclKind::Net(_)));
-            }
-            let sp = elab.spec_of(d.writer);
-            elab.insts[child]
-                .def
-                .and_then(|def| sp.children[def as usize].port_conns.get(port as usize))
-                .and_then(|c| sp.typed.root(c.expr?))
-                .is_some_and(|r| is_net_lvalue(elab, d.writer, r))
-        };
+        let blocked = |x: &svsim_elab::ClassDriver| one_way_source(elab, x).is_some();
         if let Some(k) = ds.iter().position(blocked) {
             let span = |x: &svsim_elab::ClassDriver| tab.drivers[x.driver as usize].span;
             let others = ds.iter().enumerate().filter(|(i, _)| *i != k);
@@ -1457,6 +1606,156 @@ fn one_way_conflicts(elab: &ElabDesign) -> BTreeSet<Span> {
             if ds.len() == 1 {
                 out.insert(span(&ds[k]));
             }
+        }
+    }
+    out
+}
+
+/// 一方向の連続代入になっているネットどうしの接続のもとの側。
+struct OneWaySource<'a> {
+    /// もとの側の宣言を持つインスタンス。
+    inst: InstId,
+    /// もとの側の左辺値。`None` なら `decls` の全体。
+    lvalue: Option<(&'a TypedModule, TExprId)>,
+    /// もとの側が式の無いポートなら、その宣言。
+    decls: Vec<DeclId>,
+    /// 組の最下位のビットに当たる、接続の値のビット。
+    bit: u32,
+    /// つながるビット数 (両側の幅の小さい方)。
+    joined: u32,
+}
+
+/// ドライバ `x` が、つながるビットを書く一方向の接続 ([`svsim_elab::PortLinkKind::Conn`]) で、もとの側がネットなら、
+/// そのもとの側。拡張されたビットだけなら `None`。
+fn one_way_source<'a>(
+    elab: &'a ElabDesign,
+    x: &svsim_elab::ClassDriver,
+) -> Option<OneWaySource<'a>> {
+    use svsim_elab::{DriverKind as K, PortLinkKind};
+    let tab = &elab.drivers;
+    let d = &tab.drivers[x.driver as usize];
+    let (K::PortIn { child, port } | K::PortOut { child, port }) = d.kind else {
+        return None;
+    };
+    let link = &tab.links[d.link? as usize];
+    let bit = d.src_lo + (x.bit_lo - d.bits.map_or(0, |b| b.0));
+    let joined = link.widths.0.min(link.widths.1);
+    if link.kind != PortLinkKind::Conn || bit >= joined {
+        return None;
+    }
+    if matches!(d.kind, K::PortOut { .. }) {
+        let cs = elab.spec_of(child);
+        let cm = &elab.hir.modules[cs.module];
+        let p = &cs.ports[port as usize];
+        let decls = port_child_decls(cm, p);
+        let is_net = |d: &DeclId| matches!(cm.decls[*d].kind, hir::DeclKind::Net(_));
+        return decls.iter().any(is_net).then(|| OneWaySource {
+            inst: child,
+            lvalue: p
+                .expr
+                .and_then(|e| cs.typed.root(e))
+                .map(|r| (&cs.typed, r)),
+            decls,
+            bit,
+            joined,
+        });
+    }
+    let sp = elab.spec_of(d.writer);
+    let def = elab.insts[child].def?;
+    let conn = sp.children[def as usize].port_conns.get(port as usize)?;
+    let r = sp.typed.root(conn.expr?)?;
+    is_net_lvalue(elab, d.writer, r).then(|| OneWaySource {
+        inst: d.writer,
+        lvalue: Some((&sp.typed, r)),
+        decls: Vec::new(),
+        bit,
+        joined,
+    })
+}
+
+/// 幅が違うため一方向の連続代入になっているネットどうしの接続で、書き込み先が配線論理 (`wand`/`triand` か
+/// `wor`/`trior`) なのに、もとの側の種別がそれと違うもの (§23.3.3、表 6-3・6-4)。1 つのネットなら全ドライバを配線論理で
+/// 解くが、もとの側だけを別の種別で解くと、0/1 に決まる値が x になって渡る。もとの側のドライバの数は調べない (一方向の
+/// 接続が連なる形を見落とすため)。戻り値は接続の位置。
+fn one_way_wired(elab: &ElabDesign) -> BTreeSet<Span> {
+    use hir::NetKind as N;
+    let wired = |k: N| match k {
+        N::Wand | N::Triand => 1u8,
+        N::Wor | N::Trior => 2,
+        _ => 0,
+    };
+    let tab = &elab.drivers;
+    let mut out = BTreeSet::new();
+    // 宣言 (コラプスの代表) → 組の配線論理の種類。要るときに 1 回だけ作る。
+    let mut kinds: Option<Vec<(NetDecl, u8)>> = None;
+    for c in tab.classes.iter().filter(|c| wired(c.kind) != 0) {
+        for x in tab.drivers_of_class(c) {
+            let Some(src) = one_way_source(elab, x) else {
+                continue;
+            };
+            let kinds = kinds.get_or_insert_with(|| {
+                let of = |c| tab.members(c).iter().map(|m| (m.inst, m.decl));
+                let all = tab.classes.iter();
+                let mut v: Vec<_> = all
+                    .flat_map(|c| of(c).map(|m| (m, wired(c.kind))))
+                    .collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            });
+            // 一部のビットだけ種別が違う宣言は、止める側に倒す。
+            let differs = |(i, d): NetDecl| {
+                let rep = tab.net_rep(i, d);
+                let at = kinds.partition_point(|k| k.0 < rep);
+                let mut ks = kinds[at..].iter().take_while(|k| k.0 == rep);
+                ks.any(|k| k.1 != wired(c.kind))
+            };
+            let hi = src.joined.min(src.bit.saturating_add(c.width));
+            let nets = source_nets(elab, &src, src.bit, hi);
+            if nets.into_iter().any(differs) {
+                out.insert(tab.drivers[x.driver as usize].span);
+            }
+        }
+    }
+    out
+}
+
+/// もとの側の値のビット `[lo, hi)` を持つ宣言。
+fn source_nets(elab: &ElabDesign, src: &OneWaySource<'_>, lo: u32, hi: u32) -> Vec<NetDecl> {
+    use svsim_sema::typeck::TExprKind;
+    let Some((t, mut r)) = src.lvalue else {
+        return src.decls.iter().map(|d| (src.inst, *d)).collect();
+    };
+    while let TExprKind::Conv { arg, .. } = &t.texprs[r].kind {
+        r = *arg;
+    }
+    let sp = elab.spec_of(src.inst);
+    let mut out = Vec::new();
+    let mut at = 0u32;
+    // 葉は最上位から並ぶ。
+    for mut e in lvalue_leaves(t, r).into_iter().rev() {
+        let w = t.texprs[e].ty.width().unwrap_or(1);
+        let (a, b) = (at, at.saturating_add(w));
+        at = b;
+        if a >= hi || b <= lo {
+            continue;
+        }
+        while let TExprKind::Conv { arg: base, .. } | TExprKind::Select { base, .. } =
+            &t.texprs[e].kind
+        {
+            e = *base;
+        }
+        match &t.texprs[e].kind {
+            TExprKind::Signal(d) => out.push((src.inst, *d)),
+            TExprKind::Hier(h) => {
+                if let Some(&k) = sp.site_index.get(&SiteKey::Expr(*h))
+                    && let HierTarget::Signal { inst, decl } =
+                        elab.insts[src.inst].hier_refs[k as usize]
+                {
+                    out.push((inst, decl));
+                }
+            }
+            _ => {}
         }
     }
     out
@@ -1485,37 +1784,4 @@ fn is_net_lvalue(elab: &ElabDesign, inst: InstId, root: TExprId) -> bool {
             }
         }
     })
-}
-
-/// システムタスクの書式 (文字列リテラルの書式だけ。§21.2.1) に `%v` があるか (ガード用)。
-fn has_strength_conv(
-    m: &ModuleDef,
-    task: svsim_mir::SysTaskId,
-    args: &[Option<svsim_sema::hir::ExprId>],
-) -> bool {
-    use svsim_mir::{FmtArg, FmtConv, FmtItem, FormatSpec};
-    let info = task.info();
-    let (Some(start), Some(radix)) = (info.args.format_start(), info.default_radix) else {
-        return false;
-    };
-    if start > args.len() {
-        return false;
-    }
-    let fa: Vec<FmtArg<'_>> = args[start..]
-        .iter()
-        .map(|a| match a {
-            None => FmtArg::Empty,
-            Some(e) => match &m.exprs[*e].kind {
-                hir::ExprKind::StrLit(raw) => FmtArg::Literal(raw),
-                _ => FmtArg::Value,
-            },
-        })
-        .collect();
-    match FormatSpec::from_args(&fa, radix) {
-        Ok(spec) => spec
-            .items
-            .iter()
-            .any(|it| matches!(it, FmtItem::Conv { spec, .. } if spec.conv == FmtConv::Strength)),
-        Err(_) => false,
-    }
 }

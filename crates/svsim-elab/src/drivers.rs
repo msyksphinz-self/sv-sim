@@ -708,7 +708,7 @@ impl Elab<'_, '_> {
                 {
                     TLinkKind::Alias(zip_parts(&parent_lv, &child_lv))
                 } else if c.dir == PortDir::Inout {
-                    continue; // 誤り・未対応 (SM0018、SM0125、UN0223 済み)
+                    continue; // 誤り (SM0018、SM0125、UN0223 済み。残りは mirgen が EL0407・UN0408 で止める)
                 } else {
                     TLinkKind::Conn
                 };

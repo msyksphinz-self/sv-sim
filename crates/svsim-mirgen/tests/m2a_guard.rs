@@ -1,7 +1,7 @@
 //! M2-T5-fix (m-5): 一時的なガード `UN0499` (`design.rs` の `m2a_not_wired_guard`)。
 //! sema が通す M2a の構文のうち、まだ実行しないものを mirgen が止めること。`%v` (強度の表示、
-//! IEEE 1800-2023 §21.2.1.5) は sema では診断なしで、mirgen で `UN0499` になる (T3a/T14b/T16a で
-//! `%v` を実装したらこのテストの期待を変える)。
+//! IEEE 1800-2023 §21.2.1.5) は sema では診断なしで、mirgen で `UN0499` になる (本体を下ろすとき。M2-T16a で
+//! 書式化を実装したらこのテストの期待を変える)。
 
 mod design_util;
 
@@ -23,10 +23,12 @@ fn percent_v_is_guarded() {
         "module top; wire [1:0] w; initial $strobe(\"x=%b %v\", w, w); endmodule\n",
         "module top; wire w; initial $monitor(\"%V\", w); endmodule\n",
     ] {
-        let g = gen_src(src);
+        let mut g = gen_src(src);
         assert!(errors(&g.front_diags).is_empty(), "{src}\n{}", g.dump());
-        assert!(g.gen_.is_none(), "{src}");
-        assert_eq!(errors(&g.gen_diags), vec!["UN0499"], "{src}\n{}", g.dump());
+        assert!(errors(&g.gen_diags).is_empty(), "{src}\n{}", g.dump());
+        let ds = g.gen_bodies().unwrap();
+        assert_eq!(errors(&ds), vec!["UN0499"], "{src}\n{}", g.dump());
+        g.assert_verified();
     }
 }
 
@@ -38,10 +40,10 @@ fn no_percent_v_passes() {
         "module top; initial $display(\"100%%v\"); endmodule\n",
         "module top; reg [8*4:1] s; initial begin s = \"%v\"; $display(s); end endmodule\n",
     ] {
-        let g = gen_src(src);
+        let mut g = gen_src(src);
+        g.gen_bodies().unwrap();
         assert!(errors(&g.front_diags).is_empty(), "{src}\n{}", g.dump());
         assert!(errors(&g.gen_diags).is_empty(), "{src}\n{}", g.dump());
-        assert!(g.gen_.is_some(), "{src}");
     }
 }
 
@@ -110,6 +112,37 @@ fn bidirectional_mismatched_ports_are_guarded() {
     );
     assert!(errors(&g.gen_diags).is_empty(), "{}", g.dump());
     g.assert_verified();
+}
+
+/// 双方向のスイッチはまだ止める (§28.8。M2-T14b の残り)。
+#[test]
+fn bidirectional_switches_are_guarded() {
+    for sw in [
+        "tran (a, b)",
+        "rtran (a, b)",
+        "tranif0 (a, b, c)",
+        "tranif1 (a, b, c)",
+        "rtranif0 (a, b, c)",
+        "rtranif1 (a, b, c)",
+    ] {
+        let g = gen_src(&format!("module top; wire a, b, c; {sw}; endmodule\n"));
+        assert!(g.gen_.is_none(), "{sw}");
+        assert_eq!(errors(&g.gen_diags), ["UN0499"], "{sw}\n{}", g.dump());
+    }
+}
+
+/// 幅の違う接続の書き込み先への `force` は、ポートの強制 (§23.3.3) なら相手にも見えるはずなので止める。もとの側への
+/// `force` は連続代入で伝わる。
+#[test]
+fn force_across_mismatched_ports() {
+    let top = |t: &str| {
+        gen_src(&format!(
+            "module c(input [1:0] i); endmodule\n\
+             module top; wire a; assign a = 1'b1; c u(a); initial force {t} = 0; endmodule\n"
+        ))
+    };
+    assert_eq!(errors(&top("u.i").gen_diags), ["UN0499"]);
+    assert!(errors(&top("a").gen_diags).is_empty());
 }
 
 /// 重ならない接続は、コラプスと別名が混ざっていても止めない。

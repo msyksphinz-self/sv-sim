@@ -4,5 +4,3 @@
 top = "top"
 description = "MOS switches: nmos/pmos/cmos/rnmos/rpmos/rcmos truth tables over data 0/1/x/z, pull-driven data input whose strength-only change flips the output value (R-2), CMOS inverter and NAND built from supply-powered switches"
 covers = ["m2a-req-9", "nmos", "pmos", "cmos", "rnmos", "rpmos", "rcmos", "resistive-switch", "strength-only-change", "supply0", "supply1"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

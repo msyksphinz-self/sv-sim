@@ -2017,10 +2017,7 @@ mod tests {
             ),
             ("undef.v", "module top; nosuch u(); endmodule\n"),
             ("two.v", "module a; endmodule\nmodule b; endmodule\n"),
-            (
-                "un.v",
-                "module top; wire w; nmos (w, 1'b1, 1'b1); endmodule\n",
-            ),
+            ("un.v", "module top; string s; endmodule\n"),
         ]);
         let el = CompileRunner::default();
         let sim = SimulateRunner::default();

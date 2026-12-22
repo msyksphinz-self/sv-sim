@@ -4,5 +4,3 @@
 top = "top"
 description = "inout ports connected to concatenations of parent nets ({a, bb} and a reordered {bb2[1:0], c, bb2[3:2]}): child and parent drivers, contention, release, a child pullup on one vector bit seen through the concatenation"
 covers = ["m2a-req-16", "inout-port", "inout-concat", "inout-part-select", "pullup"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

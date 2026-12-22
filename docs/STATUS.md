@@ -112,7 +112,7 @@
 | M2-T11b-ref | スイッチ網の参照モデル (性質の総当たり、経路の列挙、答えの検査器)。計画レビューの後 | implementer (別個体) | done |
 | M2-T11b-icarus | 新旧の定義で値が変わるスイッチ網を設計集に足し、CI の Icarus と照合 (T11b の前) | test-planner | done |
 | M2-T11b | MIR の型 (Rail)・検証器・solve の作り直し。T12-fix・T11b-ref の後 | implementer | doing |
-| M2-T14b-1 | mirgen (M2a 2) のスイッチ網以外: `inout`・別名、ゲート、force/assign、`%v` の引数。T11b と並行 | implementer | doing |
+| M2-T14b-1 | mirgen (M2a 2) のスイッチ網以外: `inout`・別名、ゲート、force/assign、`%v` の引数。T11b と並行 | implementer | done |
 | M2-T14b-2 | mirgen のスイッチ網の構築。T11b と T14b-1 の後 | implementer | todo |
 | M2-T14a-slot レビュー | T14a-fix・T12-fix・T14a-slot のコードレビュー | code-reviewer | done |
 | M2-T11c | gate_sens を (信号, ビット) 単位にする (性能)。T14b の後 | implementer | todo |
@@ -340,6 +340,7 @@
 | 2026-12-22 | M2-T14a-slot | 取り込み。枠は駆動するビットの幅だけ (`DriverSlot.bit_lo`)、インスタンスごとに位置が違う部分の駆動は別の表 `NetTable.drives` と新しい命令 `Inst::DrivePart`。ff 1 万で 386→99 MB、2 万で 1340→196 MB、counter_1m の命令数は +0.06%。設計集・ivtest・sv-tests の結果は不変。fuzz の trireg の不一致 5 件は変更前からで、4 件は `--sched-order` で値が変わる競合 (ドライバが 1 つずつ切れる途中の値を電荷が覚える)、1 件 (seed 203819) は左辺の連結に同じネットが 2 回現れる形で同じ理由と推定。fuzz のモデルは途中の値を見ない | マネージャ |
 | 2026-12-22 | M2-T11b-ref | 取り込み (`svsim_logic_ref::switch_net`)。総当たりと経路の列挙が 17 万網で一致、計画の表・W の値と食い違い無し。(P3) の始点に `\|own\| = S` も要るという解釈は承認。電荷の衝突 (0 と 1) の先に `wand`/`wor` があると解き直しで値が変わる件は、計画の文章どおりのまま V-130 に含める。世界の選び方と電荷の合わせ方は 2 つの方法で共通のコードなので、T11b のレビューで重点的に見る | マネージャ |
 | 2026-12-22 | T14a-fix・T12-fix・T14a-slot のレビュー | 修正後承認 (blocker 0、major 1、minor 2、nit 2)。枠・上書き・左辺の添字は乱数の照合で不一致 0 (上書き + 部分の枠は 2 万設計 × 3 順)。**major** (変更前からある): 幅の違うポートで書き込み先が `wand`/`wor`、もとが別の種別のとき、黙って x が渡る → UN0499 にする (T14b-1 に追加)。minor: 部分の枠の上書きの照合をテストに反映 (済)、`DrivePart` の位置の検査と doc (T11b に追加)。兄弟のインスタンス名への参照が `EL0008` になる件は M2b の上向きの参照 (plan §6.4) に明記。後で: `override_write` が追従のたびに `targets()` を作り直す (性能、T22) | マネージャ |
+| 2026-12-22 | M2-T14b-1 | 取り込み。`inout`・部分選択のポートの別名、ゲート (n 入力・bufif・mos・cmos・pull)、force/release・assign/deassign が Verilog から動く。設計集の 20 本が全実行順で Icarus と一致 (`svsim_pending` を外した)。fuzz (inout・ゲート・force) 3460 一致・不一致 0。ivtest AsExpected 1171→1253、後退 0。**Unexpected に 20 件増** (UN0499 で止まっていたもの): specify が要る 8、Icarus が独自に拒否する `always assign` 9 (V-132 候補: 遅延の無い always)、警告文だけの違い 2、`inout` ポートの既定値を誤りにしていない 1 (module_inout_port_list_def。**直す**: T16a と一緒に)。m2a_bidir_bus は `$finish` と clk の変化が同じ時刻に重なる設計側の競合だったので、時刻をずらして期待出力を取り直す。**残り**: `%v` (T16a)、スイッチ (T14b-2)、静的なタスクの変数への force (UN0409)、`force w[f(2)]` (SM0126)。10 万段のゲートの鎖を 1 本のベクタで書くと 129 秒 (二次。T11c を M2a に入れるか計測して決める)。force 中の trireg の電荷の規則は §4.9.6 に従い T11b で合わせる | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |

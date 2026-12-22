@@ -5,5 +5,3 @@ description = "force of a net part-select with a signal right-hand side: RHS fol
 known_diff = ["ICARUS:FORCE_PARTSEL", "V-92", "V-93"]
 known_diff_reason = "Icarus 12 cannot force a net part-select from a signal (code generation fails with 'vvp.tgt sorry: cannot %force signal to a part select'), so there is no Icarus reference. expected.svsim.txt is derived by hand from docs/milestones/M2/plan.md §5.1 (IEEE 1800-2023 §10.6.2; basis of each line in top.v). It depends on the provisional answers to V-92 (per-bit force/release) and V-93 (lines B and D follow the RHS)"
 covers = ["m2a-req-13", "force-net-part-select", "force-follow-rhs"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

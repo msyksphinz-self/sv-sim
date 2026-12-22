@@ -4,5 +4,3 @@
 top = "top"
 description = "force/release and assign/deassign on concatenations with constant right-hand sides: net concatenation returns to the drivers on release, variable concatenations ignore procedural writes and keep the value after deassign/release"
 covers = ["m2a-req-13", "m2a-req-14", "force-net-concat", "force-variable-concat", "assign-concat-lhs"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

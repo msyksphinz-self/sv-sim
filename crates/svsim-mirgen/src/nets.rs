@@ -34,15 +34,17 @@ use svsim_elab::{
 use svsim_logic::strength::{DriveStrength, Strength};
 use svsim_logic::{Logic, LogicVec};
 use svsim_mir::{
-    ConstPool, ConstRef, DelaySpec, DriverId, DriverSlot, DrvSlotId, InitAction, InitFill, InstId,
-    NetSigInfo, NetTable, NetUnit, ResKind, ResMode, SigSeg, SignalId, SignalInfo, SignalKind,
-    SlotFormat, Storage, StoreKind, TimeExp, Timescale, UnitId, UnitMember, UnitTap, VType,
+    ConstPool, ConstRef, DelaySpec, DriverId, DriverSlot, DrvSlotId, GateKind, InitAction,
+    InitFill, InstId, NetSigInfo, NetTable, NetUnit, ResKind, ResMode, SigSeg, SignalId,
+    SignalInfo, SignalKind, SlotFormat, Storage, StoreKind, TimeExp, Timescale, UnitId, UnitMember,
+    UnitTap, VType,
 };
 use svsim_sema::consteval::ConstValue;
 use svsim_sema::hir::{ChargeStrength, DeclId, DeclKind, NetKind, ProcContKind};
 
 use crate::codes;
 use crate::design::err;
+use crate::gates::gate_kind;
 
 /// 1 つの設計の解決単位の上限 (配列のネットは要素ごとに単位を持つので、大きな `tri1` の配列などで表が
 /// 際限なく大きくなるのを防ぐ)。
@@ -115,8 +117,33 @@ pub struct Judged {
     /// 変数を含むコラプスの候補のうち、単位の条件を満たすので連続代入にするもの: (親の特殊化, 子の定義,
     /// ポート)。どれかのインスタンスで満たせば、本体を共有する全インスタンスで連続代入にする (R-4)。
     pub var_conns: HashSet<(SpecId, u32, u32)>,
-    /// `force` の対象のネット (コラプスの代表)。
+    /// `force`/`release` の対象の宣言 (ネットはコラプスの代表) と、それと組を共有するネット。
     forced: BTreeSet<NetDecl>,
+    /// `force`/`release` の対象の変数のうち、連続のドライバを持つもの (4 値のビットだけ) と、そのドライバ。ドライバ
+    /// ごとに単位を作る (m-21)。
+    var_units: Vec<(NetDecl, Vec<u32>)>,
+}
+
+impl Judged {
+    /// 変数 `d` の連続のドライバを単位で管理するか。
+    pub fn is_var_unit(&self, d: NetDecl) -> bool {
+        self.var_units.binary_search_by_key(&d, |x| x.0).is_ok()
+    }
+
+    /// メンバ `ms` の組に `force`/`release` の対象があるか。
+    pub fn is_forced(&self, ms: &[NetBits]) -> bool {
+        ms.iter().any(|m| self.forced.contains(&(m.inst, m.decl)))
+    }
+
+    /// 組か変数のどれかを単位で管理するか。
+    fn any(&self) -> bool {
+        self.units.contains(&true) || !self.var_units.is_empty()
+    }
+}
+
+/// 連続のドライバか (手続きの書き込みでない)。
+pub fn continuous(d: &Driver) -> bool {
+    !matches!(d.kind, DriverKind::Proc(_) | DriverKind::Subr(_))
 }
 
 /// 組ごとに §4.2 の条件を調べる。
@@ -127,18 +154,22 @@ pub fn judge(elab: &ElabDesign) -> Judged {
     let forced: BTreeSet<NetDecl> = t
         .overrides
         .iter()
-        .filter(|o| o.kind == ProcContKind::Force && !o.end)
+        .filter(|o| o.kind == ProcContKind::Force)
         .map(|o| t.net_rep(o.inst, o.decl))
         .collect();
+    let mut closed = forced.clone();
     for (k, c) in t.classes.iter().enumerate() {
         let ds = t.drivers_of_class(c);
         let ms = t.members(c);
         units[k] = ds.len() >= 2 // 条件 1
             || !plain_kind(c.kind) // 2
-            || ds.iter().any(|d| !plain_driver(&t.drivers[d.driver as usize])) // 3
+            || ds.iter().any(|d| !plain_driver(elab, &t.drivers[d.driver as usize])) // 3
             || class_delay(elab, c).0.is_some() // 4
             || ms.len() >= 2 // 5 (静的な別名)
             || ms.iter().any(|m| forced.contains(&(m.inst, m.decl))); // 6
+        if ms.iter().any(|m| forced.contains(&(m.inst, m.decl))) {
+            closed.extend(ms.iter().map(|m| (m.inst, m.decl)));
+        }
         if units[k] {
             for d in ds {
                 slotted[d.driver as usize] = true;
@@ -152,7 +183,26 @@ pub fn judge(elab: &ElabDesign) -> Judged {
                 .iter()
                 .any(|d| slotted[d.driver as usize]);
     }
+    let var_units = forced_vars(elab, &forced);
+    for (_, ds) in &var_units {
+        ds.iter().for_each(|d| slotted[*d as usize] = true);
+    }
     let mut var_conns = HashSet::new();
+    // `force` の対象とつながる変数・ネットは、まとめずに別の信号にする (上書きが相手の側に及ばないように。変数の側の
+    // 普通の書き込みと、ネットの側の単位を分ける)。
+    for l in &t.links {
+        if let PortLinkKind::Collapse {
+            parent_decl,
+            child_decl,
+            with_var: true,
+        } = l.kind
+            && (forced.contains(&t.net_rep(l.parent, parent_decl))
+                || forced.contains(&t.net_rep(l.child, child_decl)))
+            && let Some(def) = elab.insts[l.child].def
+        {
+            var_conns.insert((elab.insts[l.parent].spec, def, l.port));
+        }
+    }
     for (d, _) in t.drivers.iter().zip(&slotted).filter(|(_, s)| **s) {
         if let Some(l) = d.link.map(|l| &t.links[l as usize])
             && matches!(l.kind, PortLinkKind::Collapse { with_var: true, .. })
@@ -165,8 +215,41 @@ pub fn judge(elab: &ElabDesign) -> Judged {
         units,
         slotted,
         var_conns,
-        forced,
+        forced: closed,
+        var_units,
     }
+}
+
+/// `force`/`release` の対象の変数のうち、連続のドライバを持つ 4 値の整数。
+fn forced_vars(elab: &ElabDesign, forced: &BTreeSet<NetDecl>) -> Vec<(NetDecl, Vec<u32>)> {
+    let t = &elab.drivers;
+    let mut out = Vec::new();
+    for &(i, d) in forced {
+        let sp = elab.spec_of(i);
+        let ty = sp.typed.decl_type(d);
+        if elab.hir.modules[sp.module].decls[d].kind != DeclKind::Var
+            || ty.is_array()
+            || !matches!(
+                ty.vtype,
+                VType::Int {
+                    four_state: true,
+                    ..
+                }
+            )
+        {
+            continue;
+        }
+        let first = t.drivers.partition_point(|x| (x.inst, x.decl) < (i, d)) as u32;
+        let ds: Vec<u32> = (first..)
+            .zip(t.of(i, d))
+            .filter(|(_, x)| continuous(x) && x.bits.is_none_or(|b| b.1 > 0))
+            .map(|(k, _)| k)
+            .collect();
+        if !ds.is_empty() {
+            out.push(((i, d), ds));
+        }
+    }
+    out
 }
 
 /// ドライバの駆動するビット (先頭, 幅) が、対象 (配列なら要素) の一部だけなら、その範囲。
@@ -184,9 +267,19 @@ fn plain_kind(k: NetKind) -> bool {
     )
 }
 
-/// 既定の強度の 4 値のドライバか (§4.2 の 3)。M2-T14b は曖昧な値を出すゲートとスイッチをここで偽にする。
-fn plain_driver(d: &Driver) -> bool {
-    d.strength == DriveStrength::STRONG && constant_of(d).is_none()
+/// 既定の強度の 4 値のドライバか (§4.2 の 3)。
+fn plain_driver(elab: &ElabDesign, d: &Driver) -> bool {
+    d.strength == DriveStrength::STRONG && !strength_format(elab, d)
+}
+
+/// 枠が強度付きの値を持つドライバか ([`SlotFormat::Strength`]): 定数と、z/L/H を出しうるゲート (§28.6、§28.7、
+/// §28.9)。
+fn strength_format(elab: &ElabDesign, d: &Driver) -> bool {
+    constant_of(d).is_some()
+        || matches!(d.kind, DriverKind::Gate { gate, .. } if {
+            let m = &elab.hir.modules[elab.spec_of(d.writer).module];
+            gate_kind(m.gates[gate as usize].kind).is_some_and(GateKind::ambiguous_output)
+        })
 }
 
 /// 定数のドライバ (`pullup`/`pulldown`、`` `unconnected_drive``。§4.6) の値。
@@ -311,8 +404,8 @@ fn mir_net_kind(k: NetKind) -> svsim_mir::NetKind {
 
 /// 作りかけの単位。
 struct Proto {
-    /// もとの (最初の) 組。
-    class: u32,
+    /// もとの (最初の) 組。変数の単位 ([`Judged::var_units`]) なら `None`。
+    class: Option<u32>,
     members: Vec<NetBits>,
     width: u32,
     /// 寄与するドライバと、そのビットの範囲。
@@ -382,7 +475,7 @@ pub fn build(
     sig_of: impl Fn(NetDecl) -> SignalId,
     out: &mut Sink<'_>,
 ) -> Option<Built> {
-    if !j.units.contains(&true) {
+    if !j.any() {
         return Some(Built::default());
     }
     let tab = &elab.drivers;
@@ -444,9 +537,9 @@ pub fn build(
                 value: InitFill::X,
             });
         }
-        let (format, strength_off) = match constant {
-            None => (SlotFormat::Value4, None),
-            Some(_) => match plane(out.layout, w) {
+        let (format, strength_off) = match strength_format(elab, d) {
+            false => (SlotFormat::Value4, None),
+            true => match plane(out.layout, w) {
                 Some(o) => (SlotFormat::Strength, Some(o)),
                 None => {
                     overflow(out.diags, (d.inst, d.decl));
@@ -472,7 +565,6 @@ pub fn build(
     let mut segs: Vec<(SignalId, SigSeg)> = Vec::new();
     let mut kinds: HashMap<SignalId, NetKind> = HashMap::new();
     for p in protos {
-        let c = &tab.classes[p.class as usize];
         let unit = UnitId::new(b.table.units.len());
         let m0 = b.table.members.len() as u32;
         for m in &p.members {
@@ -509,8 +601,10 @@ pub fn build(
                 width: t.width,
             }
         }));
-        let kind = res_kind(elab, c);
-        let mode = res_mode(j, tab.drivers.as_slice(), kind, &p);
+        let kind = p
+            .class
+            .map_or(ResKind::Wire, |c| res_kind(elab, &tab.classes[c as usize]));
+        let mode = res_mode(elab, j, kind, &p);
         let first = (p.members[0].inst, p.members[0].decl);
         let strength_off = match mode {
             ResMode::Res4 { .. } => None,
@@ -545,7 +639,8 @@ pub fn build(
         let s = &mut out.signals[sig];
         s.store = StoreKind::Unit;
         s.net = Some(NetSigInfo {
-            kind: mir_net_kind(kinds[&sig]),
+            // 変数の単位は `wire` と同じ。
+            kind: mir_net_kind(kinds.get(&sig).copied().unwrap_or(NetKind::Wire)),
             segs: s0..b.table.sig_segs.len() as u32,
         });
     }
@@ -592,7 +687,7 @@ fn protos(elab: &ElabDesign, j: &Judged, out: &mut Sink<'_>) -> Option<Vec<Proto
             }
             for e in (0..n).filter(|e| !listed.contains(&((first.inst, first.decl), *e))) {
                 v.push(Proto {
-                    class: k as u32,
+                    class: Some(k as u32),
                     members: vec![NetBits {
                         elem: Some(e),
                         ..first
@@ -605,10 +700,10 @@ fn protos(elab: &ElabDesign, j: &Judged, out: &mut Sink<'_>) -> Option<Vec<Proto
             }
         } else if let Some(p) = v.last_mut()
             && delay.is_some()
-            && {
-                let q = &tab.classes[p.class as usize];
+            && p.class.is_some_and(|q| {
+                let q = &tab.classes[q as usize];
                 (q.kind, q.kind_from) == (c.kind, c.kind_from)
-            }
+            })
             && p.members.len() == ms.len()
             && p.members.iter().zip(ms).all(|(a, b)| {
                 let next = NetBits {
@@ -625,7 +720,7 @@ fn protos(elab: &ElabDesign, j: &Judged, out: &mut Sink<'_>) -> Option<Vec<Proto
             p.width += c.width;
         } else {
             v.push(Proto {
-                class: k as u32,
+                class: Some(k as u32),
                 members: ms.to_vec(),
                 width: c.width,
                 taps,
@@ -636,6 +731,33 @@ fn protos(elab: &ElabDesign, j: &Judged, out: &mut Sink<'_>) -> Option<Vec<Proto
         if v.len() as u64 > MAX_UNITS {
             too_many(elab, out, first);
             return None;
+        }
+    }
+    // 変数はドライバごとに 1 つ (1 つのビットのドライバは高々 1 つ。§6.5)。
+    for ((inst, decl), ds) in &j.var_units {
+        let w = elab.spec_of(*inst).typed.decl_type(*decl).vtype.width();
+        for &driver in ds {
+            let (bit_lo, width) = tab.drivers[driver as usize]
+                .bits
+                .unwrap_or((0, w.unwrap_or(1)));
+            v.push(Proto {
+                class: None,
+                members: vec![NetBits {
+                    inst: *inst,
+                    decl: *decl,
+                    elem: None,
+                    bit_lo,
+                }],
+                width,
+                taps: vec![ProtoTap {
+                    driver,
+                    net_lo: bit_lo,
+                    unit_lo: 0,
+                    width,
+                }],
+                delay: None,
+                decay: None,
+            });
         }
     }
     v.iter_mut().for_each(|p| join_taps(&mut p.taps));
@@ -652,23 +774,20 @@ fn too_many(elab: &ElabDesign, out: &mut Sink<'_>, m: NetBits) {
 }
 
 /// 解き方を決める (§3.4、§4.2)。
-fn res_mode(j: &Judged, drivers: &[Driver], kind: ResKind, p: &Proto) -> ResMode {
+fn res_mode(elab: &ElabDesign, j: &Judged, kind: ResKind, p: &Proto) -> ResMode {
+    let drivers = &elab.drivers.drivers;
     let pulled = matches!(kind, ResKind::Tri0 | ResKind::Tri1);
     let always = matches!(
         kind,
         ResKind::Trireg { .. } | ResKind::Supply0 | ResKind::Supply1
     );
-    let forced = || {
-        p.members
-            .iter()
-            .any(|m| j.forced.contains(&(m.inst, m.decl)))
-    };
+    let forced = || j.is_forced(&p.members);
     let mut ds = p.taps.iter().map(|t| &drivers[t.driver as usize]);
     let s = ds
         .clone()
         .next()
         .map_or(Strength::Strong, |d| d.strength.s0);
-    let same = ds.all(|d| constant_of(d).is_none() && d.strength == DriveStrength::uniform(s));
+    let same = ds.all(|d| !strength_format(elab, d) && d.strength == DriveStrength::uniform(s));
     if always
         || !same
         || (pulled && s < Strength::Strong)

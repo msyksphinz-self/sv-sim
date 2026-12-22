@@ -5,5 +5,3 @@ description = "assign/force on concatenations with signal right-hand sides: RHS 
 known_diff = ["ICARUS:CRASH", "V-93"]
 known_diff_reason = "The Icarus 12 code generator aborts (vvp_process.c:1010 force_link_rval, assertion ivl_stmt_lvals(net) == 1) on a procedural continuous assignment whose left-hand side is a concatenation and whose right-hand side is a signal, so there is no Icarus reference. expected.svsim.txt is derived by hand from docs/milestones/M2/plan.md §5.1 (IEEE 1800-2023 §10.6; basis of each line in top.v). Lines A and F depend on V-93 (RHS changes are followed)"
 covers = ["m2a-req-13", "m2a-req-14", "assign-concat-lhs", "force-net-concat", "force-follow-rhs"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

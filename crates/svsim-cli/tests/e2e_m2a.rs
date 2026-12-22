@@ -1,6 +1,6 @@
 //! M2a の解決 (多重ドライバ、ネットの型、強度、遅延、ポートの別名) を、Verilog のソースから `svsim run` で
 //! 確かめる (M2-T14a。M2-TC29・TC38・TC39・TC41・TC48 など)。期待値は規格の表と M2 plan.md から手で求めた。
-//! ゲート・`inout`・`force`・`%v` を使う項目は M2-T14b/T16a。
+//! ゲート・`inout`・`force` は M2-T14b。`%v` を使う項目は M2-T16a。
 
 use std::process::Command;
 
@@ -378,6 +378,26 @@ fn mismatched_ports_with_another_driver_are_guarded() {
     ] {
         fails(src, &["UN0499"]);
     }
+    // 書き込み先が配線論理で、もとの側の種別が違う (表 6-3・6-4): 1 つのネットなら 0001 に決まるのに x が渡る。
+    for src in [
+        "module c(output [3:0] q); assign q = 4'b0011; assign q = 4'b0101; endmodule\n\
+         module top; wand [7:0] a; c u(a); endmodule\n",
+        "module c(q); input [3:0] q; wand [3:0] q; endmodule\n\
+         module top; wire [7:0] a; assign a = 8'b0011; assign a = 8'b0101; c u(a); endmodule\n",
+        // もとの側のドライバが 1 つでも止める (その先に別の接続がありうる)。
+        "module c(q); input [3:0] q; trior [3:0] q; endmodule\n\
+         module top; wand [7:0] a; assign a = 8'b0011; c u(a); endmodule\n",
+    ] {
+        fails(src, &["UN0499"]);
+    }
+    // 同じ種別、変数、拡張されたビットだけなら通す。
+    let l = run(
+        "module c(q); input [3:0] q; wand [3:0] q; initial #1 $display(\"%b\", q); endmodule\n\
+         module r(output reg [3:0] o); initial o = 4'b0110; endmodule\n\
+         module top; triand [7:0] a; assign a = 8'b0011; assign a = 8'b0101; c u(a);\n\
+           wand [7:0] w; r v(w); initial #2 $display(\"%b\", w); endmodule\n",
+    );
+    assert_eq!(l, ["0001", "00000110"]);
     // 拡張されたビットだけの重なり、片側が変数の接続は通す。
     let l = run("module c(output [3:0] o); assign o = 4'h5; endmodule\n\
          module d(input [7:0] i); assign i[7:4] = 4'h0; initial #1 $display(\"%b\", i); endmodule\n\
@@ -448,4 +468,294 @@ fn drivers_of_parts_of_a_bus() {
             "zz011001",
         ]
     );
+}
+
+/// M2-TC45 (§23.3.3、§28.6): 2 段の `inout` のバスを `assign` と `bufif1` で駆動する (`%v` は M2-T16a)。
+#[test]
+fn tc45_bidirectional_bus() {
+    let l = run(r#"// M2-TC45  §23.3.3, §28.6
+module dev(inout [7:0] bus, input oe, input [7:0] d, output [7:0] q);
+  assign bus = oe ? d : 8'bz;
+  assign q = bus;
+endmodule
+module mid(inout [7:0] bus, input oe, input [7:0] d, output [7:0] q);
+  dev u(.bus(bus), .oe(oe), .d(d), .q(q));
+endmodule
+module top;
+  wire [7:0] bus; reg oeA, oeB, oeC, dC; reg [7:0] dA, dB; wire [7:0] qA, qB;
+  mid a(.bus(bus), .oe(oeA), .d(dA), .q(qA));
+  mid b(.bus(bus), .oe(oeB), .d(dB), .q(qB));
+  bufif1 (bus[0], dC, oeC);
+  initial begin
+    oeA = 0; oeB = 0; oeC = 0; dA = 8'h0F; dB = 8'hFF; dC = 1;
+    #1 $display("%0t %b %b %b", $time, bus, qA, qB);
+    oeA = 1;
+    #1 $display("%0t %b %b %b", $time, bus, qA, qB);
+    oeA = 0; oeB = 1;
+    #1 $display("%0t %b %b %b", $time, bus, qA, qB);
+    oeA = 1;
+    #1 $display("%0t %b", $time, bus);
+    oeA = 0; oeB = 0; oeC = 1;
+    #1 $display("%0t %b", $time, bus);
+    oeC = 1'bx;
+    #1 $display("%0t %b", $time, bus);
+    oeA = 1; dA = 8'h00;
+    #1 $display("%0t %b", $time, bus);
+  end
+endmodule
+"#);
+    assert_eq!(
+        l,
+        [
+            "1 zzzzzzzz zzzzzzzz zzzzzzzz",
+            "2 00001111 00001111 00001111",
+            "3 11111111 11111111 11111111",
+            "4 xxxx1111",
+            "5 zzzzzzz1",
+            "6 zzzzzzzx",
+            "7 0000000x",
+        ]
+    );
+}
+
+/// M2-TC48 (§28.16、Table 28-9、§10.3.3、暫定 V-99〜V-101・V-115): ゲートと連続代入の慣性遅延。
+#[test]
+fn tc48_gate_and_assign_delays() {
+    let l = run(
+        r#"// M2-TC48  §28.16 Table 28-9, §10.3.3。暫定 [V-99, V-100, V-101, V-115]
+module top;
+  reg a, b, p, q, d, en, x1, x2; reg [3:0] s;
+  wire y, y2, y3, yo; wire [3:0] v; wire #3 nd;
+  and    #(2,3)   g1(y,  a, b);
+  buf    #4       g2(y2, p);
+  bufif1 #(1,2,3) g3(y3, d, en);
+  assign #5 yo = x1 | x2;
+  assign #(2,3,4) v = s;
+  assign #2 nd = q;
+  always @(y)  $display("%0t y=%b",  $time, y);
+  always @(y2) $display("%0t y2=%b", $time, y2);
+  always @(y3) $display("%0t y3=%b", $time, y3);
+  always @(yo) $display("%0t yo=%b", $time, yo);
+  always @(v)  $display("%0t v=%b",  $time, v);
+  always @(nd) $display("%0t nd=%b", $time, nd);
+  initial begin
+    a = 0; b = 0; p = 0; q = 0; d = 1; en = 0; x1 = 0; x2 = 0; s = 4'b0000;
+    #10 a = 1; b = 1;                 // 10
+    #10 b = 0;                        // 20
+    #10 b = 1'bx;                     // 30
+    #10 b = 0;                        // 40
+    #10 p = 1; #2 p = 0;              // 50, 52: 幅 2 < 4
+    #8  p = 1; #5 p = 0;              // 60, 65: 幅 5 > 4
+    #15 q = 1; #10 q = 0;             // 80, 90
+    #10 en = 1;                       // 100
+    #10 en = 0;                       // 110
+    #10 en = 1'bx;                    // 120
+    #10 x1 = 1;                       // 130
+    #2  x2 = 1;                       // 132
+    #8  x1 = 0; x2 = 0;               // 140
+    #2  x1 = 1;                       // 142
+    #18 s = 4'b0001;                  // 160
+    #10 s = 4'b0000;                  // 170
+    #10 s = 4'bzzzz;                  // 180
+    #10 s = 4'b0x01;                  // 190
+    #20 $finish;                      // 210
+  end
+endmodule
+"#,
+    );
+    let (init, rest) = l.split_at(l.iter().position(|x| x.starts_with("12 ")).unwrap());
+    let mut init = init.to_vec();
+    init.sort();
+    assert_eq!(
+        init,
+        ["3 v=0000", "3 y3=z", "3 y=0", "4 y2=0", "5 nd=0", "5 yo=0"]
+    );
+    assert_eq!(
+        rest,
+        [
+            "12 y=1",
+            "23 y=0",
+            "32 y=x",
+            "43 y=0",
+            "64 y2=1",
+            "69 y2=0",
+            "85 nd=1",
+            "95 nd=0",
+            "101 y3=1",
+            "113 y3=z",
+            "121 y3=x",
+            "135 yo=1",
+            "162 v=0001",
+            "173 v=0000",
+            "184 v=zzzz",
+            "192 v=0x01",
+        ]
+    );
+}
+
+/// 2 入力ゲートの表 (Table 28-3) と、`buf`/`not` (Table 28-4)、3 状態のゲート・MOS (Table 28-5・28-7。L/H は x)。
+#[test]
+fn gate_truth_tables() {
+    let two = |k: &str| table(&format!("wire w; {k} g(w, a, b);"), "w");
+    let inv = |t: [&str; 4]| t.map(|r| r.replace('0', "t").replace('1', "0").replace('t', "1"));
+    let and = ["0000", "01xx", "0xxx", "0xxx"];
+    let or = ["01xx", "1111", "x1xx", "x1xx"];
+    let xor = ["01xx", "10xx", "xxxx", "xxxx"];
+    assert_eq!(two("and"), and);
+    assert_eq!(two("nand"), inv(and));
+    assert_eq!(two("or"), or);
+    assert_eq!(two("nor"), inv(or));
+    assert_eq!(two("xor"), xor);
+    assert_eq!(two("xnor"), inv(xor));
+    // 行がデータ、列が制御。
+    let hi = ["z0xx", "z1xx", "zxxx", "zxxx"];
+    let lo = ["0zxx", "1zxx", "xzxx", "xzxx"];
+    assert_eq!(two("bufif1"), hi);
+    assert_eq!(two("bufif0"), lo);
+    assert_eq!(two("notif1"), inv(hi));
+    assert_eq!(two("notif0"), inv(lo));
+    // MOS は z を通す (§28.7)。
+    let (nmos, pmos) = (
+        ["z0xx", "z1xx", "zxxx", "zzzz"],
+        ["0zxx", "1zxx", "xzxx", "zzzz"],
+    );
+    for (n, p) in [("nmos", "pmos"), ("rnmos", "rpmos")] {
+        assert_eq!(two(n), nmos);
+        assert_eq!(two(p), pmos);
+    }
+    // cmos は nmos と pmos の並列 (§28.9)。
+    assert_eq!(
+        table("wire w; cmos g(w, a, b, 1'b1);", "w"),
+        nmos,
+        "only the n side conducts"
+    );
+    assert_eq!(
+        table("wire w, u; buf g(w, a); not h(u, a);", "{w ^ b, u}"),
+        table("wire w, u; assign w = a, u = ~a;", "{w ^ b, u}")
+    );
+}
+
+/// §28.3、§10.3.4、V-120: 端子の形。式・広い信号・配列の要素・階層名・定数の入力、複数の出力、部分選択・要素・階層名・
+/// 範囲外の出力。
+#[test]
+fn gate_terminals_of_every_form() {
+    let l = run(
+        r#"module sub(output [1:0] s); wire k; reg [3:0] r; assign s = {k, r[1]};
+           initial r = 4'b0010; endmodule
+         module top; reg [3:0] v; reg [1:0] m [1:4]; integer i; wire [1:0] s;
+           wire [7:0] o; wire [3:0] e [0:1]; sub u(s);
+           function f(input x); f = ~x; endfunction
+           and (o[0], v[3], v);              // v の最下位
+           and (o[1], v[3] & v[1], 1'b1);    // 式と定数
+           or  (o[2], m[3][1], 1'b0);        // 配列の要素
+           buf (o[3], o[4], u.r[1]);         // 出力 2 つ、階層名
+           xor (u.k, f(v[0]), v[i]);         // 階層名の出力、関数、動的な選択
+           not (e[1][2], v[9]);              // 範囲外の読みは x
+           not (o[9], v[0]);                 // 範囲外の出力
+           nand (o[7], {v[0], v[1]}, v[3:2], ^v);
+           initial begin v = 4'b1011; m[3] = 2'b10; i = 1;
+             #1 $display("%b %b %b %b", o, s, e[0], e[1]);
+             v = 4'b1110; m[3] = 0; i = 0; u.r = 0; #1 $display("%b %b", o, s); end endmodule"#,
+    );
+    // 1: o[0]=1&1, o[1]=1&1, o[2]=1, o[4:3]=11, u.k = ~1 ^ 1 = 1, o[7] = ~(1 & 0 & 1) = 1。
+    // 2: o[0]=1&0, o[1]=1, o[2]=0, o[4:3]=00, u.k = ~0 ^ 0 = 1, o[7] = ~(1 & 1 & 1) = 0。
+    assert_eq!(l, ["1zz11111 11 zzzz zxzz", "0zz00010 10"]);
+}
+
+/// 組み合わせの帰還 (§28.4): NAND 2 つのラッチと、奇数個の反転の発振を遅延で止めない形。
+#[test]
+fn gate_feedback() {
+    let l = run(
+        r#"module top; reg sn, rn; wire q, qn; nand (q, sn, qn), (qn, rn, q);
+           reg en; wire o; nand #5 (o, en, o); integer n; always @(o) n = n + 1;
+           initial begin n = 0; en = 0; sn = 0; rn = 1; #20 $display("%b%b", q, qn);
+             sn = 1; #1 $display("%b%b", q, qn); rn = 0; #1 $display("%b%b", q, qn);
+             n = 0; en = 1; #51 $display("%0d", n); $finish; end endmodule"#,
+    );
+    assert_eq!(l, ["10", "10", "01", "10"]);
+}
+
+/// M2-TC32 (§10.6.2、暫定 V-90〜V-93): `force`/`release` (ネット、変数、部分選択、連結、階層名)。
+#[test]
+fn tc32_force_release() {
+    let l = run(
+        r#"// M2-TC32  IEEE 1800-2023 §10.6.2 (推定)。暫定 [V-90〜V-93]
+module child(input i, output o); wire n; assign n = i; assign o = n; endmodule
+module top;
+  reg a, b; wire w; reg [3:0] r4, s4; wire [3:0] w4; wire ci, co;
+  assign w = a;
+  assign w4 = s4;
+  child u(.i(ci), .o(co));
+  assign ci = a;
+  initial begin
+    a = 0; b = 0; r4 = 4'h5; s4 = 4'h0;
+    #1 force w = 1'b1;     $display("A %b", w);        // A 1   すぐに効く [V-93]
+    a = 1; a = 0;
+    #1 $display("B %b", w);                            // B 1
+    release w;             $display("C %b", w);        // C 0   ネットはすぐドライバの値 (a=0)
+    force r4 = 4'h3; r4 = 4'h7; $display("D %h", r4);  // D 3   手続きの代入は効かない
+    release r4;            $display("E %h", r4);        // E 3   変数は値を保つ [V-91]
+    r4 = 4'h9;             $display("F %h", r4);        // F 9
+    force w4[1:0] = 2'b11; $display("G %b", w4);        // G 0011 [V-92]
+    s4 = 4'b1100;
+    #1 $display("H %b", w4);                           // H 1111
+    release w4[1:0];       $display("I %b", w4);        // I 1100
+    force w = b;           $display("J %b", w);         // J 0
+    b = 1;
+    #1 $display("K %b", w);                            // K 1   右辺に追従 [V-93]
+    release w;
+    force top.u.n = 1'b1;
+    #1 $display("L %b %b", co, u.n);                   // L 1 1   階層名
+    release top.u.n;
+    #1 $display("M %b", co);                           // M 0   (a=0)
+    force {w, w4} = 5'b1_0101;                         // ネットの連結
+    #1 $display("N %b %b", w, w4);                     // N 1 0101
+    release {w, w4};
+    #1 $display("O %b %b", w, w4);                     // O 0 1100   (a=0, s4=1100)
+  end
+endmodule"#,
+    );
+    assert_eq!(
+        l,
+        [
+            "A 1", "B 1", "C 0", "D 3", "E 3", "F 9", "G 0011", "H 1111", "I 1100", "J 0", "K 1",
+            "L 1 1", "M 0", "N 1 0101", "O 0 1100",
+        ]
+    );
+}
+
+/// M2-TC33 (§10.6.1、暫定 V-91): 手続きの `assign`/`deassign` と `force` の優先。
+#[test]
+fn tc33_procedural_assign() {
+    let l = run(r#"module top; reg [3:0] r4, s4;
+           initial begin
+             s4 = 2; assign r4 = s4; $display("%h", r4);
+             r4 = 7; $display("%h", r4);
+             s4 = 5; #1 $display("%h", r4);
+             force r4 = 4'hF; $display("%h", r4);
+             release r4; $display("%h", r4);
+             deassign r4; s4 = 6; #1 $display("%h", r4);
+             r4 = 1; $display("%h", r4);
+             assign r4 = 4'hA; assign r4 = 4'hB; $display("%h", r4);
+             deassign r4; deassign r4; r4 = 3; $display("%h", r4);
+           end endmodule"#);
+    assert_eq!(l, ["2", "2", "5", "f", "5", "5", "1", "b", "3"]);
+}
+
+/// M2-TC35 の 3・5 (§10.6.2、暫定 V-90): 置き換えられた `force` は古い右辺を追わない。コラプスしたポートの子の名前への
+/// `force` は親にも見える。automatic のタスク・fork の子の中の `force` と、関数を呼ぶ右辺。
+#[test]
+fn tc35_followers() {
+    let l = run(r#"module c(inout p); endmodule
+           module top; wire w, n; reg a, b; c u(n);
+           function f(input x); f = ~x; endfunction
+           task automatic t(input d); begin #1 force w = f(a); end endtask
+           initial begin a = 0; b = 0;
+             force w = a; force w = b; a = 1; #1 $display("%b", w);
+             b = 1; #1 $display("%b", w);
+             force u.p = b; #1 $display("%b", n); b = 0; #1 $display("%b", n); release n;
+             $display("%b %b", n, u.p);
+             fork t(1); #3 a = 0; join #1 $display("%b", w); a = 1; #1 $display("%b", w);
+           end endmodule"#);
+    assert_eq!(l, ["0", "1", "1", "0", "z z", "1", "0"]);
 }

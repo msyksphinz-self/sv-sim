@@ -3188,6 +3188,8 @@ fn check_proc_cont_target(cx: &mut TyCx<'_>, kind: ProcContKind, e: ExprId) {
 }
 
 /// `inout` ポートの接続 (§23.3.3): 変数は不可 (`SM0125`)、選択は定数だけ (M2 の制限 `UN0223`)。
+/// 利用者の関数の呼び出しを含む添字は、定数関数 (§13.4.3) なら elab が後で畳み込むので、ここでは止めない (畳み込め
+/// なければ mirgen の `EL0407`)。
 fn check_inout_conn(cx: &mut TyCx<'_>, e: ExprId, id: TExprId) {
     let m = cx.module;
     let mut work = vec![e];
@@ -3212,7 +3214,9 @@ fn check_inout_conn(cx: &mut TyCx<'_>, e: ExprId, id: TExprId) {
             _ => {}
         }
     }
-    if let Some(sp) = dynamic_select(cx, id) {
+    if let Some(sp) = dynamic_select(cx, id)
+        && !has_call(cx, id)
+    {
         cx.error(
             codes::UN0223,
             sp,
@@ -3220,6 +3224,41 @@ fn check_inout_conn(cx: &mut TyCx<'_>, e: ExprId, id: TExprId) {
              a later milestone)",
         );
     }
+}
+
+/// 左辺値 `id` の選択の添字のどこかに、利用者の関数の呼び出しがあるか。
+fn has_call(cx: &TyCx<'_>, id: TExprId) -> bool {
+    let mut work = vec![id];
+    while let Some(x) = work.pop() {
+        match &cx.texprs[x].kind {
+            TExprKind::Call { .. } => return true,
+            TExprKind::Const(_) | TExprKind::Error | TExprKind::Signal(_) | TExprKind::Hier(_) => {}
+            TExprKind::Unary { arg, .. }
+            | TExprKind::LogNot { arg }
+            | TExprKind::Reduce { arg, .. }
+            | TExprKind::Conv { arg, .. } => work.push(*arg),
+            TExprKind::MinTypMax { chosen } => work.push(*chosen),
+            TExprKind::Binary { lhs, rhs, .. }
+            | TExprKind::Compare { lhs, rhs, .. }
+            | TExprKind::Logical { lhs, rhs, .. } => work.extend([*lhs, *rhs]),
+            TExprKind::Shift { value, amount, .. } => work.extend([*value, *amount]),
+            TExprKind::Pow { base, exp } => work.extend([*base, *exp]),
+            TExprKind::Cond { c, t, e } => work.extend([*c, *t, *e]),
+            TExprKind::Concat(items) | TExprKind::Repl { items, .. } => {
+                work.extend(items.iter().copied());
+            }
+            TExprKind::Select { base, sel } => {
+                match sel {
+                    SelectKind::Elem { index } => work.push(*index),
+                    SelectKind::BitsDyn { lo, .. } => work.push(*lo),
+                    SelectKind::BitsConst { .. } => {}
+                }
+                work.push(*base);
+            }
+            TExprKind::SysCall { args, .. } => work.extend(args.iter().flatten().copied()),
+        }
+    }
+    false
 }
 
 fn check_assign(cx: &mut TyCx<'_>, lhs: ExprId, rhs: ExprId) {

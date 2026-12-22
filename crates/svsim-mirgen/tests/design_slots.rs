@@ -41,6 +41,7 @@ fn numbering_rules_5_1() {
         SlotOrigin::Hier(k) => format!("hier{k}"),
         SlotOrigin::Port { decl, .. } => format!("port{}", decl.index()),
         SlotOrigin::Drive(_, leaf) => format!("drive{leaf}"),
+        SlotOrigin::GateInput { gate, term } => format!("gate{gate}.{term}"),
     };
     let names: Vec<String> = map.slots.iter().map(name).collect();
     // (1) a, w, b (モジュールとプロセスの名前付きブロック)、(2) f の f (戻り値), x, t (HIR の宣言順)、

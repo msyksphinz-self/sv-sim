@@ -3,5 +3,3 @@
 top = "top"
 description = "inout ports connected to parent bit-selects and part-selects: child pullup plus open-drain drivers on both sides of .sda(bus[0]), child-only pullup, two-level hierarchy, part-select bus with drivers on both sides and contention; readback by parent, child output and hierarchical name"
 covers = ["m2a-req-16", "inout-port", "inout-bit-select", "inout-part-select", "inout-two-level", "pullup", "open-drain"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

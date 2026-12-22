@@ -37,9 +37,14 @@ pub const UN0406: DiagCode = DiagCode("UN0406");
 /// 名前付きイベントと、信号全体でない式の項目を 1 つのイベント制御に混ぜたもの (`@(e or v[1])`。
 /// §9.4.2。名前付きイベントの起動と式の値の変化を区別できないので M3)。
 pub const UN0407: DiagCode = DiagCode("UN0407");
+/// 選択は定数だが、ネットの左辺値どうしとしてつなげられない `inout` の接続 (§23.3.3。黙って未接続にしない)。
+pub const UN0408: DiagCode = DiagCode("UN0408");
+/// 手続き的連続代入 (§10.6) の対象のうち、まだ動かせない変数 (静的なタスクの変数、連続のドライバを持つ実数・2 値の変数
+/// など。`overrides.rs`)。
+pub const UN0409: DiagCode = DiagCode("UN0409");
 /// **一時的なガード** (M2-T5 の統合時、マネージャ): sema (M2-T5) が受け付けるようになった M2a の構文のうち、
-/// elab/mirgen/runtime がまだ実行しないもの (ゲート・スイッチ、`inout` ポート、幅の違うポートで両方向に値が
-/// 伝わる接続、手続き的連続代入 `assign`/`force` 系、`%v`)。黙って誤った結果を出さないために未対応にする。
+/// elab/mirgen/runtime がまだ実行しないもの (双方向のスイッチ、幅の違うポートで両方向に値が
+/// 伝わる接続、`%v`)。黙って誤った結果を出さないために未対応にする。
 /// M2-T14b/T16a で各機能を配線したら、その分の検査を外す。
 pub const UN0499: DiagCode = DiagCode("UN0499");
 
@@ -47,7 +52,8 @@ pub const UN0499: DiagCode = DiagCode("UN0499");
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
-    EL0401, EL0402, EL0403, EL0404, EL0405, EL0406, EL0407, EL0408, UN0405, UN0406, UN0407, UN0499,
+    EL0401, EL0402, EL0403, EL0404, EL0405, EL0406, EL0407, EL0408, UN0405, UN0406, UN0407, UN0408,
+    UN0409, UN0499,
 ];
 
 #[cfg(test)]

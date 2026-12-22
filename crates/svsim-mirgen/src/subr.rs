@@ -30,8 +30,9 @@
 
 use svsim_mir::fmt::{FmtArg, FmtConv, FmtItem, FormatSpec, unescape};
 use svsim_mir::{
-    ArgDir, CallTarget, FuncId, FuncKind, Inst, LocalSigId, ParamDir, Place, ScopeRef, SigRef,
-    Support, SysArg, SysArgRange, SysArgSlot, SysFuncId, SysTaskId, TaskExec, Terminator, VType,
+    ArgDir, CallTarget, FuncId, FuncKind, Inst, LocalSigId, ParamDir, Place, ScopeRef, SigPlace,
+    SigRef, Support, SysArg, SysArgRange, SysArgSlot, SysFuncId, SysTaskId, TaskExec, Terminator,
+    VType,
 };
 use svsim_sema::hir::{Callee, DeclKind, ExprId, ExprKind, StmtId};
 use svsim_sema::typeck::{TCallee, TExprId, TExprKind};
@@ -399,6 +400,49 @@ fn fmt_args<'s>(src: Src<'s>, args: &'s [Option<ExprId>]) -> Vec<FmtArg<'s>> {
         .collect()
 }
 
+/// 書式 `spec` の `%v` (§21.2.1.5) に当たる引数か (`k` は書式から数えた番号)。
+fn is_strength_arg(spec: &FormatSpec, k: usize) -> bool {
+    spec.items.iter().any(|it| {
+        matches!(it, FmtItem::Conv { spec, arg: Some(a) }
+            if spec.conv == FmtConv::Strength && *a as usize == k)
+    })
+}
+
+/// `%v` の引数 `r` が信号 (の定数の選択) なら、強度付きで読む場所 (M2 plan.md §3.7、R-3)。それ以外の式は `None` で、
+/// 4 値の値を渡す (strong とみなす)。
+fn strength_place(lw: &mut Lw<'_, '_>, src: Src<'_>, r: TExprId) -> Option<SigPlace> {
+    let mut e = r;
+    while let TExprKind::Select { base, .. } = &src.typed.texprs[e].kind {
+        e = *base;
+    }
+    if !matches!(
+        src.typed.texprs[e].kind,
+        TExprKind::Signal(_) | TExprKind::Hier(_)
+    ) || !ty_of(src, r).is_int()
+        || crate::slots::has_dynamic_select(src.typed, r)
+    {
+        return None;
+    }
+    match lvalue(lw, src, r).single() {
+        Some(Place::Sig(p)) => Some(p),
+        _ => None,
+    }
+}
+
+/// `%v` は書式化 (M2-T16a) がまだなので止める。MIR は作る (T16a でこの検査だけを外す)。
+fn guard_strength(lw: &mut Lw<'_, '_>, spec: &FormatSpec) {
+    let used =
+        |it: &FmtItem| matches!(it, FmtItem::Conv { spec, .. } if spec.conv == FmtConv::Strength);
+    if spec.items.iter().any(used) {
+        let span = lw.b.span;
+        lw.error(
+            codes::UN0499,
+            span,
+            "the `%v` (strength) format specification is not executed yet (M2a work in progress)",
+        );
+    }
+}
+
 /// システムタスクの文 (§20、§21)。
 pub(crate) fn sys_task(lw: &mut Lw<'_, '_>, task: SysTaskId, args: &[Option<ExprId>]) {
     let src = lw.src;
@@ -428,6 +472,27 @@ pub(crate) fn sys_task(lw: &mut Lw<'_, '_>, task: SysTaskId, args: &[Option<Expr
         sysargs_task(lw, task, args);
         return;
     }
+    // 書式 (実行時まで分からなければ `None`) と、その最初の引数の番号。
+    let fmt_start = info.args.format_start().filter(|&s| s <= args.len());
+    let mut spec = fmt_start
+        .filter(|&s| {
+            let lit = args.get(s).copied().flatten();
+            let lit = lit.is_some_and(|e| matches!(src.m.exprs[e].kind, ExprKind::StrLit(_)));
+            task != SysTaskId::SFormat || lit
+        })
+        .map(|s| {
+            let radix = info.default_radix;
+            let radix = radix.unwrap_or(svsim_logic::fmt::FmtRadix::Dec);
+            build_format(&fmt_args(src, &args[s..]), radix)
+        });
+    if let Some(s) = &spec {
+        guard_strength(lw, s);
+    }
+    let strength = |i: usize| match (&spec, fmt_start) {
+        (Some(s), Some(start)) => i >= start && is_strength_arg(s, i - start),
+        _ => false,
+    };
+    let strength: Vec<bool> = (0..args.len()).map(strength).collect();
     let mut sargs = Vec::with_capacity(args.len());
     let mut post = Vec::new();
     for (i, a) in args.iter().enumerate() {
@@ -449,6 +514,12 @@ pub(crate) fn sys_task(lw: &mut Lw<'_, '_>, task: SysTaskId, args: &[Option<Expr
             _ => match str_lit(src, e) {
                 Some(b) => SysArg::Str(lw.b.str_range(&b)),
                 None => match src.typed.root(e) {
+                    Some(r)
+                        if strength[i]
+                            && let Some(place) = strength_place(lw, src, r) =>
+                    {
+                        SysArg::StrengthOf { place }
+                    }
                     Some(r) => {
                         let v = expr(lw, src, r);
                         let later = args[i + 1..]
@@ -465,27 +536,11 @@ pub(crate) fn sys_task(lw: &mut Lw<'_, '_>, task: SysTaskId, args: &[Option<Expr
         sargs.push(sa);
     }
     let mut fmt = None;
-    if let Some(start) = info.args.format_start()
-        && start <= args.len()
-    {
-        let runtime_fmt = task == SysTaskId::SFormat
-            && !args
-                .get(start)
-                .copied()
-                .flatten()
-                .is_some_and(|e| matches!(src.m.exprs[e].kind, ExprKind::StrLit(_)));
-        if !runtime_fmt {
-            let fa = fmt_args(src, &args[start..]);
-            let radix = info
-                .default_radix
-                .unwrap_or(svsim_logic::fmt::FmtRadix::Dec);
-            let mut spec = build_format(&fa, radix);
-            if lw.scope != lw.body_scope && retarget_module(&mut spec, (args.len() - start) as u32)
-            {
-                sargs.push(SysArg::Scope(ScopeRef::same(lw.scope)));
-            }
-            fmt = Some(lw.d.formats.push(spec));
+    if let (Some(mut spec), Some(start)) = (spec.take(), fmt_start) {
+        if lw.scope != lw.body_scope && retarget_module(&mut spec, (args.len() - start) as u32) {
+            sargs.push(SysArg::Scope(ScopeRef::same(lw.scope)));
         }
+        fmt = Some(lw.d.formats.push(spec));
     }
     let range = sys_range(lw, sargs);
     lw.b.push(Inst::SysTask {
@@ -522,6 +577,8 @@ fn sysargs_task(lw: &mut Lw<'_, '_>, task: SysTaskId, args: &[Option<ExprId>]) {
         info.default_radix
             .unwrap_or(svsim_logic::fmt::FmtRadix::Dec),
     );
+    guard_strength(lw, &spec);
+    let strength: Vec<bool> = (0..args.len()).map(|i| is_strength_arg(&spec, i)).collect();
     let fmt = lw.d.formats.push(spec);
     let span = lw.b.span;
     let fid = reserve_sysargs(
@@ -546,7 +603,7 @@ fn sysargs_task(lw: &mut Lw<'_, '_>, task: SysTaskId, args: &[Option<ExprId>]) {
     lw.code = svsim_mir::CodeRef::Func(fid);
     lw.in_sysargs = true;
     let mut slots = Vec::with_capacity(args.len());
-    for a in args {
+    for (i, a) in args.iter().enumerate() {
         let Some(e) = *a else {
             slots.push(SysArgSlot::Empty);
             continue;
@@ -556,6 +613,12 @@ fn sysargs_task(lw: &mut Lw<'_, '_>, task: SysTaskId, args: &[Option<ExprId>]) {
             continue;
         }
         match src.typed.root(e) {
+            Some(r)
+                if strength[i]
+                    && let Some(place) = strength_place(lw, src, r) =>
+            {
+                slots.push(SysArgSlot::StrengthOf { place });
+            }
             Some(r) => {
                 let ty = ty_of(src, r);
                 let v = expr(lw, src, r);

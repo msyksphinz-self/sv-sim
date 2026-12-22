@@ -6,5 +6,3 @@ description = "force/release on nets (driver changes while forced, release retur
 known_diff = ["ICARUS:FORCE_RHS_EXPR"]
 known_diff_reason = "Icarus 12 evaluates a force right-hand side that is an expression only once (its code generator says so for top.v:68: 'The RHS of this assignment will only be evaluated once'), so after b changes, line L (time 16) keeps w=1. A force acts as a continuous assignment and follows its RHS (IEEE 1800-2023 §10.6.2, docs/milestones/M2/plan.md §5.1): w = ~b = 0. Lines I-K (RHS is a plain signal) agree. All other lines are identical to expected.icarus.txt"
 covers = ["m2a-req-13", "force-release", "force-net", "force-variable", "force-hierarchical", "force-follow-rhs"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

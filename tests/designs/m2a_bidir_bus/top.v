@@ -119,6 +119,6 @@ module top;
     #1 cpu_oe = 1'b1; wdata = 8'h9z;
     #1 show("dataz");                   // bufif1 の data z は x として扱う: 1001xxxx
     #1 cpu_oe = 1'b0;
-    #10 $finish;
+    #12 $finish;   // clk の変わり目 (5 の倍数の時刻) と重ねない (同じ時刻だと VCD に最後の変化が出るかが競合になる)
   end
 endmodule

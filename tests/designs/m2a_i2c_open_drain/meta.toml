@@ -3,5 +3,3 @@ top = "top"
 description = "I2C-like open-drain bus: four (strong0, highz1) drivers plus pullup on SDA, START/STOP detection, address ACK/NACK, two-master arbitration, third-driver collision and release; VCD dump"
 vcd = "dump.vcd"
 covers = ["m2a-req-1", "open-drain", "drive-strength-assign", "pullup", "strength-resolution", "inout-port", "vcd"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

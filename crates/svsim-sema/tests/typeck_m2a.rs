@@ -613,7 +613,8 @@ fn tc43_16_inout_actuals() {
     let src = "module c(inout p); endmodule\n\
                module m; wire a, b; wire [3:0] bus; reg r; integer i;\n\
                c u1(.p(a)); c u2(.p(bus[1])); c u3(.p({a, b})); c u4(.p(a & b));\n\
-               c u5(.p(r)); c u6(.p(bus[i]));\nendmodule\n";
+               c u5(.p(r)); c u6(.p(bus[i])); c u7(.p(bus[f(2)]));\n\
+               function integer f(input integer x); f = x + 1; endfunction\nendmodule\n";
     let l = lower(src);
     l.assert_clean();
     let m = l.module("m");
@@ -643,6 +644,8 @@ fn tc43_16_inout_actuals() {
             vec!["SM0018"],
             vec!["SM0125"],
             vec!["UN0223"],
+            // 定数関数かもしれない添字は elab が畳み込む (M2-T14b)。
+            vec![],
         ]
     );
 }

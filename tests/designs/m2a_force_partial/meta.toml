@@ -4,5 +4,3 @@
 top = "top"
 description = "partial force/release on nets with constant right-hand sides: constant part-select, bit-select, two forced ranges released separately; unforced bits follow the drivers"
 covers = ["m2a-req-13", "force-net-part-select", "force-net-bit-select"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

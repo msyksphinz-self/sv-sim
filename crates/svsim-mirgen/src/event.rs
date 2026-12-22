@@ -91,7 +91,7 @@ fn wait_on(lw: &mut Lw<'_, '_>, sens: SensId) -> BlockId {
 }
 
 /// 式 `r` で読む信号 (edge なし)。
-fn reads_of(src: Src<'_>, r: TExprId, out: &mut Vec<SensItem>) {
+pub(crate) fn reads_of(src: Src<'_>, r: TExprId, out: &mut Vec<SensItem>) {
     walk_reads(src.typed, r, false, &mut |leaf| {
         if let Some(slot) = leaf_slot(src, leaf) {
             out.push(SensItem {

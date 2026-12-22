@@ -5,5 +5,3 @@
 top = "top"
 description = "supply0/supply1 nets as gate/expression/port/bufif1 inputs, scalar and vector, supply-strength continuous assigns beating strong and pull drivers, strong assigns onto supply nets"
 covers = ["m2a-req-5", "supply0", "supply1", "drive-strength-assign", "strength-resolution"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

@@ -5,5 +5,3 @@ top = "top"
 description = "gate delays: single, rise/fall, rise/fall/turnoff and min:typ:max specifications on and/nand/or/xor/buf/bufif0/bufif1/notif0; delay selection for transitions to 0/1/x/z (Table 28-9); $monitor and VCD dump"
 vcd = "dump.vcd"
 covers = ["m2a-req-11", "gate-delay", "gate-delay-rise-fall", "gate-delay-turnoff", "min-typ-max", "monitor", "vcd"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"
