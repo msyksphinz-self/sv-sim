@@ -40,7 +40,10 @@
 //!   [`crate::net::StoreKind`] と種類の整合、感度の表 (`gate_sens` 等) がゲート・スイッチから作った表と同じ。
 //! - 局所番号の規則 (5) の駆動の位置 (`ContAssign`/`PortConn` の本体の `Store` の `dst`、`DriveDelayed` の
 //!   `dst`) が配列の要素の選択を持たない。配列のネットの要素を指す駆動の位置は、`SlotEntry.off` が要素の
-//!   先頭を指し、型は要素の型 ([`VerifyErrorKind::DriverPlace`])。ドライバの枠の信号を書くのは駆動の位置だけ。
+//!   先頭を指し、型は要素の型 ([`VerifyErrorKind::DriverPlace`])。
+//! - **どれかのインスタンスで**ドライバの枠になる局所番号は、駆動の位置の書き込み先としてだけ使う (読み出し・感度・
+//!   `StrengthOf`・上書きの対象・他の書き込みは誤り)。単位で管理するビットは本体から直接書かない
+//!   (全インスタンスで `inst_slots` を引いて確かめる。M2-T3a-fix)。
 //! - 上書きの位置 (`SpecInfo.overrides`) の対象・本体・感度、`Force`/`Release`/`ProcAssign`/`Deassign` の
 //!   位置の範囲と種類、値の幅 ([`VerifyErrorKind::Override`])、`OverrideWrite` は同じ位置の
 //!   `ProcKind::Override` の本体だけ ([`VerifyErrorKind::MisplacedOverrideWrite`])。
@@ -109,7 +112,8 @@ pub enum VerifyErrorKind {
     /// [`VerifyErrorKind::OutOfRange`])。M2-T3a。
     NetTable,
     /// 駆動の位置 (局所番号の規則 (5)) の誤り: 配列の要素の選択がある、`DriveDelayed` が連続代入の本体の外、
-    /// ドライバの枠の信号を駆動の位置の外から書く、遅延の形の誤り (M2-T3a)。
+    /// ドライバの枠の信号を駆動の位置の外で使う (読み書き・感度)、単位で管理するビットを直接書く、枠の
+    /// 書き方の誤り (タップの無いビット・定数や `Strength` の枠)、遅延の形の誤り (M2-T3a、T3a-fix)。
     DriverPlace,
     /// 上書きの位置 (`SpecInfo.overrides`) の不整合、命令と位置の種類・値の幅の不一致 (M2-T3a)。
     Override,
@@ -158,6 +162,7 @@ pub fn verify(d: &MirDesign) -> Result<(), Vec<VerifyError>> {
         ref_specs: BTreeMap::new(),
         drive_slots: collect_drive_slots(d),
         override_widths: BTreeMap::new(),
+        net_ix: nets::NetIndex::default(),
     };
     v.check_tables();
     for (p, _) in d.procs.iter_enumerated() {
@@ -166,6 +171,7 @@ pub fn verify(d: &MirDesign) -> Result<(), Vec<VerifyError>> {
     for (f, _) in d.funcs.iter_enumerated() {
         v.check_code(CodeRef::Func(f));
     }
+    v.check_slot_writers();
     if v.errs.is_empty() {
         Ok(())
     } else {
@@ -195,6 +201,8 @@ struct Verifier<'a> {
     drive_slots: BTreeSet<(MirSpecId, u32)>,
     /// (特殊化, 上書きの位置) → 値の型 (対象の幅の和。実数の対象 1 個なら `real`)。表の検査で作る。
     override_widths: BTreeMap<(MirSpecId, OverrideSiteId), VType>,
+    /// ネットの検査の索引 (M2-T3a-fix。表の検査の始めに 1 回だけ作る)。
+    net_ix: nets::NetIndex,
 }
 
 /// 駆動の位置として使う (特殊化, 局所番号) を集める (M2-T3a)。
@@ -993,6 +1001,7 @@ impl<'a> Verifier<'a> {
             }
         }
         // M2-T3a: ネットの表と上書きの位置。
+        self.build_net_index();
         self.check_nets();
         self.check_overrides();
     }
@@ -1150,6 +1159,7 @@ impl<'a> Verifier<'a> {
                             format!("func{}: static place in automatic function", fid.as_u32()),
                         );
                     }
+                    self.check_not_driver_slot(cx, s, "a parameter place");
                     self.slot_ty(cx, s)
                 }
                 ParamPlace::Auto(a) => {
@@ -1311,6 +1321,7 @@ impl<'a> Verifier<'a> {
                     ),
                 );
             }
+            self.check_not_driver_slot(cx, it.slot, "a sensitivity item");
         }
     }
 
@@ -1526,7 +1537,10 @@ impl<'a> Verifier<'a> {
                     None
                 }
             }
-            Operand::Sig(p) => self.sig_ty(cx, p, allow_array),
+            Operand::Sig(p) => {
+                self.check_not_driver_slot(cx, p.slot, "an operand");
+                self.sig_ty(cx, p, allow_array)
+            }
             Operand::Temp(t) => self.temp_ty(cx, *t),
             Operand::Auto(p) => self.auto_ty(cx, p, allow_array),
         }
@@ -1538,6 +1552,7 @@ impl<'a> Verifier<'a> {
                 if cx.is_sysargs() {
                     self.check_sysargs_store(cx, s.slot);
                 }
+                self.check_sig_write(cx, s, false);
                 self.sig_ty(cx, s, false)
             }
             Place::Temp(t) => self.temp_ty(cx, *t),
@@ -1679,6 +1694,16 @@ impl<'a> Verifier<'a> {
             let Some(si) = d.signals.get(e.sig) else {
                 continue;
             };
+            if si.kind == SignalKind::DriverSlot {
+                return Err((
+                    VerifyErrorKind::DriverPlace,
+                    format!(
+                        "signal reference s{} is a driver slot in inst{}",
+                        r.slot.as_u32(),
+                        target.as_u32()
+                    ),
+                ));
+            }
             if si.inst != target && !si.aliases.iter().any(|a| a.inst == target) {
                 return Err((
                     VerifyErrorKind::Structure,
@@ -1795,6 +1820,7 @@ impl<'a> Verifier<'a> {
                     None
                 }
                 SysArg::Mem(slot) => {
+                    self.check_not_driver_slot(cx, *slot, "a memory argument");
                     if slot.as_u32() >= self.d.specs[cx.spec].n_slots {
                         self.err_at(
                             Some(cx),
@@ -1936,6 +1962,7 @@ impl<'a> Verifier<'a> {
                         "ScheduleNba in SysArgs body",
                     );
                 }
+                self.check_sig_write(cx, dst, false);
                 let dt = self.sig_ty(cx, dst, false);
                 let st = self.operand_ty(cx, src, false);
                 self.expect_shape(cx, "ScheduleNba", st, dt);

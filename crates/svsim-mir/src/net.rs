@@ -181,18 +181,18 @@ impl ResKind {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ResMode {
     /// 4 値のワード並列の解決 (`svsim_logic::ops::resolve`)。全ドライバの駆動強度が同じ `(s, s)` で、
-    /// 曖昧な出力 (bufif・MOS) のドライバ・スイッチ網・`supply*` を含まないとき。
+    /// 曖昧な出力 (bufif・MOS) のドライバ・スイッチ網・`supply*`・`trireg` を含まないとき。検証器は、全タップの
+    /// 枠が [`SlotFormat::Value4`] で駆動強度が `(s, s)` であることを確かめる。
     ///
     /// 単位のビットの強度 (`strength_of`、MOS の入力、`%v`) は「4 値 + `s`」(`from_logic(v, (s, s))`)。
-    /// `tri0`/`tri1` で z が 0/1 になったビットは `Pu0`/`Pu1`。**`trireg` で z (電荷保持) のビットは
-    /// 電荷強度** ([`ResKind::Trireg`] の `charge`) で読む (test-plan Q-7 のマネージャ回答: plan §4.7 を正とし
-    /// §3.4 の「4 値 + s」の例外とする)。
+    /// `tri0`/`tri1` で z が 0/1 になったビットは `Pu0`/`Pu1`。`trireg` は駆動の `St1` と保持の `Me1` を
+    /// 区別するため常に [`ResMode::Strength`] (plan §4.7、v1.3)。
     /// `tri0`/`tri1` は `s >= strong` のときだけ (検証器が確かめる)。
     Res4 {
         /// 全ドライバの共通の強度。
         s: Strength,
     },
-    /// 強度付きの解決 (`svsim_logic::strength::resolve_strength`)。単位ごとに強度の面
+    /// 強度付きの解決 (`svsim_logic::strength::resolve_strength`)。`supply*` と `trireg` は常にこれ。単位ごとに強度の面
     /// ([`NetUnit::strength_off`]) を持つ。
     Strength,
 }
@@ -270,7 +270,8 @@ pub struct SigSeg {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SlotFormat {
     /// 4 値 + 静的な強度 ([`DriverSlot::strength`])。強度付きの値は `from_logic(v, strength)`。
-    /// 連続代入・ポート接続・n 入力ゲートと buf/not の出力。
+    /// 連続代入・ポート接続・n 入力ゲートと buf/not の出力 (これらは `Strength` の枠に書けない。
+    /// 本体の `Store` は 4 値しか書かず、解決は強度の面だけを読むため。検証器が確かめる)。
     Value4,
     /// 1 ビット 1 バイトの `SVal` ([`DriverSlot::strength_off`] の面)。曖昧な値を出すゲート
     /// (bufif/notif/MOS/cmos) と pull (§4.6)。枠の信号 ([`DriverSlot::sig`]) の 4 値の面には `to_logic` の
@@ -281,6 +282,9 @@ pub enum SlotFormat {
 /// ドライバの枠 (plan M2 §4.1)。**対象 (スカラ・packed のネットはネット全体、配列のネットは駆動する
 /// 要素 1 個) の影**。初期値は X (プロセス・ゲートのドライバ) か定数 (§4.12) で、ドライバが書かない
 /// ビットは Z。
+///
+/// 検証器が確かめること: どの枠も 1 つ以上の単位のタップになり、書かれるビットはタップで覆われる。枠の同じ
+/// ビットの書き手 (駆動の位置のプロセスの実体・ゲートの出力の端子) は 1 つ以下、定数の枠では 0。
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct DriverSlot {
     /// 格納 ([`crate::ir::SignalKind::DriverSlot`] の信号。対象のネットの要素と同じ型、配列でない。
@@ -760,6 +764,20 @@ impl NetTable {
     }
 }
 
+/// 信号の範囲の列 `segs` (`(elem, sig_bit_lo)` の昇順で重ならない。[`NetSigInfo::segs`]) のうち、要素 `elem` の
+/// ビット `[lo, hi)` と重なる部分 (二分探索)。`lo >= hi` なら空。
+pub fn overlapping_segs(segs: &[SigSeg], elem: Option<u64>, lo: u32, hi: u32) -> &[SigSeg] {
+    if lo >= hi {
+        return &[];
+    }
+    // 重ならない昇順の列なので、終わりのビットも `(elem, 終わり)` の昇順。
+    let end = |g: &SigSeg| u64::from(g.sig_bit_lo) + u64::from(g.width);
+    let a = segs.partition_point(|g| (g.elem, end(g)) <= (elem, u64::from(lo)));
+    let rest = &segs[a..];
+    let n = rest.partition_point(|g| (g.elem, g.sig_bit_lo) < (elem, hi));
+    &rest[..n]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -775,6 +793,25 @@ mod tests {
         assert!(t.get(SignalId::new(9)).is_empty());
         let e: CsrTable<SignalId, GateId> = CsrTable::default();
         assert!(e.is_empty() && e.get(SignalId::new(0)).is_empty());
+    }
+
+    #[test]
+    fn overlapping_segs_binary_search() {
+        let g = |elem, sig_bit_lo, width| SigSeg {
+            unit: UnitId::new(0),
+            elem,
+            sig_bit_lo,
+            unit_bit_lo: 0,
+            width,
+        };
+        let v = [g(None, 2, 2), g(None, 4, 1), g(None, 8, 4)];
+        let f = |lo, hi| overlapping_segs(&v, None, lo, hi).len();
+        assert_eq!((f(0, 2), f(0, 3), f(3, 5), f(5, 8)), (0, 1, 2, 0));
+        assert_eq!((f(0, 32), f(12, 32), f(9, 9), f(9, 10)), (3, 0, 0, 1));
+        let v = [g(Some(1), 0, 4), g(Some(3), 0, 4)];
+        assert_eq!(overlapping_segs(&v, Some(1), 3, 9), &v[..1]);
+        assert!(overlapping_segs(&v, Some(2), 0, 4).is_empty());
+        assert_eq!(overlapping_segs(&v, Some(3), 0, 1), &v[1..]);
     }
 
     #[test]

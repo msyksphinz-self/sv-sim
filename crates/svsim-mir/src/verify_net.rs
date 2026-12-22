@@ -13,10 +13,14 @@
 //!   (TC8 の 2・3)、メンバの信号の `store` は `Unit`/`Overridable`、メンバの全ビットがその信号の
 //!   `segs` で覆われる。タップ `(slot, slot_bit_lo)` は昇順で、枠の幅に収まり、`(target, elem, slot_bit_lo)`
 //!   のメンバがある。`Strength` ⇔ `strength_off: Some` (アリーナに収まる)、`supply*` は `Strength`
-//!   (m-5、TC8 の 14)、網に入った単位は `Strength` (TC8 の 13)、`Res4 { s }` は `s != highz`、
+//!   (m-5、TC8 の 14)、`trireg` も `Strength` (§4.7、v1.3)、網に入った単位は `Strength` (TC8 の 13)、
+//!   `Res4 { s }` は `s` が駆動強度 (highz・電荷強度でない) で全タップの枠が `Value4`・強度 `(s, s)`、
 //!   `tri0`/`tri1` の `Res4` は `s >= strong` (§3.4)、`trireg` の電荷強度は電荷強度、`decay` は `trireg` だけ。
 //! - 枠: 信号の種類が `DriverSlot` (TC8 の 5)・配列でない・対象の要素と同じ形。`Strength` の形 ⇔
-//!   `strength_off: Some`。駆動強度が `(highz0, highz1)` でない。定数は枠と同じ形。
+//!   `strength_off: Some`。駆動強度が `(highz0, highz1)` でなく、電荷強度を含まない (ゲートも同じ)。定数は枠と
+//!   同じ形。タップが 1 個以上。書かれるビット (駆動の位置・ゲートの出力) はタップで覆われ、同じビットの書き手は
+//!   1 つ、定数の枠では 0。プロセスと n 入力ゲート・buf/not が書く枠は `Value4`。静的な感度を持たない。
+//! - 強度の面どうし、強度の面と信号の格納は、アリーナの区間が重ならない。
 //! - ゲート: 出力が先頭に並び (TC8 の 9: 出力の端子の `out` が `None` は誤り)、種類ごとの端子の数、
 //!   `reads_strength` は MOS/cmos のデータ入力だけ。曖昧な出力のゲートは `Strength` の枠に書き、`Direct` は
 //!   n 入力ゲートと buf/not だけで、そのビットは単位で管理しない。`Value4` の枠の強度はゲートの強度。
@@ -28,18 +32,39 @@
 //! 対象は局所番号 + 定数の選択 (`Sel.elem` は `OverrideSite.args` の定数、ビットは静的)。`force` の対象は
 //! 変数全体・ネット・ネットの定数の選択 (配列のネットの要素を含む)、`assign` は変数全体だけ。全インスタンスで
 //! 対象の信号が `StoreKind::Overridable`。`body` と `sens` は両方あるか両方無いかで、`body` は同じ位置の
-//! `ProcKind::Override`。`ProcKind::Override` の本体は位置から指され、時刻 0 に起動しない。
+//! `ProcKind::Override` で、その `WaitEvent` の感度は `sens` と同じ。`ProcKind::Override` の本体は位置から指され、
+//! 時刻 0 に起動しない。
+//! `force`/`release` の対象のネットのビットは、全インスタンスで単位に管理される (§4.2 の 6)。対象が変数なら、
+//! 連続のドライバ (連続代入・ポート接続・ゲート) が直接書いていてはいけない (§5.1: 連続のドライバを持つ変数は
+//! ネットと同じ扱いで、ドライバの値を枠に残す)。手続きだけが書く変数は単位を持たなくてよい。
+//!
+//! # 本体の書き込み (M2-T3a-fix)
+//! 書き込みごとに、特殊化の**全インスタンス**で `inst_slots` を引く。実体がネット・変数なら、書くビット範囲が
+//! 単位の `segs` と重なってはいけない (単位のビットを書くのは runtime の解決だけ。[`StoreKind::Unit`])。実体が枠なら
+//! 上の枠の規則。単位の無い設計 (M1 の MIR) ではどちらも対象が無く、調べない。
+//!
+//! # 検証器で区別できないもの
+//! 規則 (5) の局所番号が配列のネットの要素 `k` を指すつもりで `SlotEntry.off` に配列の先頭を入れた (要素の指定
+//! 忘れ) 場合、要素 0 を指す正しい位置と同じ形なので見つけられない (mirgen のゴールドで確かめる)。
 
 use std::ops::Range;
 
 use svsim_common::Idx;
-use svsim_logic::strength::Strength;
+use svsim_logic::ops::select::{Index, index_value, index_value2};
+use svsim_logic::strength::{DriveStrength, Strength};
 
 use super::{BodyCx, BodyRole, Verifier, VerifyErrorKind};
-use crate::ids::{CompId, GateId, MirSpecId, OverrideSiteId, SignalId};
-use crate::ir::{BitSel, Body, Operand, OverrideKind, ProcKind, SigPlace, SignalInfo, SignalKind};
+use crate::ids::{
+    CompId, DrvSlotId, GateId, InstId, LocalSigId, MirSpecId, OverrideSiteId, ProcInstId, SignalId,
+    UnitId,
+};
+use crate::ir::{
+    BitSel, Body, CodeRef, Operand, OverrideKind, OverrideSite, ProcKind, SigPlace, SignalInfo,
+    SignalKind, SlotEntry, Terminator,
+};
 use crate::net::{
-    CsrTable, GateKind, GateOut, ResKind, ResMode, SlotFormat, StoreKind, SwitchKind,
+    CsrTable, GateKind, GateOut, ResKind, ResMode, SigSeg, SlotFormat, StoreKind, SwitchKind,
+    overlapping_segs,
 };
 use crate::vtype::VType;
 
@@ -77,7 +102,422 @@ fn is_netlike(k: SignalKind) -> bool {
     matches!(k, SignalKind::Net | SignalKind::Hidden)
 }
 
+/// 駆動強度として正しいか: `(highz0, highz1)` でなく、電荷強度 (`trireg` だけ。§28.11) を含まない。
+fn drive_strength_ok(s: DriveStrength) -> bool {
+    !(s.s0 == Strength::HighZ && s.s1 == Strength::HighZ) && !s.s0.is_charge() && !s.s1.is_charge()
+}
+
+/// `segs` が要素 `elem` のビット `[lo, hi)` を全部覆うか。
+fn segs_cover(segs: &[SigSeg], elem: Option<u64>, lo: u32, hi: u32) -> bool {
+    let mut at = u64::from(lo);
+    for g in overlapping_segs(segs, elem, lo, hi) {
+        if u64::from(g.sig_bit_lo) > at {
+            return false;
+        }
+        at = at.max(u64::from(g.sig_bit_lo) + u64::from(g.width));
+    }
+    at >= u64::from(hi)
+}
+
+/// 連続代入・ポート接続の本体か。
+fn is_cont(cx: &BodyCx<'_>) -> bool {
+    matches!(
+        cx.role,
+        BodyRole::Proc(ProcKind::ContAssign { .. } | ProcKind::PortConn { .. })
+    )
+}
+
+/// 局所番号・信号の印: ドライバの枠。
+const DRV: u8 = 1;
+/// 印: 単位で管理する範囲を持つ。
+const SEGS: u8 = 2;
+/// 印: `force`/`release` の対象の変数。
+const FORCED_VAR: u8 = 4;
+
+/// ネットの検査の索引 (全インスタンスを何度もなめないため)。
+#[derive(Default)]
+pub(super) struct NetIndex {
+    /// 特殊化ごとのインスタンス (信号表の範囲が正しいものだけ)。
+    spec_insts: Vec<Vec<InstId>>,
+    /// 特殊化・局所番号ごとの印: 全インスタンスの実体の信号の印の和 (インスタンスの並びに依存しない)。
+    slot_flags: Vec<Vec<u8>>,
+    /// 信号ごとの印。
+    sig_flags: Vec<u8>,
+    /// プロセスの本体ごとの実体。
+    proc_insts: Vec<Vec<ProcInstId>>,
+    /// 枠のタップが覆うビット `(枠, 先頭, 終わり)`。昇順で、つながる範囲はまとめてある。
+    cover: Vec<(u32, u64, u64)>,
+    /// 枠への書き込み (最後に書き手の重複を調べる)。
+    writes: Vec<SlotWrite>,
+}
+
+/// 枠の書き手。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Writer {
+    /// ゲートの端子 (`gate_pins` の中のゲートの端子の番号)。
+    Gate(GateId, u32),
+    /// 駆動の位置: プロセスの実体と局所番号 (連結の左辺の葉はそれぞれ別のドライバ)。
+    Proc(ProcInstId, LocalSigId),
+}
+
+/// 枠のビット `[lo, hi)` への書き込み。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct SlotWrite {
+    slot: DrvSlotId,
+    writer: Writer,
+    lo: u32,
+    hi: u32,
+}
+
+/// 書き込み先の要素。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ElemSel {
+    /// 1 個 (配列でなければ `None`)。
+    One(Option<u64>),
+    /// 静的に決まらない (どの要素かもしれない)。
+    Any,
+}
+
 impl Verifier<'_> {
+    // -----------------------------------------------------------------------------------------
+    // 索引と、本体の書き込み・読み出しの規則 (M2-T3a-fix)
+    // -----------------------------------------------------------------------------------------
+
+    /// [`NetIndex`] を作る。
+    pub(super) fn build_net_index(&mut self) {
+        let d = self.d;
+        let mut ix = NetIndex {
+            spec_insts: vec![Vec::new(); d.specs.len()],
+            slot_flags: vec![Vec::new(); d.specs.len()],
+            sig_flags: Vec::with_capacity(d.signals.len()),
+            proc_insts: vec![Vec::new(); d.procs.len()],
+            ..NetIndex::default()
+        };
+        for (iid, inst) in d.insts.iter_enumerated() {
+            let Some(spec) = d.specs.get(inst.spec) else {
+                continue;
+            };
+            let sl = &inst.slots;
+            if sl.start <= sl.end
+                && sl.end - sl.start == spec.n_slots
+                && sl.end as usize <= d.inst_slots.len()
+            {
+                ix.spec_insts[inst.spec.index()].push(iid);
+            }
+        }
+        for s in d.signals.iter() {
+            let mut f = 0;
+            if s.kind == SignalKind::DriverSlot || matches!(s.store, StoreKind::DriverSlot(_)) {
+                f |= DRV;
+            }
+            if s.net.as_ref().is_some_and(|n| n.segs.start < n.segs.end) {
+                f |= SEGS;
+            }
+            ix.sig_flags.push(f);
+        }
+        for (spec, sp) in d.specs.iter_enumerated() {
+            for o in sp.overrides.iter() {
+                if o.kind != OverrideKind::Force {
+                    continue;
+                }
+                for &iid in &ix.spec_insts[spec.index()] {
+                    for t in &o.targets {
+                        if let Some(e) = self.entry(iid, t.slot)
+                            && d.signals
+                                .get(e.sig)
+                                .is_some_and(|s| s.kind == SignalKind::Var)
+                        {
+                            ix.sig_flags[e.sig.index()] |= FORCED_VAR;
+                        }
+                    }
+                }
+            }
+        }
+        for (k, insts) in ix.spec_insts.iter().enumerate() {
+            let fl = &mut ix.slot_flags[k];
+            for &iid in insts {
+                let sl = &d.insts[iid].slots;
+                let es = &d.inst_slots[sl.start as usize..sl.end as usize];
+                fl.resize(es.len(), 0);
+                for (f, e) in fl.iter_mut().zip(es) {
+                    *f |= ix.sig_flags.get(e.sig.index()).copied().unwrap_or(0);
+                }
+            }
+        }
+        for (i, pi) in d.proc_insts.iter_enumerated() {
+            if let Some(l) = ix.proc_insts.get_mut(pi.proc.index()) {
+                l.push(i);
+            }
+        }
+        let mut cover: Vec<(u32, u64, u64)> = Vec::with_capacity(d.nets.taps.len());
+        for u in d.nets.units.iter() {
+            let ts = d.nets.taps.get(u.taps.start as usize..u.taps.end as usize);
+            for t in ts.unwrap_or(&[]) {
+                let lo = u64::from(t.slot_bit_lo);
+                cover.push((t.slot.as_u32(), lo, lo + u64::from(u.width)));
+            }
+        }
+        cover.sort_unstable();
+        for c in cover {
+            match ix.cover.last_mut() {
+                Some(l) if l.0 == c.0 && c.1 <= l.2 => l.2 = l.2.max(c.2),
+                _ => ix.cover.push(c),
+            }
+        }
+        self.net_ix = ix;
+    }
+
+    /// インスタンス `inst` の局所番号 `s` の実体 (範囲外なら `None`)。
+    fn entry(&self, inst: InstId, s: LocalSigId) -> Option<SlotEntry> {
+        let r = &self.d.insts[inst].slots;
+        let i = r.start.checked_add(s.as_u32()).filter(|&i| i < r.end)?;
+        self.d.inst_slots.get(i as usize).copied()
+    }
+
+    fn slot_flags(&self, spec: MirSpecId, s: LocalSigId) -> u8 {
+        let l = self.net_ix.slot_flags.get(spec.index());
+        l.and_then(|l| l.get(s.index())).copied().unwrap_or(0)
+    }
+
+    fn sig_flags(&self, s: SignalId) -> u8 {
+        self.net_ix.sig_flags.get(s.index()).copied().unwrap_or(0)
+    }
+
+    /// どれかのインスタンスでドライバの枠になる局所番号か。
+    pub(super) fn is_driver_slot(&self, spec: MirSpecId, s: LocalSigId) -> bool {
+        self.slot_flags(spec, s) & DRV != 0
+    }
+
+    /// 枠になりうる局所番号を駆動の位置の書き込み先以外で使っていないか (§4.3: 読む側は規則 (1) の局所番号で
+    /// 解決後の値を読む)。
+    pub(super) fn check_not_driver_slot(&mut self, cx: &BodyCx<'_>, s: LocalSigId, what: &str) {
+        if self.is_driver_slot(cx.spec, s) {
+            self.err_at(
+                Some(cx),
+                VerifyErrorKind::DriverPlace,
+                format!("driver slot s{} used as {what}", s.as_u32()),
+            );
+        }
+    }
+
+    /// 枠 `k` のビット `[lo, hi)` がタップで覆われるか。
+    fn slot_covered(&self, k: DrvSlotId, lo: u32, hi: u32) -> bool {
+        let c = &self.net_ix.cover;
+        let i = c.partition_point(|c| (c.0, c.2) <= (k.as_u32(), u64::from(lo)));
+        c.get(i)
+            .is_some_and(|c| c.0 == k.as_u32() && c.1 <= u64::from(lo) && u64::from(hi) <= c.2)
+    }
+
+    /// 定数の添字の値 (interp と同じ読み方。§11.5.1)。X/Z なら `Unknown`。
+    fn const_index(&self, c: crate::ids::ConstRef) -> Index {
+        let k = &self.d.consts;
+        if !k.contains(c) {
+            return Index::Unknown;
+        }
+        let signed = matches!(k.ty(c), VType::Int { signed: true, .. });
+        match (k.logic(c), k.bits(c)) {
+            (Some(v), _) => index_value(v, signed),
+            (_, Some(v)) => index_value2(v, signed),
+            _ => Index::Unknown,
+        }
+    }
+
+    /// 実体 `e` に場所 `p` を当てはめたときの要素とビット範囲 `[lo, hi)`。何も書かない (添字が範囲外・X。
+    /// §11.5.1) か、形の誤り (別の検査が報告する) なら `None`。`args` は `p.sel.elem` が指す列。
+    fn touched(
+        &self,
+        spec: MirSpecId,
+        e: SlotEntry,
+        p: &SigPlace,
+        args: &[Operand],
+    ) -> Option<(ElemSel, u32, u32)> {
+        let s = self.d.signals.get(e.sig)?;
+        let w = int_width(s)?;
+        let elem = match (&s.storage.array, p.sel.elem) {
+            (None, None) => ElemSel::One(None),
+            (None, Some(_)) => return None,
+            (Some(a), Some(r)) => {
+                let mut idx = Vec::with_capacity(r.len as usize);
+                let mut known = true;
+                for op in r.get(args)? {
+                    match op {
+                        Operand::Const(c) => match self.const_index(*c) {
+                            Index::Value(v) => idx.push(v),
+                            Index::Unknown => return None,
+                        },
+                        _ => known = false,
+                    }
+                }
+                if known {
+                    ElemSel::One(Some(a.linear_index(&idx)?))
+                } else {
+                    ElemSel::Any
+                }
+            }
+            // 規則 (5) の駆動の位置: `off` が要素の先頭を指す。
+            (Some(a), None) if self.drive_slots.contains(&(spec, p.slot.as_u32())) => {
+                let rel = e.off.0.checked_sub(s.storage.off.0)?;
+                ElemSel::One(Some(u64::from(rel.checked_div(a.elem_words)?)))
+            }
+            (Some(_), None) => ElemSel::Any,
+        };
+        let (lo, hi) = match p.sel.bits {
+            BitSel::All | BitSel::Dyn { .. } => (0, w),
+            BitSel::Const { lo, width } => {
+                let clip = |x: i64| x.clamp(0, i64::from(w)) as u32;
+                (clip(lo), clip(lo.saturating_add(i64::from(width))))
+            }
+        };
+        (lo < hi).then_some((elem, lo, hi))
+    }
+
+    /// 本体の信号への書き込み (モジュールの doc の「本体の書き込み」)。`drive` は駆動の位置
+    /// (`ContAssign`/`PortConn` の本体の `Store`/`DriveDelayed`) か。誤りは最初の 1 インスタンスだけ報告する。
+    pub(super) fn check_sig_write(&mut self, cx: &BodyCx<'_>, dst: &SigPlace, drive: bool) {
+        use VerifyErrorKind::DriverPlace as P;
+        let fl = self.slot_flags(cx.spec, dst.slot);
+        if fl == 0 {
+            return;
+        }
+        let ls = dst.slot.as_u32();
+        if fl & DRV != 0 && !drive {
+            self.err_at(
+                Some(cx),
+                P,
+                format!(
+                    "driver slot s{ls} written outside a continuous assignment/port connection"
+                ),
+            );
+            return;
+        }
+        for i in 0..self.net_ix.spec_insts[cx.spec.index()].len() {
+            let iid = self.net_ix.spec_insts[cx.spec.index()][i];
+            if let Err(m) = self.write_ok(cx, iid, dst) {
+                self.err_at(Some(cx), P, format!("s{ls} in inst{}: {m}", iid.as_u32()));
+                break;
+            }
+        }
+        // 書き手の記録 (動くのは `proc_insts` にある実体だけ)。
+        if fl & DRV != 0
+            && let CodeRef::Proc(p) = cx.code
+        {
+            for i in 0..self.net_ix.proc_insts[p.index()].len() {
+                let pi = self.net_ix.proc_insts[p.index()][i];
+                let inst = self.d.proc_insts[pi].inst;
+                if inst.index() < self.d.insts.len()
+                    && let Some(e) = self.entry(inst, dst.slot)
+                    && let Some(StoreKind::DriverSlot(slot)) =
+                        self.d.signals.get(e.sig).map(|s| s.store)
+                    && let Some((_, lo, hi)) = self.touched(cx.spec, e, dst, &cx.body().args)
+                {
+                    let writer = Writer::Proc(pi, dst.slot);
+                    self.net_ix.writes.push(SlotWrite {
+                        slot,
+                        writer,
+                        lo,
+                        hi,
+                    });
+                }
+            }
+        }
+    }
+
+    /// インスタンス `inst` での書き込みの検査。
+    fn write_ok(&self, cx: &BodyCx<'_>, inst: InstId, dst: &SigPlace) -> Result<(), String> {
+        let d = self.d;
+        let Some(e) = self.entry(inst, dst.slot) else {
+            return Ok(());
+        };
+        let f = self.sig_flags(e.sig);
+        if f == 0 {
+            return Ok(());
+        }
+        let Some((elem, lo, hi)) = self.touched(cx.spec, e, dst, &cx.body().args) else {
+            return Ok(());
+        };
+        let s = &d.signals[e.sig];
+        let sn = e.sig.as_u32();
+        if let StoreKind::DriverSlot(k) = s.store {
+            let kn = k.as_u32();
+            let Some(sl) = d.nets.slots.get(k) else {
+                return Ok(());
+            };
+            if sl.format != SlotFormat::Value4 {
+                return Err(format!(
+                    "process drives slot{kn} whose format is {:?} (needs Value4)",
+                    sl.format
+                ));
+            }
+            if sl.constant.is_some() {
+                return Err(format!("process drives the constant slot{kn}"));
+            }
+            if !self.slot_covered(k, lo, hi) {
+                return Err(format!(
+                    "bits [{lo}, {hi}) of slot{kn} are not all tapped by units"
+                ));
+            }
+            return Ok(());
+        }
+        if let Some(net) = &s.net {
+            let segs = d.nets.segs_of(&net.segs);
+            let hit = match elem {
+                ElemSel::One(el) => !overlapping_segs(segs, el, lo, hi).is_empty(),
+                ElemSel::Any => segs.iter().any(|g| {
+                    g.sig_bit_lo < hi && u64::from(g.sig_bit_lo) + u64::from(g.width) > lo.into()
+                }),
+            };
+            if hit {
+                return Err(format!(
+                    "bits [{lo}, {hi}) of signal{sn} overlap unit-managed bits (only the \
+                     resolution writes them; drive through a driver slot)"
+                ));
+            }
+        }
+        if is_cont(cx) && f & FORCED_VAR != 0 {
+            return Err(format!(
+                "variable signal{sn} is a force/release target, so its continuous driver must go \
+                 through a driver slot (§5.1)"
+            ));
+        }
+        Ok(())
+    }
+
+    /// 枠の同じビットの書き手が 1 つか (プロセスの実体・ゲートの出力の端子)。全本体の検査の後に呼ぶ。
+    pub(super) fn check_slot_writers(&mut self) {
+        // 書き手ごとに範囲をまとめる (同じ駆動の位置が分岐ごとに `Store` を持つのは書き手 1 つ)。
+        let mut v = std::mem::take(&mut self.net_ix.writes);
+        v.sort_unstable();
+        v.dedup_by(|b, a| {
+            let same = a.slot == b.slot && a.writer == b.writer && b.lo <= a.hi;
+            if same {
+                a.hi = a.hi.max(b.hi);
+            }
+            same
+        });
+        v.sort_unstable_by_key(|w| (w.slot, w.lo, w.hi, w.writer));
+        let mut last: Option<SlotWrite> = None;
+        for w in v {
+            match last {
+                Some(l) if l.slot == w.slot && w.lo < l.hi => {
+                    self.derr(
+                        VerifyErrorKind::NetTable,
+                        format!(
+                            "slot{} bit {}: written by both {:?} and {:?} (one writer per bit)",
+                            w.slot.as_u32(),
+                            w.lo,
+                            l.writer,
+                            w.writer
+                        ),
+                    );
+                    if w.hi > l.hi {
+                        last = Some(w);
+                    }
+                }
+                _ => last = Some(w),
+            }
+        }
+    }
+
     // -----------------------------------------------------------------------------------------
     // ネットの表
     // -----------------------------------------------------------------------------------------
@@ -98,6 +538,7 @@ impl Verifier<'_> {
                 self.derr(N, format!("{name}: items without starts"));
             }
         } else if t.starts.len() != n_sig + 1
+            || t.starts[0] != 0
             || t.starts.last().copied() != Some(t.items.len() as u32)
             || t.starts.windows(2).any(|w| w[0] > w[1])
         {
@@ -127,10 +568,7 @@ impl Verifier<'_> {
         let Some(net) = d.signals.get(sig).and_then(|s| s.net.as_ref()) else {
             return false;
         };
-        d.nets
-            .segs_of(&net.segs)
-            .iter()
-            .any(|g| g.elem == elem && g.sig_bit_lo <= bit && bit - g.sig_bit_lo < g.width)
+        !overlapping_segs(d.nets.segs_of(&net.segs), elem, bit, bit.saturating_add(1)).is_empty()
     }
 
     pub(super) fn check_nets(&mut self) {
@@ -140,6 +578,30 @@ impl Verifier<'_> {
         let n_sig = d.signals.len();
         let arena = u64::from(d.layout.len_words());
         let fits = |off: u32, bits: u32| u64::from(off) + u64::from(bits.div_ceil(8)) <= arena;
+
+        // メンバの索引 (単位, 信号, 要素, 先頭のビット) (昇順。二分探索で引く)。
+        let mut member_ix: Vec<(UnitId, SignalId, Option<u64>, u64)> = Vec::new();
+        for (uid, u) in n.units.iter_enumerated() {
+            let ms = n
+                .members
+                .get(u.members.start as usize..u.members.end as usize);
+            for m in ms.unwrap_or(&[]) {
+                member_ix.push((uid, m.sig, m.elem, u64::from(m.bit_lo)));
+            }
+        }
+        member_ix.sort_unstable();
+        for w in member_ix.windows(2) {
+            if w[0] == w[1] {
+                self.derr(
+                    N,
+                    format!(
+                        "unit{}: duplicate member signal{}",
+                        w[0].0.as_u32(),
+                        w[0].1.as_u32()
+                    ),
+                );
+            }
+        }
 
         // ---- 信号 ----
         let mut seg_ranges = Vec::new();
@@ -217,17 +679,11 @@ impl Verifier<'_> {
                     );
                     continue;
                 }
-                let has_member = n
-                    .members
-                    .get(u.members.start as usize..u.members.end as usize)
-                    .is_some_and(|ms| {
-                        ms.iter().any(|m| {
-                            m.sig == sid
-                                && m.elem == g.elem
-                                && u64::from(m.bit_lo) + u64::from(g.unit_bit_lo)
-                                    == u64::from(g.sig_bit_lo)
-                        })
-                    });
+                let has_member = g.sig_bit_lo.checked_sub(g.unit_bit_lo).is_some_and(|lo| {
+                    member_ix
+                        .binary_search(&(g.unit, sid, g.elem, u64::from(lo)))
+                        .is_ok()
+                });
                 if !has_member {
                     self.derr(
                         N,
@@ -249,6 +705,13 @@ impl Verifier<'_> {
                         format!("signal{i} segs {k}/{}: not sorted or overlapping", k + 1),
                     );
                 }
+            }
+        }
+        for i in 0..n_sig {
+            let sg = SignalId::new(i);
+            let st = &d.static_sens.starts;
+            if self.sig_flags(sg) & DRV != 0 && st.get(i) != st.get(i + 1) {
+                self.derr(N, format!("signal{i}: driver slot has static sensitivity"));
             }
         }
         if !disjoint(seg_ranges) {
@@ -275,10 +738,14 @@ impl Verifier<'_> {
                     if u.strength_off.is_some() {
                         self.derr(N, format!("unit{ui}: Res4 with a strength plane"));
                     }
-                    if s == Strength::HighZ {
-                        self.derr(N, format!("unit{ui}: Res4 with highz strength"));
+                    if !drive_strength_ok(DriveStrength::uniform(s)) {
+                        self.derr(N, format!("unit{ui}: Res4 with strength {s:?}"));
                     }
                     match u.kind {
+                        ResKind::Trireg { .. } => self.derr(
+                            N,
+                            format!("unit{ui}: trireg must be Strength (§4.7, plan v1.3)"),
+                        ),
                         ResKind::Supply0 | ResKind::Supply1 => {
                             self.derr(N, format!("unit{ui}: supply net must be Strength (m-5)"))
                         }
@@ -363,22 +830,16 @@ impl Verifier<'_> {
                             ),
                         );
                     }
-                    if ms[..k]
-                        .iter()
-                        .any(|x| x.sig == m.sig && x.elem == m.elem && x.bit_lo == m.bit_lo)
-                    {
-                        self.derr(N, format!("unit{ui} member {k}: duplicate"));
-                    }
                     // メンバの全ビットが信号の範囲 (segs) で覆われる。
                     let covered: u64 = s
                         .net
                         .as_ref()
                         .map(|net| {
-                            n.segs_of(&net.segs)
+                            let hi = m.bit_lo.saturating_add(u.width);
+                            overlapping_segs(n.segs_of(&net.segs), m.elem, m.bit_lo, hi)
                                 .iter()
                                 .filter(|g| {
                                     g.unit == uid
-                                        && g.elem == m.elem
                                         && u64::from(g.sig_bit_lo)
                                             == u64::from(m.bit_lo) + u64::from(g.unit_bit_lo)
                                 })
@@ -410,10 +871,6 @@ impl Verifier<'_> {
                 {
                     self.derr(N, format!("unit{ui}: taps not sorted by (slot, bit)"));
                 }
-                let ms = n
-                    .members
-                    .get(u.members.start as usize..u.members.end as usize)
-                    .unwrap_or(&[]);
                 for (k, t) in ts.iter().enumerate() {
                     let Some(sl) = n.slots.get(t.slot) else {
                         self.derr(R, format!("unit{ui} tap {k}: slot out of range"));
@@ -425,9 +882,23 @@ impl Verifier<'_> {
                     }) {
                         self.derr(N, format!("unit{ui} tap {k}: bits outside the slot"));
                     }
-                    if !ms.iter().any(|m| {
-                        m.sig == sl.target && m.elem == sl.elem && m.bit_lo == t.slot_bit_lo
-                    }) {
+                    if let ResMode::Res4 { s } = u.mode
+                        && (sl.format != SlotFormat::Value4
+                            || sl.strength != DriveStrength::uniform(s))
+                    {
+                        self.derr(
+                            N,
+                            format!(
+                                "unit{ui} tap {k}: slot{} is {:?} {:?}, but Res4 needs Value4 \
+                                 ({s:?}, {s:?}) (§3.4)",
+                                t.slot.as_u32(),
+                                sl.format,
+                                sl.strength
+                            ),
+                        );
+                    }
+                    let key = (uid, sl.target, sl.elem, u64::from(t.slot_bit_lo));
+                    if member_ix.binary_search(&key).is_err() {
                         self.derr(
                             N,
                             format!(
@@ -495,8 +966,17 @@ impl Verifier<'_> {
                     format!("slot{ki}: strength plane does not match the format"),
                 ),
             }
-            if sl.strength.s0 == Strength::HighZ && sl.strength.s1 == Strength::HighZ {
-                self.derr(N, format!("slot{ki}: (highz0, highz1) drive strength"));
+            if !drive_strength_ok(sl.strength) {
+                self.derr(
+                    N,
+                    format!("slot{ki}: {:?} is not a drive strength", sl.strength),
+                );
+            }
+            let c = &self.net_ix.cover;
+            if c.get(c.partition_point(|c| c.0 < ki))
+                .is_none_or(|c| c.0 != ki)
+            {
+                self.derr(N, format!("slot{ki}: tapped by no unit"));
             }
             if sl.driver.is_some_and(|x| x.index() >= d.drivers.len()) {
                 self.derr(R, format!("slot{ki}: driver out of range"));
@@ -518,6 +998,12 @@ impl Verifier<'_> {
             let gi = gid.as_u32();
             if g.inst.index() >= d.insts.len() {
                 self.derr(R, format!("gate{gi}: inst out of range"));
+            }
+            if !drive_strength_ok(g.strength) {
+                self.derr(
+                    N,
+                    format!("gate{gi}: {:?} is not a drive strength", g.strength),
+                );
             }
             if !range_in(&g.pins, n.gate_pins.len()) {
                 self.derr(R, format!("gate{gi}: pins out of range"));
@@ -557,6 +1043,12 @@ impl Verifier<'_> {
                         format!("gate{gi} pin {k}: element/bit outside the signal"),
                     );
                 }
+                if self.sig_flags(p.sig) & DRV != 0 {
+                    self.derr(
+                        N,
+                        format!("gate{gi} pin {k}: connected to a driver slot signal"),
+                    );
+                }
                 if p.reads_strength != (Some(k) == sidx) {
                     self.derr(
                         N,
@@ -589,6 +1081,14 @@ impl Verifier<'_> {
                                 N,
                                 format!("gate{gi} pin {k}: direct output to a unit-managed bit"),
                             );
+                        } else if self.sig_flags(p.sig) & FORCED_VAR != 0 {
+                            self.derr(
+                                N,
+                                format!(
+                                    "gate{gi} pin {k}: direct output to a force/release target \
+                                     variable (§5.1)"
+                                ),
+                            );
                         }
                     }
                     Some(GateOut::Slot(sk)) => {
@@ -602,8 +1102,41 @@ impl Verifier<'_> {
                                 format!("gate{gi} pin {k}: slot{} drives another net", sk.as_u32()),
                             );
                         }
+                        if sl.constant.is_some() {
+                            self.derr(
+                                N,
+                                format!(
+                                    "gate{gi} pin {k}: output to the constant slot{}",
+                                    sk.as_u32()
+                                ),
+                            );
+                        }
+                        let hi = p.bit.saturating_add(1);
+                        if !self.slot_covered(sk, p.bit, hi) {
+                            self.derr(
+                                N,
+                                format!(
+                                    "gate{gi} pin {k}: bit {} of slot{} is not tapped by a unit",
+                                    p.bit,
+                                    sk.as_u32()
+                                ),
+                            );
+                        }
+                        self.net_ix.writes.push(SlotWrite {
+                            slot: sk,
+                            writer: Writer::Gate(gid, k as u32),
+                            lo: p.bit,
+                            hi,
+                        });
                         match sl.format {
-                            SlotFormat::Strength => {}
+                            SlotFormat::Strength if g.kind.ambiguous_output() => {}
+                            SlotFormat::Strength => self.derr(
+                                N,
+                                format!(
+                                    "gate{gi} pin {k}: {} output needs a Value4 slot",
+                                    g.kind.name()
+                                ),
+                            ),
                             SlotFormat::Value4 if g.kind.ambiguous_output() => self.derr(
                                 N,
                                 format!(
@@ -698,6 +1231,12 @@ impl Verifier<'_> {
                                     format!("comp{ci} switch {k}: control bit outside the signal"),
                                 );
                             }
+                            if self.sig_flags(ctl.sig) & DRV != 0 {
+                                self.derr(
+                                    N,
+                                    format!("comp{ci} switch {k}: control is a driver slot signal"),
+                                );
+                            }
                             csens[ctl.sig.index()].push(cid);
                         }
                     },
@@ -731,6 +1270,67 @@ impl Verifier<'_> {
             l.dedup();
         }
         self.check_csr("comp_sens", &n.comp_sens, n.comps.len(), &csens);
+        self.check_plane_overlap();
+    }
+
+    /// 強度の面どうし、強度の面と信号の格納が、アリーナで重ならないか (先頭の順に 1 回なめる)。
+    fn check_plane_overlap(&mut self) {
+        let d = self.d;
+        // (先頭, 終わり, 面か, 種類と番号)
+        let mut v: Vec<(u64, u64, bool, &str, u32)> = Vec::new();
+        let plane = |off: u32, bits: u32| {
+            let a = u64::from(off);
+            (a, a + u64::from(bits.div_ceil(8)))
+        };
+        for (i, u) in d.nets.units.iter_enumerated() {
+            if let Some(o) = u.strength_off {
+                let (a, b) = plane(o.0, u.width);
+                v.push((a, b, true, "unit", i.as_u32()));
+            }
+        }
+        for (i, s) in d.nets.slots.iter_enumerated() {
+            if let Some(o) = s.strength_off
+                && let Some(w) = d.signals.get(s.sig).and_then(int_width)
+            {
+                let (a, b) = plane(o.0, w);
+                v.push((a, b, true, "slot", i.as_u32()));
+            }
+        }
+        if v.is_empty() {
+            return;
+        }
+        for (i, s) in d.signals.iter_enumerated() {
+            let words = match &s.storage.array {
+                Some(a) => a.total_words().unwrap_or(0),
+                None => s.ty.storage_words(),
+            };
+            let a = u64::from(s.storage.off.0);
+            v.push((a, a + u64::from(words), false, "signal", i.as_u32()));
+        }
+        v.retain(|x| x.0 < x.1);
+        v.sort_unstable();
+        // これまでで終わりが最も後ろの面・信号の格納。
+        let mut last: [Option<(u64, &str, u32)>; 2] = [None, None];
+        for (a, b, is_plane, what, id) in v {
+            for (k, l) in last.iter().enumerate() {
+                // 信号どうしは調べない。
+                if let Some((end, w2, id2)) = *l
+                    && a < end
+                    && (is_plane || k == 1)
+                {
+                    self.derr(
+                        VerifyErrorKind::NetTable,
+                        format!(
+                            "strength plane overlap: {what}{id} at @{a} and {w2}{id2} (ends at @{end})"
+                        ),
+                    );
+                }
+            }
+            let l = &mut last[usize::from(is_plane)];
+            if l.is_none_or(|x| x.0 < b) {
+                *l = Some((b, what, id));
+            }
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -766,8 +1366,47 @@ impl Verifier<'_> {
                             }
                             _ => {}
                         }
-                        if sn.index() >= d.sens.len() {
-                            self.derr(R, format!("{where_}: sens out of range"));
+                        match d.sens.get(sn) {
+                            None => self.derr(R, format!("{where_}: sens out of range")),
+                            Some(list) => {
+                                for it in &list.items {
+                                    if it.slot.as_u32() >= sp.n_slots {
+                                        self.derr(R, format!("{where_}: sens slot out of range"));
+                                    } else if self.is_driver_slot(spec, it.slot) {
+                                        self.derr(
+                                            VerifyErrorKind::DriverPlace,
+                                            format!(
+                                                "{where_}: sensitivity to driver slot s{}",
+                                                it.slot.as_u32()
+                                            ),
+                                        );
+                                    }
+                                }
+                                // 本体が待つ感度は位置の感度と同じ (§5.1)。番号が違っても中身が同じならよい。
+                                let mut waits = d
+                                    .procs
+                                    .get(p)
+                                    .into_iter()
+                                    .flat_map(|pp| pp.body.blocks.iter())
+                                    .filter_map(|b| match b.term {
+                                        Terminator::WaitEvent { sens, .. } => Some(sens),
+                                        _ => None,
+                                    })
+                                    .peekable();
+                                if d.procs.get(p).is_some()
+                                    && (waits.peek().is_none()
+                                        || waits.any(|x| d.sens.get(x) != Some(list)))
+                                {
+                                    self.derr(
+                                        O,
+                                        format!(
+                                            "{where_}: body proc{} does not wait on sens{}",
+                                            p.as_u32(),
+                                            sn.as_u32()
+                                        ),
+                                    );
+                                }
+                            }
                         }
                     }
                     _ => self.derr(
@@ -809,36 +1448,15 @@ impl Verifier<'_> {
                         ok_ty = false;
                         continue;
                     };
-                    let netlike = is_netlike(v.kind);
                     let shape_ok = match (t.sel.elem, &v.array) {
                         (None, None) => true,
-                        (Some(r), Some(a)) => r.len as usize == a.dims.len() && netlike,
+                        (Some(r), Some(a)) => r.len as usize == a.dims.len(),
                         _ => false,
                     };
                     if !shape_ok {
                         self.derr(
                             O,
                             format!("{where_} target {k}: element select does not match (only net arrays)"),
-                        );
-                    }
-                    let kind_ok = match o.kind {
-                        OverrideKind::Assign => {
-                            v.kind == SignalKind::Var && t.sel.bits == BitSel::All
-                        }
-                        OverrideKind::Force => {
-                            netlike
-                                || (v.kind == SignalKind::Var
-                                    && t.sel.bits == BitSel::All
-                                    && t.sel.elem.is_none())
-                        }
-                    };
-                    if !kind_ok {
-                        self.derr(
-                            O,
-                            format!(
-                                "{where_} target {k}: {:?} of a {:?} is not a valid {:?} target (§10.6)",
-                                t.sel, v.kind, o.kind
-                            ),
                         );
                     }
                     match (v.ty, t.sel.bits) {
@@ -871,30 +1489,16 @@ impl Verifier<'_> {
                     };
                     self.override_widths.insert((spec, site), ty);
                 }
-                // 全インスタンスで対象の信号が Overridable。
-                for (iid, inst) in d.insts.iter_enumerated() {
-                    if inst.spec != spec {
-                        continue;
-                    }
-                    for (k, t) in o.targets.iter().enumerate() {
-                        let Some(e) = d
-                            .inst_slots
-                            .get((inst.slots.start + t.slot.as_u32()) as usize)
-                        else {
-                            continue;
-                        };
-                        if d.signals
-                            .get(e.sig)
-                            .is_some_and(|s| s.store != StoreKind::Overridable)
-                        {
+                // 全インスタンスで、対象の種類が正しく、Overridable で、ネットなら単位が管理する。
+                for (k, t) in o.targets.iter().enumerate() {
+                    for i in 0..self.net_ix.spec_insts[spec.index()].len() {
+                        let iid = self.net_ix.spec_insts[spec.index()][i];
+                        if let Err(m) = self.override_target_ok(spec, iid, o, t) {
                             self.derr(
                                 O,
-                                format!(
-                                    "{where_} target {k}: signal{} of inst{} is not Overridable",
-                                    e.sig.as_u32(),
-                                    iid.as_u32()
-                                ),
+                                format!("{where_} target {k} in inst{}: {m}", iid.as_u32()),
                             );
+                            break;
                         }
                     }
                 }
@@ -922,6 +1526,47 @@ impl Verifier<'_> {
         }
     }
 
+    /// インスタンス `inst` での上書きの対象の検査 (§10.6、plan M2 §5.1)。
+    fn override_target_ok(
+        &self,
+        spec: MirSpecId,
+        inst: InstId,
+        o: &OverrideSite,
+        t: &SigPlace,
+    ) -> Result<(), String> {
+        let d = self.d;
+        let Some(e) = self.entry(inst, t.slot) else {
+            return Ok(());
+        };
+        let Some(s) = d.signals.get(e.sig) else {
+            return Ok(());
+        };
+        let sn = e.sig.as_u32();
+        let netlike = is_netlike(s.kind);
+        let whole_var = s.kind == SignalKind::Var && t.sel == crate::ir::Sel::WHOLE;
+        let kind_ok = whole_var || (netlike && o.kind == OverrideKind::Force);
+        if !kind_ok {
+            return Err(format!(
+                "{:?} of signal{sn} ({:?}) is not a valid {:?} target (§10.6)",
+                t.sel, s.kind, o.kind
+            ));
+        }
+        if s.store != StoreKind::Overridable {
+            return Err(format!("signal{sn} is not Overridable"));
+        }
+        // §4.2 の 6: 解放したときに戻す値を枠に残すため、対象のネットのビットは単位で管理する。
+        // 変数の連続のドライバは `write_ok` とゲートの検査が確かめる。
+        if netlike && let Some((ElemSel::One(elem), lo, hi)) = self.touched(spec, e, t, &o.args) {
+            let segs = s.net.as_ref().map_or(&[][..], |x| d.nets.segs_of(&x.segs));
+            if !segs_cover(segs, elem, lo, hi) {
+                return Err(format!(
+                    "bits [{lo}, {hi}) of net signal{sn} are not all unit-managed (§4.2)"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     // -----------------------------------------------------------------------------------------
     // 本体の命令
     // -----------------------------------------------------------------------------------------
@@ -939,6 +1584,12 @@ impl Verifier<'_> {
             return Err((
                 R,
                 format!("StrengthOf slot s{} out of range", place.slot.as_u32()),
+            ));
+        }
+        if self.is_driver_slot(spec, place.slot) {
+            return Err((
+                VerifyErrorKind::DriverPlace,
+                format!("StrengthOf driver slot s{}", place.slot.as_u32()),
             ));
         }
         if matches!(place.sel.bits, BitSel::Dyn { .. }) {
@@ -972,21 +1623,23 @@ impl Verifier<'_> {
     }
 
     /// `Store` の駆動の位置の規則 (§4.3): 規則 (5) の局所番号 (要素を指す駆動の位置) に配列の要素の選択を
-    /// 付けない (TC8 の 6)。ドライバの枠の信号を書くのは連続代入・ポート接続の本体だけ。
+    /// 付けない (TC8 の 6)。書き込み先そのものの検査は [`Self::check_sig_write`]。
     ///
-    /// M1 の MIR は連続代入で配列のネットの要素を `Store s[c]` (規則 (1) の局所番号 + 要素の選択) で書くので、
-    /// 要素の選択そのものはまだ禁止しない。禁止するのは、同じ局所番号を要素の選択なしの駆動の位置
-    /// (= 規則 (5) の要素の位置) にも使っている場合だけ。M2-T14a が連続代入を規則 (5) に移したら、
-    /// `ContAssign`/`PortConn` の本体の `Store` の要素の選択を無条件に誤りにする (この関数の条件を外す)。
+    /// # M2-T14a まで緩めている条件
+    /// 本来は、`ContAssign`/`PortConn` の本体の `Store` の要素の選択は**すべて**誤り (`DriveDelayed` は既にそう)。
+    /// 今は M1 の MIR (配列のネットの要素を規則 (1) の局所番号で `Store s[c]` と書く) を通すため、次のどちらか
+    /// (= その局所番号が規則 (5) のものだと分かる場合) だけを誤りにする:
+    /// - (a) 同じ局所番号を、要素の選択の無い駆動の位置 (`drive_slots`) にも使っている。
+    /// - (b) その局所番号が、どれかのインスタンスでドライバの枠になる。
+    ///
+    /// どちらでもない `Store s[c]` は、書く要素が全インスタンスで単位に管理されない場合だけ通る
+    /// ([`Self::check_sig_write`])。**M2-T14a が連続代入を規則 (5) に移したら、`rule5` の条件を外し、
+    /// `cont && dst.sel.elem.is_some()` だけで誤りにする。**
     pub(super) fn check_drive_store(&mut self, cx: &BodyCx<'_>, dst: &SigPlace) {
-        let cont = matches!(
-            cx.role,
-            BodyRole::Proc(ProcKind::ContAssign { .. } | ProcKind::PortConn { .. })
-        );
-        if cont
-            && dst.sel.elem.is_some()
-            && self.drive_slots.contains(&(cx.spec, dst.slot.as_u32()))
-        {
+        let cont = is_cont(cx);
+        let rule5 = self.drive_slots.contains(&(cx.spec, dst.slot.as_u32()))
+            || self.is_driver_slot(cx.spec, dst.slot);
+        if cont && dst.sel.elem.is_some() && rule5 {
             self.err_at(
                 Some(cx),
                 VerifyErrorKind::DriverPlace,
@@ -996,20 +1649,7 @@ impl Verifier<'_> {
                 ),
             );
         }
-        if !cont
-            && self
-                .view(cx.spec, dst.slot)
-                .is_some_and(|v| v.kind == SignalKind::DriverSlot)
-        {
-            self.err_at(
-                Some(cx),
-                VerifyErrorKind::DriverPlace,
-                format!(
-                    "driver slot s{} written outside a continuous assignment/port connection",
-                    dst.slot.as_u32()
-                ),
-            );
-        }
+        self.check_sig_write(cx, dst, cont);
     }
 
     /// `DriveDelayed` (§4.11、§5.4)。
@@ -1021,10 +1661,7 @@ impl Verifier<'_> {
         delay: &[Option<Operand>; 3],
     ) {
         use VerifyErrorKind as K;
-        if !matches!(
-            cx.role,
-            BodyRole::Proc(ProcKind::ContAssign { .. } | ProcKind::PortConn { .. })
-        ) {
+        if !is_cont(cx) {
             self.err_at(
                 Some(cx),
                 K::DriverPlace,
@@ -1038,6 +1675,7 @@ impl Verifier<'_> {
                 format!("DriveDelayed s{} has an element select", dst.slot.as_u32()),
             );
         }
+        self.check_sig_write(cx, dst, is_cont(cx));
         let dt = self.sig_ty(cx, dst, false);
         let st = self.operand_ty(cx, src, false);
         self.expect_shape(cx, "DriveDelayed", st, dt);

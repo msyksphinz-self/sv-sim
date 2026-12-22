@@ -57,6 +57,25 @@ fn assert_ok(d: &MirDesign) {
     }
 }
 
+/// 種類が `k` で説明が `msg` を含む誤りが出る。
+#[track_caller]
+fn expect_msg(d: &MirDesign, k: VerifyErrorKind, msg: &str) {
+    let es = verify(d).err().unwrap_or_default();
+    assert!(
+        es.iter().any(|e| e.kind == k && e.detail.contains(msg)),
+        "expected {k:?} {msg:?}, got {es:#?}"
+    );
+}
+
+/// アリーナを `words` ワード広げ、足した所の先頭を返す。
+fn grow(d: &mut MirDesign, words: u32) -> WordOffset {
+    let old = d.layout.len_words();
+    let mut lb = ArenaLayoutBuilder::new();
+    lb.alloc(old + words, 1).unwrap();
+    d.layout = lb.finish();
+    WordOffset(old)
+}
+
 fn sid(i: usize) -> SignalId {
     SignalId::new(i)
 }
@@ -710,9 +729,9 @@ fn tc8_06_driver_position_with_element_select() {
         driver: None,
     };
     expect(&fx.d, VerifyErrorKind::DriverPlace);
-    // M1 の形 (規則 (1) の局所番号 + 要素の選択) は M2-T14a まで通す。
+    // M1 の形 (規則 (1) の局所番号 + 要素の選択) は、単位の無い要素 (1) なら M2-T14a まで通す。
     let mut fx = net_base();
-    fx.d.procs[ProcId::new(3)].body.args.push(c(4));
+    fx.d.procs[ProcId::new(3)].body.args.push(c(1));
     fx.d.procs[ProcId::new(3)].body.blocks[bb(0)].insts[0] = Inst::Store {
         dst: SigPlace {
             slot: s(12),
@@ -842,7 +861,7 @@ fn tc8_14_supply_unit_res4() {
     expect(&fx.d, VerifyErrorKind::NetTable);
     // Strength にすれば通る (強度の面を足す)。
     let mut fx = net_base();
-    let off = WordOffset(fx.d.signals[sid(0)].storage.off.0);
+    let off = grow(&mut fx.d, 1);
     let u = unit_mut(&mut fx.d, 1);
     u.kind = ResKind::Supply1;
     u.mode = ResMode::Strength;
@@ -877,6 +896,12 @@ fn res4_rules() {
         charge: Strength::Medium,
     };
     u.decay = Some(5);
+    // v1.3: trireg は Res4 の条件を満たしても Strength (§4.7)。
+    expect_msg(&fx.d, VerifyErrorKind::NetTable, "trireg must be Strength");
+    let off = grow(&mut fx.d, 1);
+    let u = unit_mut(&mut fx.d, 1);
+    u.mode = ResMode::Strength;
+    u.strength_off = Some(off);
     assert_ok(&fx.d);
     // Strength の単位は強度の面を持つ。
     let mut fx = net_base();
@@ -1113,6 +1138,682 @@ fn driver_position_element_slot() {
     let mut fx = net_base();
     proc_block(&mut fx.d, 0, 4).insts.push(store(8, c(3)));
     expect(&fx.d, VerifyErrorKind::DriverPlace);
+}
+
+// ---------------------------------------------------------------------------------------------
+// M2-T3a-fix の規則
+// ---------------------------------------------------------------------------------------------
+
+use VerifyErrorKind::{DriverPlace, NetTable as NetTab, Override as Ovr};
+
+/// 連続代入 proc`p` の本体の命令を置き換える。
+fn set_insts(d: &mut MirDesign, p: u32, insts: Vec<Inst>) {
+    proc_block(d, p, 0).insts = insts;
+}
+
+/// ビット `[lo, lo + width)` の場所。
+fn bits(slot: u32, lo: i64, width: u32) -> SigPlace {
+    SigPlace {
+        slot: s(slot),
+        sel: Sel {
+            elem: None,
+            bits: BitSel::Const { lo, width },
+        },
+    }
+}
+
+/// 幅 `w` の値 `v` を `dst` に書く。
+fn store_v(d: &mut MirDesign, dst: SigPlace, w: u32, v: u64) -> Inst {
+    let k = d.consts.push_u64(VType::int(w, false, true), v);
+    Inst::Store {
+        dst,
+        src: Operand::Const(k),
+        driver: None,
+    }
+}
+
+/// spec0 のインスタンスを 2 個にし (信号は共有。inst1 にプロセスの実体は無い)、局所番号 18 を足す: inst0 では
+/// `a`、inst1 では `b` の実体。
+fn two_insts(d: &mut MirDesign, a: SlotEntry, b: SlotEntry) {
+    let old = d.inst_slots.clone();
+    let n = old.len() as u32;
+    assert_eq!(n, 18);
+    d.inst_slots.push(a);
+    d.inst_slots.extend(old);
+    d.inst_slots.push(b);
+    d.specs[MirSpecId::new(0)].n_slots = n + 1;
+    d.insts[InstId::new(0)].slots = 0..n + 1;
+    let mut i1 = d.insts[InstId::new(0)].clone();
+    i1.slots = n + 1..2 * (n + 1);
+    d.insts.push(i1);
+}
+
+#[test]
+fn direct_write_to_unit_bits() {
+    // §4.1: 単位のビットを書くのは解決だけ。Store、DriveDelayed、M1 の形 (要素の選択) のどれも誤り。
+    let msg = "overlap unit-managed bits";
+    let mut fx = net_base();
+    set_insts(&mut fx.d, 3, vec![store(7, c(3))]);
+    expect_msg(&fx.d, DriverPlace, msg);
+    // 規則 (5) の位置 (s17) を単位の要素 2 に向ける。
+    let mut fx = net_base();
+    fx.d.inst_slots[17].off.0 += L4.storage_words();
+    expect_msg(&fx.d, DriverPlace, msg);
+    // ビット範囲ごと: 要素 2 の [0, 2) だけが単位。
+    let run = |lo: i64, width: u32| {
+        let mut fx = net_base();
+        unit_mut(&mut fx.d, 1).width = 2;
+        fx.d.nets.sig_segs[1].width = 2;
+        fx.d.procs[ProcId::new(3)].body.args.push(c(4));
+        let mut dst = bits(12, lo, width);
+        dst.sel.elem = Some(ArgRange::new(0, 1));
+        let i = store_v(&mut fx.d, dst, width, 0);
+        set_insts(&mut fx.d, 3, vec![i]);
+        fx.d
+    };
+    assert_ok(&run(2, 2));
+    // 範囲外 (書きは無視。§11.5.1) にはみ出しても、単位のビットに掛からなければよい。
+    assert_ok(&run(3, 4));
+    assert_ok(&run(-2, 2));
+    expect_msg(&run(1, 2), DriverPlace, msg);
+    expect_msg(&run(-1, 2), DriverPlace, msg);
+    // 手続きからの書き込みも同じ (Store、NBA、Op の結果)。
+    for k in 0..3 {
+        let mut fx = net_base();
+        let dst = SigPlace::whole(s(7));
+        let i = match k {
+            0 => store(7, c(3)),
+            1 => Inst::ScheduleNba {
+                dst,
+                src: c(3),
+                delay: None,
+            },
+            _ => Inst::Op {
+                dst: Place::Sig(dst),
+                op: MirOp::Copy,
+                args: SmallArgs::One([c(3)]),
+                ty: L4,
+            },
+        };
+        proc_block(&mut fx.d, 0, 4).insts.push(i);
+        expect_msg(&fx.d, DriverPlace, msg);
+    }
+}
+
+#[test]
+fn direct_write_checked_in_every_instance() {
+    // 同じ駆動の位置が、片方のインスタンスだけで単位のビット (nm の要素 2) を直接指す。並びに依存しない。
+    for swap in [false, true] {
+        let mut fx = net_base();
+        let ok = fx.d.inst_slots[17];
+        let mut bad = ok;
+        bad.off.0 += L4.storage_words();
+        let (a, b) = if swap { (bad, ok) } else { (ok, bad) };
+        two_insts(&mut fx.d, a, b);
+        set_insts(&mut fx.d, 3, vec![store(18, c(3))]);
+        expect_msg(&fx.d, DriverPlace, "overlap unit-managed bits");
+        // 片方が直接 (要素 1)、片方が枠なら正しい (§4.3)。
+        let mut fx = net_base();
+        let sl = fx.d.inst_slots[8];
+        let (a, b) = if swap { (sl, ok) } else { (ok, sl) };
+        two_insts(&mut fx.d, a, b);
+        set_insts(&mut fx.d, 3, vec![store(18, c(3))]);
+        assert_ok(&fx.d);
+    }
+}
+
+#[test]
+fn driver_slot_used_only_as_drive_destination() {
+    // 局所番号 18 は一方のインスタンスで nm の要素 1、もう一方で枠。どちらが先でも同じ誤りになる。
+    type Break = fn(&mut MirDesign);
+    let cases: [(&str, VerifyErrorKind, Break); 8] = [
+        ("written outside", DriverPlace, |d| {
+            proc_block(d, 0, 4).insts.push(store(18, c(3)));
+        }),
+        ("written outside", DriverPlace, |d| {
+            proc_block(d, 0, 4).insts.push(Inst::ScheduleNba {
+                dst: SigPlace::whole(s(18)),
+                src: c(3),
+                delay: None,
+            });
+        }),
+        ("written outside", DriverPlace, |d| {
+            proc_block(d, 0, 4).insts.push(Inst::Op {
+                dst: Place::Sig(SigPlace::whole(s(18))),
+                op: MirOp::Copy,
+                args: SmallArgs::One([c(3)]),
+                ty: L4,
+            });
+        }),
+        // 連続代入の中でも読めない (読む側は規則 (1) の局所番号)。
+        ("used as an operand", DriverPlace, |d| {
+            set_insts(d, 3, vec![store(18, sig(18))]);
+        }),
+        ("used as a sensitivity item", DriverPlace, |d| {
+            d.sens[SensId::new(0)].items[0].slot = s(18);
+        }),
+        ("StrengthOf driver slot", DriverPlace, |d| {
+            d.procs[ProcId::new(0)].body.sys_args[2] = SysArg::StrengthOf {
+                place: SigPlace::whole(s(18)),
+            };
+        }),
+        ("signal reference s18 is a driver slot", DriverPlace, |d| {
+            let b = &mut d.procs[ProcId::new(0)].body;
+            b.sys_args.push(SysArg::Sig(SigRef {
+                inst: InstTarget::Same,
+                slot: s(18),
+            }));
+            let n = b.sys_args.len() as u32;
+            proc_block(d, 0, 4).insts.push(Inst::SysTask {
+                id: SysTaskId::DumpVars,
+                fmt: None,
+                args: SysArgRange::new(n - 1, 1),
+            });
+        }),
+        ("has an element select", DriverPlace, |d| {
+            d.procs[ProcId::new(4)].body.args.push(c(1));
+            let mut dst = SigPlace::whole(s(18));
+            dst.sel.elem = Some(ArgRange::new(0, 1));
+            let i = store_v(d, dst, 4, 0);
+            set_insts(d, 4, vec![i]);
+        }),
+    ];
+    for swap in [false, true] {
+        for (msg, kind, f) in &cases {
+            let mut fx = net_base();
+            let (net, sl) = (fx.d.inst_slots[17], fx.d.inst_slots[8]);
+            let (a, b) = if swap { (sl, net) } else { (net, sl) };
+            two_insts(&mut fx.d, a, b);
+            set_insts(&mut fx.d, 3, vec![store(18, c(3))]);
+            assert_ok(&fx.d);
+            f(&mut fx.d);
+            expect_msg(&fx.d, *kind, msg);
+        }
+    }
+    // 上書きの対象 (もう一方は正しい対象の w)。
+    for swap in [false, true] {
+        let mut fx = net_base();
+        let (net, sl) = (fx.d.inst_slots[7], fx.d.inst_slots[8]);
+        let (a, b) = if swap { (sl, net) } else { (net, sl) };
+        two_insts(&mut fx.d, a, b);
+        assert_ok(&fx.d);
+        fx.d.specs[MirSpecId::new(0)].overrides[site(0)].targets = vec![SigPlace::whole(s(18))];
+        expect_msg(&fx.d, Ovr, "is not a valid Force target");
+    }
+    // 表の側: 枠の信号に静的な感度、ゲートの入力、スイッチの制御。
+    let mut fx = net_base();
+    let mut l: IndexVec<SignalId, Vec<ProcInstId>> = fx.d.signals.iter().map(|_| vec![]).collect();
+    l[sid(8)].push(ProcInstId::new(0));
+    fx.d.static_sens = StaticSensTable::from_lists(&l);
+    expect_msg(&fx.d, NetTab, "static sensitivity");
+    let mut fx = net_base();
+    fx.d.nets.gate_pins[1].sig = sid(8);
+    expect_msg(&fx.d, NetTab, "connected to a driver slot");
+    let mut fx = net_base();
+    fx.d.nets.switches[0].ctl.as_mut().unwrap().sig = sid(8);
+    expect_msg(&fx.d, NetTab, "control is a driver slot");
+}
+
+#[test]
+fn res4_taps_are_value4_with_the_unit_strength() {
+    // §3.4: Res4 {s} の全ドライバは Value4 で (s, s)。
+    let msg = "but Res4 needs Value4";
+    let mut fx = net_base();
+    let off = grow(&mut fx.d, 1);
+    let sl = &mut fx.d.nets.slots[slot(2)];
+    sl.format = SlotFormat::Strength;
+    sl.strength_off = Some(off);
+    expect_msg(&fx.d, NetTab, msg);
+    for st in [
+        DriveStrength::uniform(Strength::Weak),
+        DriveStrength::new(Strength::Strong, Strength::HighZ),
+    ] {
+        let mut fx = net_base();
+        fx.d.nets.slots[slot(2)].strength = st;
+        expect_msg(&fx.d, NetTab, msg);
+    }
+    // 単位の s も合わせれば正しい。
+    let mut fx = net_base();
+    fx.d.nets.slots[slot(2)].strength = DriveStrength::uniform(Strength::Pull);
+    unit_mut(&mut fx.d, 1).mode = ResMode::Res4 { s: Strength::Pull };
+    assert_ok(&fx.d);
+}
+
+#[test]
+fn slot_format_matches_the_writer() {
+    // 本体の Store は 4 値しか書かないので、Strength の枠に書けない。
+    let mut fx = net_base();
+    set_insts(&mut fx.d, 3, vec![store(9, c(3))]);
+    expect_msg(&fx.d, DriverPlace, "needs Value4");
+    // n 入力ゲート・buf/not も Value4 (§4.1)。
+    let mut fx = net_base();
+    fx.d.nets.gates[GateId::new(0)].kind = GateKind::Nary(GateFn::And);
+    expect_msg(&fx.d, NetTab, "and output needs a Value4 slot");
+    fx.d.nets.slots[slot(1)].format = SlotFormat::Value4;
+    fx.d.nets.slots[slot(1)].strength_off = None;
+    assert_ok(&fx.d);
+}
+
+#[test]
+fn slots_are_tapped_and_written_bits_covered() {
+    // どの単位のタップにもならない枠。
+    let mut fx = net_base();
+    unit_mut(&mut fx.d, 0).taps = 1..2;
+    expect_msg(&fx.d, NetTab, "slot0: tapped by no unit");
+    // w の [0, 2) だけを単位にする。上書きの対象も [0, 2) に合わせる。
+    let narrow = || {
+        let mut fx = net_base();
+        unit_mut(&mut fx.d, 0).width = 2;
+        fx.d.nets.sig_segs[0].width = 2;
+        let k = fx.d.consts.push_u64(VType::int(2, false, true), 1);
+        fx.d.specs[MirSpecId::new(0)].overrides[site(0)].targets = vec![bits(7, 0, 2)];
+        let src = Operand::Const(k);
+        proc_block(&mut fx.d, 0, 4).insts[2] = Inst::Force { site: site(0), src };
+        proc_block(&mut fx.d, 5, 1).insts[0] = Inst::OverrideWrite { site: site(0), src };
+        let i = store_v(&mut fx.d, bits(8, 0, 2), 2, 1);
+        set_insts(&mut fx.d, 3, vec![i]);
+        fx.d
+    };
+    assert_ok(&narrow());
+    // プロセスがタップの外のビットも書く。
+    let mut d = narrow();
+    set_insts(&mut d, 3, vec![store(8, c(3))]);
+    expect_msg(&d, DriverPlace, "not all tapped");
+    // ゲートの出力がタップの外。
+    let mut d = narrow();
+    d.nets.gate_pins[0].bit = 2;
+    expect_msg(&d, NetTab, "bit 2 of slot1 is not tapped");
+}
+
+#[test]
+fn one_writer_per_slot_bit() {
+    let msg = "one writer per bit";
+    // 2 つの連続代入が同じ枠に書く (Store と DriveDelayed)。
+    let mut fx = net_base();
+    set_insts(&mut fx.d, 4, vec![store(8, c(3))]);
+    expect_msg(&fx.d, NetTab, msg);
+    let mut fx = net_base();
+    set_insts(
+        &mut fx.d,
+        4,
+        vec![Inst::DriveDelayed {
+            dst: SigPlace::whole(s(8)),
+            src: c(3),
+            delay: [Some(c(5)), None, None],
+        }],
+    );
+    expect_msg(&fx.d, NetTab, msg);
+    // 同じ本体が 2 個のインスタンスで動き、同じ枠に書く。
+    let mut fx = net_base();
+    let e = fx.d.inst_slots[8];
+    two_insts(&mut fx.d, e, e);
+    assert_ok(&fx.d);
+    fx.d.proc_insts.push(ProcInst {
+        proc: ProcId::new(3),
+        inst: InstId::new(1),
+    });
+    expect_msg(&fx.d, NetTab, msg);
+    // 書くビットが重ならなければよい。重なれば誤り。
+    for (lo, ok) in [(2, true), (1, false)] {
+        let mut fx = net_base();
+        let a = store_v(&mut fx.d, bits(8, 0, 2), 2, 1);
+        let b = store_v(&mut fx.d, bits(8, lo, 2), 2, 1);
+        set_insts(&mut fx.d, 3, vec![a]);
+        proc_block(&mut fx.d, 4, 0).insts.push(b);
+        if ok {
+            assert_ok(&fx.d);
+        } else {
+            expect_msg(&fx.d, NetTab, msg);
+        }
+    }
+    // 同じ駆動の位置の複数の Store (分岐ごと等) は書き手 1 つ。
+    let mut fx = net_base();
+    let a = store_v(&mut fx.d, bits(8, 1, 2), 2, 1);
+    set_insts(&mut fx.d, 3, vec![store(8, c(3)), a, store(8, c(3))]);
+    assert_ok(&fx.d);
+    // ゲートの出力どうし (buf の 2 出力が同じ枠のビット)、ゲートとプロセス。
+    let two_out = |bit1: u32| {
+        let mut fx = net_base();
+        let n = &mut fx.d.nets;
+        n.gates[GateId::new(0)].kind = GateKind::Buf { inv: false };
+        n.slots[slot(1)].format = SlotFormat::Value4;
+        n.slots[slot(1)].strength_off = None;
+        n.gate_pins[1] = GatePin {
+            bit: bit1,
+            ..n.gate_pins[0]
+        };
+        let mut gs: IndexVec<SignalId, Vec<GateId>> = (0..17).map(|_| vec![]).collect();
+        gs[sid(7)].push(GateId::new(1));
+        gs[sid(10)].extend([GateId::new(0), GateId::new(1)]);
+        n.gate_sens = CsrTable::from_lists(&gs);
+        fx.d
+    };
+    assert_ok(&two_out(3));
+    expect_msg(&two_out(0), NetTab, msg);
+    let mut d = two_out(3);
+    set_insts(&mut d, 3, vec![store(9, c(3))]);
+    expect_msg(&d, NetTab, msg);
+}
+
+#[test]
+fn constant_slot_has_no_writer() {
+    // §4.6: 定数のドライバの枠に書くものは無い。
+    let mut fx = net_base();
+    fx.d.nets.slots[slot(0)].constant = Some(ConstRef::new(3));
+    expect_msg(&fx.d, DriverPlace, "constant slot0");
+    let mut fx = net_base();
+    fx.d.nets.slots[slot(1)].constant = Some(ConstRef::new(3));
+    expect_msg(&fx.d, NetTab, "constant slot1");
+    // 書き手の無い枠なら定数にできる。
+    let mut fx = net_base();
+    fx.d.nets.slots[slot(2)].constant = Some(ConstRef::new(3));
+    assert_ok(&fx.d);
+}
+
+#[test]
+fn force_target_net_bits_are_unit_managed() {
+    let msg = "not all unit-managed";
+    // 単位の無い要素 (nm の 1) への force (§4.2 の 6)。
+    let force_elem = |elem: u32| {
+        let mut fx = net_base();
+        fx.d.signals[sid(12)].store = StoreKind::Overridable;
+        let o = &mut fx.d.specs[MirSpecId::new(0)].overrides[site(0)];
+        let mut t = SigPlace::whole(s(12));
+        t.sel.elem = Some(ArgRange::new(0, 1));
+        o.targets = vec![t];
+        o.args = vec![c(elem)];
+        fx.d
+    };
+    assert_ok(&force_elem(4)); // 要素 2
+    expect_msg(&force_elem(1), Ovr, msg); // 要素 1
+    // 一部のビットだけが単位。
+    let mut fx = net_base();
+    unit_mut(&mut fx.d, 0).width = 3;
+    fx.d.nets.sig_segs[0].width = 3;
+    expect_msg(&fx.d, Ovr, msg);
+    // 片方のインスタンスだけで単位が無い (並びに依存しない)。
+    for swap in [false, true] {
+        let mut fx = net_base();
+        let off = grow(&mut fx.d, 2);
+        let mut w2 = fx.d.signals[sid(7)].clone();
+        w2.storage.off = off;
+        w2.net = None;
+        let good = fx.d.inst_slots[7];
+        let bad = SlotEntry {
+            sig: fx.d.signals.push(w2),
+            off,
+        };
+        for t in [&mut fx.d.nets.gate_sens, &mut fx.d.nets.gate_strength_sens] {
+            t.starts.push(t.items.len() as u32);
+        }
+        let n = fx.d.nets.comp_sens.items.len() as u32;
+        fx.d.nets.comp_sens.starts.push(n);
+        let n = fx.d.static_sens.procs.len() as u32;
+        fx.d.static_sens.starts.push(n);
+        let (a, b) = if swap { (bad, good) } else { (good, bad) };
+        two_insts(&mut fx.d, a, b);
+        assert_ok(&fx.d);
+        fx.d.specs[MirSpecId::new(0)].overrides[site(0)].targets = vec![SigPlace::whole(s(18))];
+        expect_msg(&fx.d, Ovr, msg);
+    }
+}
+
+#[test]
+fn force_target_variable_rules() {
+    // §5.1: 手続きだけが書く変数は単位なしで force できる。
+    let force_en = || {
+        let mut fx = net_base();
+        fx.d.signals[sid(10)].store = StoreKind::Overridable;
+        fx.d.specs[MirSpecId::new(0)].overrides[site(0)].targets = vec![SigPlace::whole(s(10))];
+        proc_block(&mut fx.d, 0, 4).insts[2] = Inst::Force {
+            site: site(0),
+            src: c(1),
+        };
+        proc_block(&mut fx.d, 5, 1).insts[0] = Inst::OverrideWrite {
+            site: site(0),
+            src: c(1),
+        };
+        proc_block(&mut fx.d, 0, 4).insts.push(store(10, c(1)));
+        fx.d
+    };
+    assert_ok(&force_en());
+    // 連続代入・ゲートが直接書く変数は誤り (release で戻す値が枠に残らない)。
+    let mut d = force_en();
+    set_insts(&mut d, 3, vec![store(10, c(1))]);
+    expect_msg(&d, DriverPlace, "force/release target");
+    let mut d = force_en();
+    let n = &mut d.nets;
+    n.gates[GateId::new(0)].kind = GateKind::Nary(GateFn::And);
+    n.gate_pins[0].sig = sid(10);
+    n.gate_pins[0].out = Some(GateOut::Direct);
+    expect_msg(&d, NetTab, "force/release target");
+    // 連続のドライバを持つ変数は、ネットと同じく単位と枠で管理する (m-21)。
+    let mut fx = net_base();
+    fx.d.signals[sid(7)].kind = SignalKind::Var;
+    assert_ok(&fx.d);
+}
+
+#[test]
+fn strength_planes_do_not_overlap() {
+    let msg = "strength plane overlap";
+    let p0 = |d: &MirDesign| d.nets.units[unit(0)].strength_off;
+    // 単位どうし、単位と枠、面と信号の格納 (配列の途中も)。
+    let mut fx = net_base();
+    let o = p0(&fx.d);
+    unit_mut(&mut fx.d, 2).strength_off = o;
+    expect_msg(&fx.d, NetTab, msg);
+    let mut fx = net_base();
+    fx.d.nets.slots[slot(1)].strength_off = p0(&fx.d);
+    expect_msg(&fx.d, NetTab, msg);
+    for (k, plus) in [(0, 0), (12, 5), (16, 1)] {
+        let mut fx = net_base();
+        let o = WordOffset(fx.d.signals[sid(k)].storage.off.0 + plus);
+        unit_mut(&mut fx.d, 2).strength_off = Some(o);
+        expect_msg(&fx.d, NetTab, msg);
+    }
+}
+
+#[test]
+fn drive_strength_is_not_a_charge_strength() {
+    // §28.11: small/medium/large は trireg の電荷だけ。
+    let me = DriveStrength::uniform(Strength::Medium);
+    let msg = "is not a drive strength";
+    let mut fx = net_base();
+    fx.d.nets.slots[slot(0)].strength = me;
+    expect_msg(&fx.d, NetTab, msg);
+    let mut fx = net_base();
+    fx.d.nets.gates[GateId::new(0)].strength =
+        DriveStrength::new(Strength::Strong, Strength::Small);
+    expect_msg(&fx.d, NetTab, msg);
+    let mut fx = net_base();
+    let u = unit_mut(&mut fx.d, 1);
+    u.taps = 3..3;
+    u.mode = ResMode::Res4 { s: Strength::Large };
+    expect_msg(&fx.d, NetTab, "Res4 with strength Large");
+}
+
+#[test]
+fn csr_starts_begin_at_zero() {
+    let mut fx = net_base();
+    let t = &mut fx.d.nets.gate_sens;
+    // 先頭に使われない値を 1 個足し、範囲を全部ずらす (どの鍵の列も正しいまま)。
+    t.items.insert(0, GateId::new(0));
+    t.starts.iter_mut().for_each(|x| *x += 1);
+    expect_msg(&fx.d, NetTab, "malformed starts");
+}
+
+#[test]
+fn override_body_waits_on_the_site_sensitivity() {
+    let msg = "does not wait on";
+    let wait = |d: &mut MirDesign, sens: usize| {
+        proc_block(d, 5, 0).term = Terminator::WaitEvent {
+            sens: SensId::new(sens),
+            resume: bb(1),
+        };
+    };
+    let mut fx = net_base();
+    wait(&mut fx.d, 0);
+    expect_msg(&fx.d, Ovr, msg);
+    // 待たない本体。
+    let mut fx = net_base();
+    proc_block(&mut fx.d, 5, 0).term = Terminator::Jump(bb(1));
+    expect_msg(&fx.d, Ovr, msg);
+    // 番号が違っても中身が同じならよい。
+    let mut fx = net_base();
+    let l = fx.d.sens[SensId::new(1)].clone();
+    let n = fx.d.sens.push(l);
+    wait(&mut fx.d, n.index());
+    assert_ok(&fx.d);
+}
+
+/// 要素 `n` 個のネットの配列の全要素を単位で管理し、要素ごとに枠 1 個と buf のドライバを付けた設計。さらに
+/// 1 個の信号の `n` ビットを、`n` 個のメンバを持つ幅 1 の単位 1 個にする (静的な別名が 1 点に集まる形)。
+fn big_design(n: u32) -> MirDesign {
+    let mut d = net_base().d;
+    let span = d.signals[sid(0)].span;
+    let arr = ArrayLayout::new(vec![(0, i64::from(n) - 1)], L4.storage_words()).unwrap();
+    let wide = VType::int(n, false, true);
+    let base = grow(&mut d, arr.total_words().unwrap());
+    let mut big = d.signals[sid(12)].clone();
+    big.storage = Storage {
+        off: base,
+        array: Some(arr),
+    };
+    let s0 = d.nets.sig_segs.len() as u32;
+    big.net = Some(NetSigInfo {
+        kind: NetKind::Wire,
+        segs: s0..s0 + n,
+    });
+    let mut star = big.clone();
+    star.ty = wide;
+    star.storage = Storage {
+        off: grow(&mut d, wide.storage_words()),
+        array: None,
+    };
+    star.net.as_mut().unwrap().segs = s0 + n..s0 + 2 * n;
+    let big = d.signals.push(big);
+    let star = d.signals.push(star);
+    let slots = grow(&mut d, n * L4.storage_words());
+    let mk = |members, taps, width| NetUnit {
+        kind: ResKind::Wire,
+        mode: ResMode::Res4 {
+            s: Strength::Strong,
+        },
+        width,
+        members,
+        taps,
+        strength_off: None,
+        delay: None,
+        decay: None,
+        comp: None,
+        span,
+    };
+    let mut gs: Vec<GateId> = vec![];
+    for e in 0..n {
+        let nt = &mut d.nets;
+        let k = nt.slots.next_index();
+        let mut si = d.signals[sid(8)].clone();
+        si.storage.off.0 = slots.0 + e * L4.storage_words();
+        si.store = StoreKind::DriverSlot(k);
+        nt.slots.push(DriverSlot {
+            sig: d.signals.push(si),
+            target: big,
+            elem: Some(u64::from(e)),
+            format: SlotFormat::Value4,
+            strength: DriveStrength::STRONG,
+            strength_off: None,
+            driver: None,
+            constant: None,
+        });
+        let (m, t, p) = (
+            nt.members.len() as u32,
+            nt.taps.len() as u32,
+            nt.gate_pins.len() as u32,
+        );
+        nt.members.push(UnitMember {
+            sig: big,
+            elem: Some(u64::from(e)),
+            bit_lo: 0,
+        });
+        nt.taps.push(UnitTap {
+            slot: k,
+            slot_bit_lo: 0,
+        });
+        let u = nt.units.push(mk(m..m + 1, t..t + 1, 4));
+        nt.sig_segs.push(SigSeg {
+            unit: u,
+            elem: Some(u64::from(e)),
+            sig_bit_lo: 0,
+            unit_bit_lo: 0,
+            width: 4,
+        });
+        let pin = |sig, elem, out| GatePin {
+            sig,
+            elem,
+            bit: 0,
+            out,
+            reads_strength: false,
+        };
+        nt.gate_pins
+            .push(pin(big, Some(u64::from(e)), Some(GateOut::Slot(k))));
+        nt.gate_pins.push(pin(sid(10), None, None));
+        gs.push(nt.gates.push(GateInfo {
+            kind: GateKind::Buf { inv: false },
+            pins: p..p + 2,
+            strength: DriveStrength::STRONG,
+            delay: None,
+            inst: InstId::new(0),
+            span,
+        }));
+    }
+    let nt = &mut d.nets;
+    let (m, t) = (nt.members.len() as u32, nt.taps.len() as u32);
+    let u = nt.units.push(mk(m..m + n, t..t, 1));
+    for b in 0..n {
+        nt.members.push(UnitMember {
+            sig: star,
+            elem: None,
+            bit_lo: b,
+        });
+        nt.sig_segs.push(SigSeg {
+            unit: u,
+            elem: None,
+            sig_bit_lo: b,
+            unit_bit_lo: 0,
+            width: 1,
+        });
+    }
+    // 感度の表を信号の数に合わせて作り直す。
+    let ns = d.signals.len();
+    let widen = |t: &CsrTable<SignalId, GateId>| {
+        let l: IndexVec<SignalId, Vec<GateId>> = (0..ns).map(|i| t.get(sid(i)).to_vec()).collect();
+        l
+    };
+    let mut l = widen(&nt.gate_sens);
+    l[sid(10)].extend(gs);
+    nt.gate_sens = CsrTable::from_lists(&l);
+    nt.gate_strength_sens = CsrTable::from_lists(&widen(&nt.gate_strength_sens));
+    let l: IndexVec<SignalId, Vec<CompId>> =
+        (0..ns).map(|i| nt.comp_sens.get(sid(i)).to_vec()).collect();
+    nt.comp_sens = CsrTable::from_lists(&l);
+    let l: IndexVec<SignalId, Vec<ProcInstId>> = (0..ns)
+        .map(|i| d.static_sens.get(sid(i)).to_vec())
+        .collect();
+    d.static_sens = StaticSensTable::from_lists(&l);
+    d
+}
+
+#[test]
+fn verify_time_is_not_quadratic() {
+    // 要素数の 2 乗の時間 (4 万要素で 16 億回の比較) にならない。上限は遅いマシンでも通る大きさにしてある。
+    for n in [10_000, 40_000] {
+        let d = big_design(n);
+        let t = std::time::Instant::now();
+        assert_ok(&d);
+        let dt = t.elapsed();
+        println!("verify n={n}: {dt:?}");
+        assert!(dt.as_secs() < 5, "n={n}: {dt:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
