@@ -112,14 +112,15 @@
 | M2-T11b-ref | スイッチ網の参照モデル (性質の総当たり、経路の列挙、答えの検査器)。計画レビューの後 | implementer (別個体) | done |
 | M2-T11b-icarus | 新旧の定義で値が変わるスイッチ網を設計集に足し、CI の Icarus と照合 (T11b の前) | test-planner | done |
 | M2-T11b | MIR の型 (Rail)・検証器・solve の作り直し。T12-fix・T11b-ref の後 | implementer | done |
-| M2-T11b レビュー | スイッチ網の実装のコードレビュー | code-reviewer | doing |
+| M2-T11b レビュー | スイッチ網の実装のコードレビュー | code-reviewer | done |
+| M2-T11b-fix | レビューの指摘 (ゲートを通る帰還、Rail の検査、総当たりの作業量、減衰の余分な x) | implementer | doing |
 | M2-T14b-1 | mirgen (M2a 2) のスイッチ網以外: `inout`・別名、ゲート、force/assign、`%v` の引数。T11b と並行 | implementer | done |
 | M2-T14b-1 レビュー | `inout`・ゲート・force のコードレビュー | code-reviewer | done |
 | M2-T16a | `%v` の書式化、遅延の選択、`inout` の既定値の検査 | implementer | done |
 | M2-T14b-2 | mirgen のスイッチ網の構築。T11b と T14b-1 の後 | implementer | doing |
 | M2-T14b-1-fix | レビューの minor: force の印付けの二次 (単位ごとに 1 回)、連結の中の暗黙のネット (§6.10)、乱数の照合をテストに。T14b-2 の後 | implementer | todo |
 | M2-T14a-slot レビュー | T14a-fix・T12-fix・T14a-slot のコードレビュー | code-reviewer | done |
-| M2-T11c | gate_sens を (信号, ビット) 単位にする (性能)。T14b の後 | implementer | todo |
+| M2-T11c | gate_sens・gate_strength_sens を (信号, ビット範囲) 単位にする (性能)。T14b-2 と T11b-fix の後、**M2a の受け入れの前** | implementer | todo |
 | M2-T20b | VCS 確認集に V-122〜V-131 を足す | test-planner | todo |
 | M2-T20 | M2 の VCS 確認用テスト集 (波3) — 153 項目、Icarus で構文確認済み | implementer | done |
 | M2-T7 | M2a の設計集 21 本 (波2、別個体) — 16 本の Icarus の期待出力を取り込み済み | implementer | done |
@@ -348,6 +349,7 @@
 | 2026-12-22 | M2-T11b | 取り込み。参照モデルと約 105 万網 (核 40 万、MIR から 15 万、上限 0 で 20 万、縮めたネット 30 万) で食い違い無し、R9-1 の 3 例は全部の順と書き方で落ち着く。1 万節点の網は 1 回 3 ms、counter_1m の命令数は不変。**計画の変更 (承認)**: 再実行は `1 + 作業量の合計 / max(16, ceil(4N²/max_delta))` 回と数える (N = 節点 + スイッチ。発振しない鎖に約 0.42N² が要るため。旧い数え方では電源が節点の鎖 2,048 段が誤って RT0002)。8,192 段の鎖が 9 秒で終わり、1,023 段のリングは 2.6 秒で止まる。遅延つきネットの release の値が網の内外で違うのは計画のまま (V-125 と一緒に VCS で確かめる)。mirgen が守る 12 条件は T14b-2 に渡す | マネージャ |
 | 2026-12-22 | M2-T14b-1 のレビュー | 承認 (blocker 0、major 0、minor 4)。乱数の値 12,134 設計・時刻付き 3,605 設計で不一致 0。minor は T14b-1-fix へ。幅の違う接続を通る強度 (MOS で 4 値の違いになる) は V-89/V-117 の確認項目に足す (T20b) | マネージャ |
 | 2026-12-22 | M2-T16a | 取り込み。`%v`、`--delays`/`+mindelays` 等、`inout` の既定値の誤り (SM0035)、定数関数の遅延。m2a_strength_display・m2a_trireg_strength が動く。**`%v` の 1 側だけの範囲は強い方を先に書く (`631`、Icarus と同じ。旧 `361`)** に変更 (Q-8)。ベクタの区切りは空白のまま V-80 で確かめる (ivtest の multi_bit_strength は食い違いのまま)。m2a_strength_ambiguous の期待 10 行目は Icarus の値が残っていた誤り (`rnmos` 系の減衰、§28.14) なので直した。ivtest の always3.1.3A〜H・J は既存の `ICARUS:INFLOOP` と同じ理由なので既知の差に登録 (Skipped)。変数の添字の `%v` は strong と出る (計画どおり、要改善) | マネージャ |
+| 2026-12-22 | M2-T11b のレビュー | 修正後承認 (blocker 0、major 1、minor 5)。独立に書いた計算と 60 万網で一致、参照モデルの共有部分も正しいと判断。**決定**: (1) ゲートを通る帰還 (両側が同じ値から保持に入る SRAM セル) が fifo で RT0002 → 同じ区切りの再実行が 64 回を超えた網だけ Active の先頭に入れる。(2) `Rail` の検査でゲートの強度も見る。(3) 総当たりの費用を作業量に足す。(4) 減衰の瞬間の余分な x を消す。(5) 共有で電荷が戻った trireg の減衰の起点は計画のまま V-84 に足す。(6) ベクタ 1 本に部分やゲートが N 個あると N² (12,288 個で 87〜207 ms/回) → 業務の設計で起こりうる形なので、**T11c を M2a の受け入れの前に行う** | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
