@@ -123,8 +123,9 @@
 | M2-T14a-slot レビュー | T14a-fix・T12-fix・T14a-slot のコードレビュー | code-reviewer | done |
 | M2-T11c | gate_sens・gate_strength_sens を (信号, ビット範囲) 単位にする (性能)。T14b-2 と T11b-fix の後、**M2a の受け入れの前** | implementer | done |
 | M2-T11c/T14b-1-fix/T11b-fix レビュー | 3 つの修正のコードレビュー | code-reviewer | doing |
-| M2a 受け入れ | test-plan §4.1・§4.2 の全項目 → test-report.md | test-runner | doing |
-| M2-T11d | 連続代入の感度もビットの範囲で引く (性能。`generate` で効く)。M2b の最初 | implementer | todo |
+| M2a 受け入れ | test-plan §4.1・§4.2 の全項目 → test-report.md。60 項目中 59 合格、条件付き 1 (IV-1 の分母)。**ユーザの承認待ち** | test-runner | blocked |
+| M2-FIX1 | 受け入れで見つかった黙って誤る 2 件 (`$display` の引数の `$signed`、`` `W'hff ``) と B3・B4・B6、性能・スナップショットのテストの追加 | implementer | doing |
+| M2-T11d | 連続代入の感度もビットの範囲で引く (性能。`generate` で効く)。M2b の最初 | implementer | doing |
 | M2-T20b | VCS 確認集に V-122〜V-131 を足す | test-planner | done |
 | M2-T20 | M2 の VCS 確認用テスト集 (波3) — 153 項目、Icarus で構文確認済み | implementer | done |
 | M2-T7 | M2a の設計集 21 本 (波2、別個体) — 16 本の Icarus の期待出力を取り込み済み | implementer | done |
@@ -360,6 +361,7 @@
 | 2026-12-22 | M2-T14b-2・T16a のレビュー | 承認 (blocker 0、major 0、minor 1、nit 2)。独立に書いた Python の模型と 1 万設計、参照モデルとゲート・MOS 入りで 9.2 万設計 (約 303 万回)、不一致 0。minor (スカラの網 N 個の制御が 1 本のベクタだと 1 ビットの変化で全部の網を解き直す) は T11c に入れる。nit とゲート・MOS 入りの乱数の照合は T14b-1-fix へ | マネージャ |
 | 2026-12-22 | M2-T14b-1-fix | 取り込み。暗黙のネットを連結・複製・選択の中に広げた (§6.10)。演算子の式の中 (`.r(!r)`) は **V-71 の暫定 (エラー) のまま** VCS の結果を待つ (Icarus は受理。広げると ivtest の pr1705027 が合格する)。スカラへの選択は SM0104。変数の添字の `%v` は警告 EL0409 (実際の強度を出すには svsim-mir の検証器と interp の変更が要る。M2b の後の候補)。終わらない定数関数の遅延は SM0110。ivtest 1278 / 109 / 382。**残り**: 同じ 1 ビットのネットに 1 万インスタンスから `force` すると実行に約 48 秒 (runtime の `override.rs`。まれな形なので M2b の T17/T22 で扱う) | マネージャ |
 | 2026-12-22 | M2-T11c | 取り込み。ゲート・網の感度をビット単位に。`not` のベクタの鎖 4 万段 10.3 → 0.27 秒、スイッチの鎖 16.9 → 0.81 秒。TC79 合格 (鎖 4.2〜6.1 倍、独立 1.0〜1.14 倍)。設計集・ivtest・sv-tests の 4,491 ファイル × 4 順で出力の差 0。counter の命令数 +0.24%。**承認**: 0 遅延の競合があるとグリッチの回数が前の版と違うことがある (規格が順を決めない範囲。最終の値と決定性は同じ)。**連続代入にも同じ二次** (`assign y[i]=~v[i];` が N=12,288 で 2 ms/回、鎖は 4 倍で 10〜11 倍) → M2-T11d | マネージャ |
+| 2026-12-22 | M2a の受け入れ | 60 項目中 59 合格、未実施 0。IV-1 (ivtest 70%) は分母で変わる: 元の分母 176/272 = 64.7%、M2b の機能 33・specify/SDF 25・INFLOOP 9 を外すと 176/205 = 85.9% (test-runner の独立の判断。`$countdrivers` と V-123 は外さない)。plan の U-2 は分母をユーザに再確認する前提なので、**承認まで M2a を完了にしない**。M2b の 33 件は M2b の受け入れで分母に戻す。ivtest の Unexpected 109 件に M2a の機能の誤りは無し。**M1 からの誤り 2 件をマネージャが再現**: `$display("%0d",$signed(8'hfe))` が 254、`` `define W 8 `` の `` `W'hff `` が 8 → M2-FIX1 で最優先に直す | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
