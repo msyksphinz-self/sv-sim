@@ -14,8 +14,14 @@
 //!
 //! # ネットの遅延のある単位
 //! 組は寄与するドライバの集合ごとに分かれているが、遅延の選択 (§10.3.3 のベクタの規則) はネットの値の
-//! 全体で決まるので、遅延があれば、メンバが隣り合う組を 1 つの単位にまとめる (枠のほかのビットは Z なので、
-//! 解決の結果は変わらない)。静的な別名で分かれたビットはまとまらない [要VCS確認 V-99]。
+//! 全体で決まるので、遅延があれば、メンバが隣り合う組を 1 つの単位にまとめる (タップは枠の駆動するビットだけに
+//! 掛かるので、解決の結果は変わらない)。静的な別名で分かれたビットはまとまらない [要VCS確認 V-99]。
+//!
+//! # 枠の幅 (M2-T14a-slot)
+//! 枠は、そのドライバが駆動するビットの範囲だけを持つ (ネットの全幅にすると、1 本のバスを N 個のドライバが分けて
+//! 駆動する設計のメモリが O(N²) になる)。ドライバは左辺値の葉 (かゲートの端子) ごとに 1 個で、葉の選択は定数の
+//! 連続した範囲 1 つ (§11.5.1) なので、範囲が飛び飛びになることは無い。**枠の全ビットが駆動するビット**で、
+//! 初期値 (§4.12 の 1) は全部 X なので定数は要らない。`pullup` 等の定数の枠の値は (幅, 値) ごとに共有する。
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -28,9 +34,9 @@ use svsim_elab::{
 use svsim_logic::strength::{DriveStrength, Strength};
 use svsim_logic::{Logic, LogicVec};
 use svsim_mir::{
-    ConstPool, DelaySpec, DriverId, DriverSlot, DrvSlotId, InitAction, InitFill, InstId,
+    ConstPool, ConstRef, DelaySpec, DriverId, DriverSlot, DrvSlotId, InitAction, InitFill, InstId,
     NetSigInfo, NetTable, NetUnit, ResKind, ResMode, SigSeg, SignalId, SignalInfo, SignalKind,
-    SlotFormat, Storage, StoreKind, TimeExp, Timescale, UnitId, UnitMember, UnitTap,
+    SlotFormat, Storage, StoreKind, TimeExp, Timescale, UnitId, UnitMember, UnitTap, VType,
 };
 use svsim_sema::consteval::ConstValue;
 use svsim_sema::hir::{ChargeStrength, DeclId, DeclKind, NetKind, ProcContKind};
@@ -161,6 +167,12 @@ pub fn judge(elab: &ElabDesign) -> Judged {
         var_conns,
         forced,
     }
+}
+
+/// ドライバの駆動するビット (先頭, 幅) が、対象 (配列なら要素) の一部だけなら、その範囲。
+pub fn part_bits(elab: &ElabDesign, d: &Driver) -> Option<(u32, u32)> {
+    let w = elab.spec_of(d.inst).typed.decl_type(d.decl).vtype.width();
+    d.bits.filter(|b| Some(b.1) != w)
 }
 
 /// 種別だけでは単位が要らないネットか (§4.2 の 2)。
@@ -303,10 +315,39 @@ struct Proto {
     class: u32,
     members: Vec<NetBits>,
     width: u32,
-    /// (ドライバ, 単位のビット 0 に当たる対象のビット)。
-    taps: Vec<(u32, u32)>,
+    /// 寄与するドライバと、そのビットの範囲。
+    taps: Vec<ProtoTap>,
     delay: Option<DelaySpec>,
     decay: Option<u64>,
+}
+
+/// 作りかけのタップ: 対象のビット `[net_lo, net_lo + width)` を駆動するドライバの、単位のビット
+/// `[unit_lo, unit_lo + width)` への寄与。
+#[derive(Clone, Copy)]
+struct ProtoTap {
+    driver: u32,
+    net_lo: u32,
+    unit_lo: u32,
+    width: u32,
+}
+
+/// まとめた組のタップのうち、同じドライバのつながる範囲を 1 つにし、枠の順に並べる。
+fn join_taps(taps: &mut Vec<ProtoTap>) {
+    // 単位と対象のビットのずれが同じものどうしを、ビットの順に並べる。
+    taps.sort_unstable_by_key(|t| {
+        let shift = i64::from(t.net_lo) - i64::from(t.unit_lo);
+        (t.driver, shift, t.unit_lo)
+    });
+    taps.dedup_by(|b, a| {
+        let next = a.driver == b.driver
+            && a.unit_lo + a.width == b.unit_lo
+            && a.net_lo + a.width == b.net_lo;
+        if next {
+            a.width += b.width;
+        }
+        next
+    });
+    taps.sort_unstable_by_key(|t| (t.driver, t.net_lo, t.unit_lo));
 }
 
 /// 表を作るときに書き足す先。
@@ -330,7 +371,7 @@ pub struct Built {
     pub table: NetTable,
     /// ドライバ (`DriverTable::drivers` の添字) → 枠。
     pub slot_of: HashMap<u32, DrvSlotId>,
-    /// 枠の初期値 (§4.12 の 1)。定数の枠は runtime が作る。
+    /// 枠の初期値 (§4.12 の 1。全部 X)。定数の枠は runtime が作る。
     pub init: Vec<InitAction>,
 }
 
@@ -355,13 +396,20 @@ pub fn build(
 
     // ---- 枠 (ドライバの表の順) ----
     let mut b = Built::default();
+    // 定数の枠の値: (幅, 符号, 値) → 定数。
+    let mut pulls: HashMap<(u32, bool, bool), ConstRef> = HashMap::new();
     for (k, d) in tab.drivers.iter().enumerate() {
         if !j.slotted[k] {
             continue;
         }
         let target = sig_of((d.inst, d.decl));
         let t = &out.signals[target];
-        let (ty, scope, tname) = (t.ty, t.scope, t.name);
+        let (scope, tname) = (t.scope, t.name);
+        // 駆動するビットの範囲だけの枠 (モジュールの doc)。
+        let (bit_lo, ty) = match part_bits(elab, d) {
+            Some((lo, n)) => (lo, VType::int(n, false, t.ty.is_four_state())),
+            None => (0, t.ty),
+        };
         let id = DrvSlotId::new(b.table.slots.len());
         let name = format!("{}$drv{}", out.interner.resolve(tname), id.as_u32());
         let Ok(off) = out.layout.alloc(ty.storage_words(), 1) else {
@@ -383,32 +431,19 @@ pub fn build(
             net: None,
         });
         let w = ty.width().unwrap_or(1);
-        let (lo, n) = d.bits.unwrap_or((0, w));
-        // 駆動するビットは `v`、ほかは Z。
-        let shadow = |consts: &mut ConstPool, v: Logic| {
-            let mut x = LogicVec::filled(w, Logic::Z);
-            (lo..lo + n).for_each(|i| x.set_bit(i, v));
-            consts.push_logic(ty.is_signed(), x.as_ref())
-        };
         let constant = constant_of(d);
-        let value = match constant {
-            Some(v) => Some(shadow(out.consts, if v { Logic::L1 } else { Logic::L0 })),
-            None => {
-                b.init.push(if n == w {
-                    InitAction::Fill {
-                        sig,
-                        value: InitFill::X,
-                    }
-                } else {
-                    InitAction::Const {
-                        sig,
-                        elem: None,
-                        value: shadow(out.consts, Logic::X),
-                    }
-                });
-                None
-            }
-        };
+        let value = constant.map(|v| {
+            *pulls.entry((w, ty.is_signed(), v)).or_insert_with(|| {
+                let x = LogicVec::filled(w, if v { Logic::L1 } else { Logic::L0 });
+                out.consts.push_logic(ty.is_signed(), x.as_ref())
+            })
+        });
+        if constant.is_none() {
+            b.init.push(InitAction::Fill {
+                sig,
+                value: InitFill::X,
+            });
+        }
         let (format, strength_off) = match constant {
             None => (SlotFormat::Value4, None),
             Some(_) => match plane(out.layout, w) {
@@ -423,6 +458,7 @@ pub fn build(
             sig,
             target,
             elem: d.elem,
+            bit_lo,
             format,
             strength: d.strength,
             strength_off,
@@ -464,12 +500,15 @@ pub fn build(
         }
         let t0 = b.table.taps.len() as u32;
         // 枠の番号はドライバの表の順なので、(枠, ビット) の昇順になる。
-        b.table
-            .taps
-            .extend(p.taps.iter().map(|&(d, slot_bit_lo)| UnitTap {
-                slot: b.slot_of[&d],
-                slot_bit_lo,
-            }));
+        b.table.taps.extend(p.taps.iter().map(|t| {
+            let slot = b.slot_of[&t.driver];
+            UnitTap {
+                slot,
+                slot_bit_lo: t.net_lo - b.table.slots[slot].bit_lo,
+                unit_bit_lo: t.unit_lo,
+                width: t.width,
+            }
+        }));
         let kind = res_kind(elab, c);
         let mode = res_mode(j, tab.drivers.as_slice(), kind, &p);
         let first = (p.members[0].inst, p.members[0].decl);
@@ -531,12 +570,13 @@ fn protos(elab: &ElabDesign, j: &Judged, out: &mut Sink<'_>) -> Option<Vec<Proto
     for (k, c) in units() {
         let ms = tab.members(c);
         let (delay, decay) = class_delay(elab, c);
-        let mut taps: Vec<(u32, u32)> = tab
-            .drivers_of_class(c)
-            .iter()
-            .map(|d| (d.driver, d.bit_lo))
-            .collect();
-        taps.sort_unstable();
+        let tap = |d: &svsim_elab::ClassDriver| ProtoTap {
+            driver: d.driver,
+            net_lo: d.bit_lo,
+            unit_lo: 0,
+            width: c.width,
+        };
+        let taps: Vec<ProtoTap> = tab.drivers_of_class(c).iter().map(tap).collect();
         let first = ms[0];
         let ty = elab.spec_of(first.inst).typed.decl_type(first.decl);
         if first.elem.is_none() && !ty.unpacked.is_empty() {
@@ -578,11 +618,10 @@ fn protos(elab: &ElabDesign, j: &Judged, out: &mut Sink<'_>) -> Option<Vec<Proto
                 next == *b
             })
         {
-            // 隣の組とまとめる。タップのビットは、まとめた単位のビット 0 に合わせてずらす。
-            let w = p.width;
-            p.taps.extend(taps.iter().map(|t| (t.0, t.1 - w)));
-            p.taps.sort_unstable();
-            p.taps.dedup();
+            // 隣の組とまとめる。
+            let unit_lo = p.width;
+            p.taps
+                .extend(taps.into_iter().map(|t| ProtoTap { unit_lo, ..t }));
             p.width += c.width;
         } else {
             v.push(Proto {
@@ -599,6 +638,7 @@ fn protos(elab: &ElabDesign, j: &Judged, out: &mut Sink<'_>) -> Option<Vec<Proto
             return None;
         }
     }
+    v.iter_mut().for_each(|p| join_taps(&mut p.taps));
     Some(v)
 }
 
@@ -623,7 +663,7 @@ fn res_mode(j: &Judged, drivers: &[Driver], kind: ResKind, p: &Proto) -> ResMode
             .iter()
             .any(|m| j.forced.contains(&(m.inst, m.decl)))
     };
-    let mut ds = p.taps.iter().map(|t| &drivers[t.0 as usize]);
+    let mut ds = p.taps.iter().map(|t| &drivers[t.driver as usize]);
     let s = ds
         .clone()
         .next()

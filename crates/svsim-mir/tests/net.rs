@@ -282,18 +282,26 @@ fn net_base() -> Fx {
         UnitTap {
             slot: slot(0),
             slot_bit_lo: 0,
+            unit_bit_lo: 0,
+            width: 4,
         },
         UnitTap {
             slot: slot(1),
             slot_bit_lo: 0,
+            unit_bit_lo: 0,
+            width: 4,
         },
         UnitTap {
             slot: slot(2),
             slot_bit_lo: 0,
+            unit_bit_lo: 0,
+            width: 4,
         },
         UnitTap {
             slot: slot(3),
             slot_bit_lo: 0,
+            unit_bit_lo: 0,
+            width: 1,
         },
     ];
     let mk_unit = |mode, width, members: std::ops::Range<u32>, taps, so, comp| NetUnit {
@@ -348,6 +356,7 @@ fn net_base() -> Fx {
         sig: SignalId::new(sig),
         target: SignalId::new(target),
         elem,
+        bit_lo: 0,
         format,
         strength: DriveStrength::STRONG,
         strength_off: so,
@@ -1247,6 +1256,7 @@ fn direct_write_to_unit_bits() {
     let run = |lo: i64, width: u32| {
         let mut fx = net_base();
         unit_mut(&mut fx.d, 1).width = 2;
+        fx.d.nets.taps[2].width = 2;
         fx.d.nets.sig_segs[1].width = 2;
         fx.d.inst_slots[17].off.0 += L4.storage_words();
         let dst = bits(17, lo, width);
@@ -1448,6 +1458,8 @@ fn slots_are_tapped_and_written_bits_covered() {
     let narrow = || {
         let mut fx = net_base();
         unit_mut(&mut fx.d, 0).width = 2;
+        fx.d.nets.taps[0].width = 2;
+        fx.d.nets.taps[1].width = 2;
         fx.d.nets.sig_segs[0].width = 2;
         let k = fx.d.consts.push_u64(VType::int(2, false, true), 1);
         fx.d.specs[MirSpecId::new(0)].overrides[site(0)].targets = vec![bits(7, 0, 2)];
@@ -1466,7 +1478,7 @@ fn slots_are_tapped_and_written_bits_covered() {
     // ゲートの出力がタップの外。
     let mut d = narrow();
     d.nets.gate_pins[0].bit = 2;
-    expect_msg(&d, NetTab, "bit 2 of slot1 is not tapped");
+    expect_msg(&d, NetTab, "bit 2 is not a tapped bit of slot1");
 }
 
 #[test]
@@ -1805,6 +1817,7 @@ fn big_design(n: u32) -> MirDesign {
             sig: d.signals.push(si),
             target: big,
             elem: Some(u64::from(e)),
+            bit_lo: 0,
             format: SlotFormat::Value4,
             strength: DriveStrength::STRONG,
             strength_off: None,
@@ -1824,6 +1837,8 @@ fn big_design(n: u32) -> MirDesign {
         nt.taps.push(UnitTap {
             slot: k,
             slot_bit_lo: 0,
+            unit_bit_lo: 0,
+            width: 4,
         });
         let u = nt.units.push(mk(m..m + 1, t..t + 1, 4));
         nt.sig_segs.push(SigSeg {
@@ -1958,4 +1973,227 @@ fn print_m1_design_unchanged_by_net_fields() {
     ] {
         assert!(!s.contains(word), "unexpected {word:?} in\n{s}");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// M2-T14a-slot: 駆動するビットの幅の枠と DrivePart
+// ---------------------------------------------------------------------------------------------
+
+const L2: VType = VType::int(2, false, true);
+
+/// 2 ビットの値を `slot` (駆動の位置 `p`) に書く命令。
+fn part(d: &mut MirDesign, slot: u32, p: usize, width: u32) -> Inst {
+    let k = d.consts.push_u64(VType::int(width, false, true), 1);
+    Inst::DrivePart {
+        slot: s(slot),
+        pos: DrivePosId::new(p),
+        width,
+        src: Operand::Const(k),
+        delay: None,
+    }
+}
+
+/// `net_base` の枠 0 を w[2:1] だけの 2 ビットにし、proc3 が `DrivePart` で書く。
+fn part_base() -> Fx {
+    let mut fx = net_base();
+    let d = &mut fx.d;
+    d.signals[sid(8)].ty = L2;
+    d.nets.slots[slot(0)].bit_lo = 1;
+    d.nets.taps[0].unit_bit_lo = 1;
+    d.nets.taps[0].width = 2;
+    let i = part(d, 8, 0, 2);
+    set_insts(d, 3, vec![i]);
+    d.nets.drives.push_inst([0]);
+    fx
+}
+
+/// §10.3、M2 plan §4.3: 枠は駆動するビットだけ。位置は表から引き、枠の全体を書く。
+#[test]
+fn narrow_slot_and_drive_part() {
+    assert_ok(&part_base().d);
+    let fx = part_base();
+    let out = print_design(&fx.d, Some(&fx.names));
+    for line in [
+        "drivepart s8[p0 +: 2] <- ",
+        "slot0 sig8 -> sig7[1 +: 2] value4",
+        "drives=[0]",
+    ] {
+        assert!(out.contains(line), "missing {line:?} in\n{out}");
+    }
+    let bad = |f: &dyn Fn(&mut MirDesign), k: VerifyErrorKind, msg: &str| {
+        let mut fx = part_base();
+        f(&mut fx.d);
+        expect_msg(&fx.d, k, msg);
+    };
+    // 枠の外、枠の一部。
+    bad(
+        &|d| d.nets.drives.bit_lo[0] = 1,
+        DriverPlace,
+        "outside signal8",
+    );
+    bad(
+        &|d| {
+            let i = part(d, 8, 0, 1);
+            set_insts(d, 3, vec![i]);
+        },
+        DriverPlace,
+        "not the whole driver slot",
+    );
+    // 表に無い位置、インスタンスの数の違う表。
+    bad(
+        &|d| {
+            let i = part(d, 8, 1, 2);
+            set_insts(d, 3, vec![i]);
+        },
+        VerifyErrorKind::OutOfRange,
+        "no bit position p1",
+    );
+    bad(&|d| d.nets.drives.push_inst([0]), NetTab, "drives");
+    // 枠が対象の外にはみ出す、タップが枠・単位の外、対象のビットとずれる。
+    bad(&|d| d.nets.slots[slot(0)].bit_lo = 3, NetTab, "slot0");
+    bad(&|d| d.nets.taps[0].width = 3, NetTab, "tap 0");
+    bad(&|d| d.nets.taps[0].unit_bit_lo = 3, NetTab, "tap 0");
+    bad(&|d| d.nets.taps[0].unit_bit_lo = 0, NetTab, "tap 0");
+    bad(&|d| d.nets.taps[0].width = 0, NetTab, "tap 0");
+    // 手続きの本体、幅 0、値の幅の違い。
+    bad(
+        &|d| {
+            let i = part(d, 8, 0, 2);
+            proc_block(d, 0, 4).insts.push(i);
+        },
+        DriverPlace,
+        "DrivePart outside a continuous assignment",
+    );
+    bad(
+        &|d| {
+            let mut i = part(d, 8, 0, 2);
+            if let Inst::DrivePart { src, .. } = &mut i {
+                *src = c(3);
+            }
+            set_insts(d, 3, vec![i]);
+        },
+        VerifyErrorKind::TypeMismatch,
+        "DrivePart",
+    );
+    // 遅延は [r, t] の形にできない (§10.3.3)。
+    bad(
+        &|d| {
+            let mut i = part(d, 8, 0, 2);
+            if let Inst::DrivePart { delay, .. } = &mut i {
+                *delay = Some([Some(c(5)), None, Some(c(5))]);
+            }
+            set_insts(d, 3, vec![i]);
+        },
+        DriverPlace,
+        "delay must be",
+    );
+    // 狭い枠に対象の座標の定数選択では書けない。同じ局所番号の、ほかの命令からの使用も誤り。
+    bad(
+        &|d| {
+            let i = store_v(d, bits(8, 1, 1), 1, 1);
+            set_insts(d, 3, vec![i]);
+        },
+        DriverPlace,
+        "s8",
+    );
+    bad(
+        &|d| {
+            let i = store_v(d, SigPlace::whole(s(8)), 2, 1);
+            set_insts(d, 4, vec![i]);
+        },
+        DriverPlace,
+        "s8",
+    );
+    // 書き手は 1 ビットに 1 つ。
+    bad(
+        &|d| {
+            let i = part(d, 8, 0, 2);
+            set_insts(d, 4, vec![i]);
+        },
+        NetTab,
+        "one writer per bit",
+    );
+}
+
+/// 直接の `DrivePart`: 対象の中にあり、単位の管理するビットに掛からないこと。インスタンスごとに調べる。
+#[test]
+fn direct_drive_part() {
+    // s17 = nm の要素。要素 2 の [0, 2) だけが単位。
+    let run = |elem2: bool, lo: u32| {
+        let mut fx = net_base();
+        let d = &mut fx.d;
+        unit_mut(d, 1).width = 2;
+        d.nets.sig_segs[1].width = 2;
+        d.nets.taps[2].width = 2;
+        d.signals[sid(13)].ty = L2;
+        if elem2 {
+            d.inst_slots[17].off.0 += L4.storage_words();
+        }
+        let i = part(d, 17, 0, 2);
+        set_insts(d, 4, vec![i]);
+        d.nets.drives.push_inst([lo]);
+        fx.d
+    };
+    for lo in 0..=2 {
+        assert_ok(&run(false, lo));
+    }
+    assert_ok(&run(true, 2));
+    expect_msg(&run(true, 1), DriverPlace, "overlap unit-managed bits");
+    expect_msg(&run(false, 3), DriverPlace, "outside signal12");
+    // 同じ本体の 2 つのインスタンスが、枠 (2 ビット) と直接 (4 ビットの中の別の位置) に書く。
+    let two = |lo1: u32| {
+        let mut fx = part_base();
+        let d = &mut fx.d;
+        let (a, b) = (d.inst_slots[8], d.inst_slots[17]);
+        two_insts(d, a, b);
+        let i = part(d, 18, 0, 2);
+        set_insts(d, 3, vec![i]);
+        d.nets.drives.push_inst([lo1]);
+        d.proc_insts.push(ProcInst {
+            proc: ProcId::new(3),
+            inst: InstId::new(1),
+        });
+        fx.d
+    };
+    assert_ok(&two(2));
+    expect_msg(&two(3), DriverPlace, "in inst1");
+}
+
+/// 連続の駆動の位置の要素は `SlotEntry.off` だけで決める (規則 (5))。要素の選択を持つ書き込みは誤り。
+#[test]
+fn continuous_store_has_no_element_select() {
+    let mut fx = net_base();
+    let mut dst = SigPlace::whole(s(12));
+    dst.sel.elem = Some(ArgRange::new(0, 1));
+    let p4 = &mut fx.d.procs[ProcId::new(4)].body;
+    p4.args.push(c(4));
+    set_insts(
+        &mut fx.d,
+        4,
+        vec![Inst::Store {
+            dst,
+            src: c(3),
+            driver: None,
+        }],
+    );
+    expect_msg(&fx.d, DriverPlace, "element select");
+}
+
+/// ゲートの出力の 1 ビットの枠 (T14b): 端子は対象のビット、枠は 1 ビット。
+#[test]
+fn gate_output_in_a_one_bit_slot() {
+    let run = |lo: u32, pin: u32| {
+        let mut fx = net_base();
+        let d = &mut fx.d;
+        d.signals[sid(9)].ty = L1;
+        d.nets.slots[slot(1)].bit_lo = lo;
+        let t = &mut d.nets.taps[1];
+        (t.unit_bit_lo, t.width) = (lo, 1);
+        d.nets.gate_pins[0].bit = pin;
+        fx.d
+    };
+    assert_ok(&run(0, 0));
+    assert_ok(&run(3, 3));
+    expect(&run(3, 0), NetTab);
+    expect(&run(0, 3), NetTab);
 }

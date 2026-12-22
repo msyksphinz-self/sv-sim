@@ -412,3 +412,40 @@ fn one_specialization_drives_slots_and_nets() {
         ]
     );
 }
+
+/// §10.3、§6.6、M2-T14a-slot: 1 本のバスを分けて駆動するインスタンスと、一部のビットの多重ドライバ・強度・遅延・
+/// 連結・範囲外 (§11.5.1)・負の向きの範囲。枠は駆動するビットだけを持つ。
+#[test]
+fn drivers_of_parts_of_a_bus() {
+    let l = run(
+        "module d(input e, input [3:0] v, output [3:0] y); assign y = e ? v : 4'bz; endmodule\n\
+         module ff(input c, output reg [3:0] q); initial q = 4'h3; always @(posedge c) q <= q + 1;\n\
+         endmodule\n\
+         module top; reg e, c; reg [3:0] v; wire [15:0] n; wire [0:7] r; wire [7:0] s, t;\n\
+           wire [7:0] #3 k;\n\
+           d a0(e, v, n[3:0]); d a1(e, 4'h9, n[7:4]); d b1(~e, 4'h6, n[7:4]);\n\
+           ff f0(c, n[11:8]); ff f1(c, n[15:12]); assign n[12] = 1'b1;\n\
+           assign r[2:5] = v; assign r[4:7] = 4'b1zz0;\n\
+           assign {s[9:6], s[1]} = {v, e}; assign s[7:5] = 3'bz1z;\n\
+           assign (weak0, weak1) t[5:2] = v; assign (pull0, pull1) t[4:3] = 2'b0z;\n\
+           assign #2 k[3:0] = v; assign k[7:2] = 6'bzz01zz;\n\
+           initial begin c = 0; e = 1; v = 4'b0110;\n\
+             #1 $display(\"%b %b %b %b\", n, r, s, t);\n\
+             c = 1; e = 0; #1 $display(\"%b %b\", n, s);\n\
+             #8 $display(\"%b\", k); v = 4'b1001; #1 $display(\"%b %b %b\", r, s, t);\n\
+             #9 $display(\"%b\", k); end endmodule\n",
+    );
+    assert_eq!(
+        l,
+        [
+            // f1 の 0011 と n[12] = 1。r[4] = 1 と 1、r[5] = 0 と z。s[7] = 1 と z、s[6] = 0 と 1。
+            // t[4]: pull の 0 が weak の 1 に勝つ (§28.12.1)。
+            "0011001110010110 zz0110z0 1xzzzz1z zz0010zz",
+            // f1 = 0100 と n[12] = 1。a0 と a1 は z、b1 が 0110。s[1] = e = 0。
+            "010x01000110zzzz 1xzzzz0z",
+            "zz010110",
+            "zz10x1z0 01zzzz0z zz1001zz",
+            "zz011001",
+        ]
+    );
+}

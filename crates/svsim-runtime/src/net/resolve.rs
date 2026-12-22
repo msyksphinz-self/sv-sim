@@ -38,8 +38,16 @@ pub(crate) fn drivers4(design: &MirDesign, arena: &WordArena, u: UnitId, lo: u32
     // z はどの配線の種類でも単位元。
     let mut acc = L64::filled(Logic::Z, n);
     for t in design.nets.unit_taps(u) {
+        // 遅延のある単位では、範囲に寄与しない枠もある (そのビットは z)。
+        let Some((at, slo, m)) = t.overlap(lo, n) else {
+            continue;
+        };
         let slot = &design.nets.slots[t.slot];
-        let d = read_bits(design, arena, slot.sig, None, t.slot_bit_lo + lo, n);
+        let mut d = read_bits(design, arena, slot.sig, None, slo, m);
+        if m < n {
+            let z = L64::filled(Logic::Z, n).b & !(L64::filled(Logic::Z, m).b << at);
+            d = L64::new(d.a << at, d.b << at | z);
+        }
         acc = wired_l64(k, acc, d);
     }
     acc
@@ -78,8 +86,11 @@ pub(crate) fn own_strength(
     };
     out.fill(implicit_driver(unit.kind));
     for t in design.nets.unit_taps(u) {
+        let Some((at, base, m)) = t.overlap(lo, out.len() as u32) else {
+            continue;
+        };
         let slot = &design.nets.slots[t.slot];
-        let base = t.slot_bit_lo + lo;
+        let out = &mut out[at as usize..(at + m) as usize];
         match (slot.format, slot.strength_off) {
             (SlotFormat::Strength, Some(off)) => {
                 let fw = design.signals[slot.sig].ty.width().unwrap_or(0);

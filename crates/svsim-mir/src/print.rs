@@ -95,9 +95,14 @@ pub fn print_design(d: &MirDesign, names: Option<&Interner>) -> String {
             .iter()
             .map(|r| format!("inst{}", r.as_u32()))
             .collect();
+        // 部分選択の駆動の位置のビット (あるときだけ。M2-T14a-slot)。
+        let drives = match d.nets.drives.of(i) {
+            [] => String::new(),
+            v => format!(" drives={v:?}"),
+        };
         let _ = writeln!(
             p.out,
-            "inst{} {name} spec{} parent={parent} slots=[{}] refs=[{}]",
+            "inst{} {name} spec{} parent={parent} slots=[{}] refs=[{}]{drives}",
             i.as_u32(),
             inst.spec.as_u32(),
             slots.join(", "),
@@ -522,6 +527,22 @@ pub fn inst_text(b: &Body, inst: &Inst) -> String {
             operand_text(b, src),
             delay_ops_text(b, delay)
         ),
+        Inst::DrivePart {
+            slot,
+            pos,
+            width,
+            src,
+            delay,
+        } => format!(
+            "drivepart s{}[p{} +: {width}] <- {}{}",
+            slot.as_u32(),
+            pos.as_u32(),
+            operand_text(b, src),
+            delay
+                .as_ref()
+                .map(|d| format!(" #({})", delay_ops_text(b, d)))
+                .unwrap_or_default()
+        ),
         Inst::Force { site, src } => {
             format!("force site{} <- {}", site.as_u32(), operand_text(b, src))
         }
@@ -725,7 +746,14 @@ fn print_nets(o: &mut String, d: &MirDesign) {
             .get(unit.taps.start as usize..unit.taps.end as usize)
             .map(|ts| {
                 ts.iter()
-                    .map(|t| format!("slot{}@{}", t.slot.as_u32(), t.slot_bit_lo))
+                    .map(|t| {
+                        let mut s = format!("slot{}@{}", t.slot.as_u32(), t.slot_bit_lo);
+                        // 単位の一部のビットだけのタップ。
+                        if (t.unit_bit_lo, t.width) != (0, unit.width) {
+                            let _ = write!(s, "->[{} +: {}]", t.unit_bit_lo, t.width);
+                        }
+                        s
+                    })
                     .collect()
             })
             .unwrap_or_else(|| vec!["<bad range>".into()]);
@@ -757,6 +785,12 @@ fn print_nets(o: &mut String, d: &MirDesign) {
             SlotFormat::Value4 => "value4",
             SlotFormat::Strength => "strength",
         };
+        // 対象の一部のビットだけの枠。
+        let width = |s| d.signals.get(s).and_then(|s| s.ty.width());
+        let part = match (width(sl.sig), width(sl.target)) {
+            (Some(w), t) if t != Some(w) => format!("[{} +: {w}]", sl.bit_lo),
+            _ => String::new(),
+        };
         let mut extra = String::new();
         if let Some(off) = sl.strength_off {
             let _ = write!(extra, " splane=@{}", off.0);
@@ -769,7 +803,7 @@ fn print_nets(o: &mut String, d: &MirDesign) {
         }
         let _ = writeln!(
             o,
-            "slot{} sig{} -> sig{}{} {fmt} {}{extra}",
+            "slot{} sig{} -> sig{}{}{part} {fmt} {}{extra}",
             k.as_u32(),
             sl.sig.as_u32(),
             sl.target.as_u32(),

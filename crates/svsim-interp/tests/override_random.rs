@@ -922,6 +922,7 @@ fn install_nets(m: &mut MirDesign, shapes: &[Shape], aliases: &[Alias]) {
                 sig,
                 target: gsig(t),
                 elem: elem(t, e),
+                bit_lo: 0,
                 format: SlotFormat::Value4,
                 strength: DriveStrength::STRONG,
                 strength_off: None,
@@ -952,10 +953,13 @@ fn install_nets(m: &mut MirDesign, shapes: &[Shape], aliases: &[Alias]) {
             taps.extend(slots.map(|(k, _)| (k, lo)));
         }
         taps.sort_unstable();
-        n.taps.extend(
-            taps.into_iter()
-                .map(|(slot, slot_bit_lo)| UnitTap { slot, slot_bit_lo }),
-        );
+        n.taps
+            .extend(taps.into_iter().map(|(slot, slot_bit_lo)| UnitTap {
+                slot,
+                slot_bit_lo,
+                unit_bit_lo: 0,
+                width,
+            }));
         n.units.push(NetUnit {
             kind: ResKind::Wire,
             mode: ResMode::Res4 {

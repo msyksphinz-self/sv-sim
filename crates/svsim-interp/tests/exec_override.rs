@@ -82,6 +82,7 @@ fn install(
             sig: slot,
             target: sig,
             elem: None,
+            bit_lo: 0,
             format: SlotFormat::Value4,
             strength: DriveStrength::STRONG,
             strength_off: None,
@@ -97,6 +98,8 @@ fn install(
         t.taps.push(UnitTap {
             slot: DrvSlotId::new(i as usize),
             slot_bit_lo: 0,
+            unit_bit_lo: 0,
+            width,
         });
         t.sig_segs.push(SigSeg {
             unit: UnitId::new(i as usize),

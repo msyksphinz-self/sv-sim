@@ -43,12 +43,12 @@ use svsim_common::source::Span;
 use svsim_common::{ArenaLayoutBuilder, Idx, IndexVec, Interner};
 use svsim_elab::{ElabDesign, HierTarget, NetDecl, SiteKey, SiteKind, Specialization, TypedModule};
 use svsim_mir::{
-    AutoId, AutoInfo, Block, Body, ConstPool, DebugInfo, DriverId, DriverInfo, DriverKind,
-    EdgeFilter, FrameBuilder, FrameClasses, Func, FuncId, FuncKind, InitAction, InstId, InstInfo,
-    InstTarget, Lifetime, LocalSigId, MirDesign, MirScopeId, MirSpecId, ParamDir, ParamInfo,
-    ParamPlace, Proc, ProcId, ProcInst, ProcInstId, ProcKind, ScopeInfo, ScopeKind, ScopeRef,
-    SensId, SensItem, SensList, SigRef, SignalAlias, SignalId, SignalInfo, SignalKind, SlotEntry,
-    SpecInfo, StaticSensTable, StoreKind, Terminator,
+    AutoId, AutoInfo, Block, Body, ConstPool, DebugInfo, DrivePosId, DriveTable, DriverId,
+    DriverInfo, DriverKind, EdgeFilter, FrameBuilder, FrameClasses, Func, FuncId, FuncKind,
+    InitAction, InstId, InstInfo, InstTarget, Lifetime, LocalSigId, MirDesign, MirScopeId,
+    MirSpecId, ParamDir, ParamInfo, ParamPlace, Proc, ProcId, ProcInst, ProcInstId, ProcKind,
+    ScopeInfo, ScopeKind, ScopeRef, SensId, SensItem, SensList, SigRef, SignalAlias, SignalId,
+    SignalInfo, SignalKind, SlotEntry, SpecInfo, StaticSensTable, StoreKind, Terminator,
 };
 use svsim_sema::hir::{self, DeclId, ModuleDef, PortDir, StmtKind, SubrId, SubrKind};
 use svsim_sema::typeck::TExprId;
@@ -59,8 +59,8 @@ use crate::layout::{LayoutFail, alloc_storage, signal_kind_of, var_decl_of};
 use crate::nets::{self, DriveIndex, DriveSrc};
 use crate::ports::{PortAction, PortConnSource, decide, out_conversions, port_child_decls};
 use crate::slots::{
-    DriveLeaf, ReadLeaf, SiteRes, SlotOrigin, SpecMap, has_dynamic_select, lvalue_leaves,
-    number_decls, walk_reads,
+    DriveLeaf, DrivePart, ReadLeaf, SiteRes, SlotOrigin, SpecMap, has_dynamic_select,
+    lvalue_leaves, number_decls, walk_reads,
 };
 
 /// プロセスの本体の元 (T14c が本体を作るときに使う)。
@@ -269,6 +269,7 @@ pub fn generate_instances(
             n_decl_slots,
             decl_subr,
             sites: vec![SiteRes::Unresolved; sp.hier_sites.len()],
+            parts: Vec::new(),
             ref_sites: Vec::new(),
             scopes: smap,
             subr_funcs: Vec::new(),
@@ -633,7 +634,7 @@ pub fn generate_instances(
             }
             reads.sort_unstable();
             reads.dedup();
-            match number_drives(elab, &drive_ix, sp, map, &src) {
+            match number_drives(elab, &drive_ix, &judged, sp, map, &src) {
                 Some(d) => drives.push(d),
                 None => {
                     err(diags, codes::EL0408, span, INCONSISTENT_DRIVE);
@@ -924,12 +925,30 @@ pub fn generate_instances(
             // 解決できない位置は elab が診断済み (エラボが成功した設計には無い)。
             inst_slots[(start + k) as usize] = e.unwrap_or(placeholder);
         }
+        // 部分選択の駆動の位置のビット: 枠なら 0、直接なら対象のビット。
+        built
+            .table
+            .drives
+            .push_inst(map.parts.iter().map(|&(src, leaf)| {
+                let k = drive_ix
+                    .get(iid, src, leaf)
+                    .expect("a drive position has a driver in every instance");
+                let d = &elab.drivers.drivers[k as usize];
+                match built.slot_of.contains_key(&k) {
+                    true => 0,
+                    false => d.bits.map_or(0, |b| b.0),
+                }
+            }));
         let rstart = insts[iid].refs.start;
         for (r, &site) in map.ref_sites.iter().enumerate() {
             if let Some(t) = target_inst(inst.hier_refs[site as usize]) {
                 inst_refs[rstart as usize + r] = t;
             }
         }
+    }
+
+    if built.table.drives.is_empty() {
+        built.table.drives = DriveTable::default();
     }
 
     // ---- 7. proc_insts (§6.5 規則 1) と static_sens ----
@@ -1156,9 +1175,13 @@ const INCONSISTENT_DRIVE: &str = "internal error: the instances of one specializ
 /// 本体は特殊化の全インスタンスで共有するので、葉ごとの書き方 ([`DriveLeaf`]) と対象の形 (型) は全インスタンスで
 /// 同じでなければならない。定数の添字だけで決まるので今の設計では必ず同じだが、generate の節点 (M2-T17) などで
 /// 崩れれば誤った場所に書くので検査する。食い違えば `None`。
+///
+/// 対象の一部のビットを駆動する葉は、幅も全インスタンスで同じでなければならない。どれかのインスタンスで枠に書くか、
+/// ビットの位置がインスタンスごとに違えば [`DriveLeaf::Part`] にする (M2-T14a-slot)。
 fn number_drives(
     elab: &ElabDesign,
     ix: &DriveIndex,
+    j: &nets::Judged,
     sp: &Specialization,
     map: &mut SpecMap,
     src: &ProcSource,
@@ -1172,16 +1195,18 @@ fn number_drives(
         ProcSource::Behavioral { .. } => return Some(Vec::new()),
     };
     // インスタンス 1 個での (書き方、対象の型と配列か)。書き方は [`DriveLeaf`] の `Slot` を `true`、`Discard` を
-    // `false` で表す。`Keep` なら `None`。
+    // `false` で表す。`Keep` なら `None`。一部のビットだけなら幅も。
+    let driver = |i: InstId, leaf: u32| ix.get(i, key, leaf).map(|k| k as usize);
     let shape = |i: InstId, leaf: u32| {
-        let d = &elab.drivers.drivers[ix.get(i, key, leaf)? as usize];
+        let d = &elab.drivers.drivers[driver(i, leaf)?];
         let ty = elab.spec_of(d.inst).typed.decl_type(d.decl);
         let slot = match d.bits {
             Some((_, 0)) => false,
             _ if ty.is_array() && d.elem.is_none() => return None,
             _ => true,
         };
-        Some((slot, ty.vtype, ty.is_array()))
+        let part = nets::part_bits(elab, d).map(|b| b.1);
+        Some((slot, part, ty.vtype, ty.is_array()))
     };
     (0..n as u32)
         .map(|leaf| {
@@ -1193,7 +1218,26 @@ fn number_drives(
             Some(match first {
                 None => DriveLeaf::Keep,
                 Some((false, ..)) => DriveLeaf::Discard,
-                Some((true, ..)) => DriveLeaf::Slot(map.push_slot(SlotOrigin::Drive(key, leaf))),
+                Some((true, part, ..)) => {
+                    let slot = map.push_slot(SlotOrigin::Drive(key, leaf));
+                    // 普通の書き込みの選択のままでよいのは、全インスタンスで同じビットに直接書くとき。
+                    let lo = |i: InstId| {
+                        let k = driver(i, leaf)?;
+                        let b = elab.drivers.drivers[k].bits?;
+                        (!j.slotted[k]).then_some(b.0)
+                    };
+                    let first = lo(sp.insts[0]);
+                    match part {
+                        Some(width)
+                            if first.is_none() || sp.insts.iter().any(|&i| lo(i) != first) =>
+                        {
+                            let pos = DrivePosId::new(map.parts.len());
+                            map.parts.push((key, leaf));
+                            DriveLeaf::Part(DrivePart { slot, pos, width })
+                        }
+                        _ => DriveLeaf::Slot(slot),
+                    }
+                }
             })
         })
         .collect()

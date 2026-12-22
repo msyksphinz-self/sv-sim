@@ -25,9 +25,9 @@ pub use fmt::{
     FormatSpec, ParsedFormat, parse_format, unescape,
 };
 pub use ids::{
-    AutoId, BlockId, CompId, ConstRef, DriverId, DrvSlotId, FmtId, FuncId, GateId, InstId,
-    InstRefId, LocalSigId, MirScopeId, MirSpecId, OverrideSiteId, ProcId, ProcInstId, SensId,
-    SignalId, TempId, UnitId,
+    AutoId, BlockId, CompId, ConstRef, DrivePosId, DriverId, DrvSlotId, FmtId, FuncId, GateId,
+    InstId, InstRefId, LocalSigId, MirScopeId, MirSpecId, OverrideSiteId, ProcId, ProcInstId,
+    SensId, SignalId, TempId, UnitId,
 };
 pub use ir::{
     ArgRange, AutoInfo, AutoPlace, BitSel, Block, Body, CallTarget, CaseKind, CodeRef, DebugInfo,
@@ -43,9 +43,9 @@ pub use layout::{
     FrameClasses, FrameLayout, LayoutError,
 };
 pub use net::{
-    CompNode, Component, CsrTable, DelaySpec, DriverSlot, GateInfo, GateKind, GateOut, GatePin,
-    NetKind, NetSigInfo, NetTable, NetUnit, ResKind, ResMode, SigSeg, SlotFormat, StoreKind,
-    SwitchCtl, SwitchInfo, SwitchKind, UnitMember, UnitTap,
+    CompNode, Component, CsrTable, DelaySpec, DriveTable, DriverSlot, GateInfo, GateKind, GateOut,
+    GatePin, NetKind, NetSigInfo, NetTable, NetUnit, ResKind, ResMode, SigSeg, SlotFormat,
+    StoreKind, SwitchCtl, SwitchInfo, SwitchKind, UnitMember, UnitTap,
 };
 pub use print::print_design;
 pub use systask::{

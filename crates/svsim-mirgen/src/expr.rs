@@ -37,7 +37,7 @@ use svsim_sema::typeck::{
 use crate::body::{DeclPlace, Lw, Src, emit_op};
 use crate::codes;
 use crate::init::intern_const;
-use crate::slots::DriveLeaf;
+use crate::slots::{DriveLeaf, DrivePart};
 
 /// 式の作業 1 個。
 #[derive(Clone, Copy, Debug)]
@@ -934,39 +934,107 @@ pub enum StoreKind {
     Blocking,
     /// ノンブロッキング (`ScheduleNba`)。代入内遅延の値。
     Nba(Option<Operand>),
-    /// 遅延付きの連続代入 (`DriveDelayed`。§10.3.3)。`[rise, fall, turnoff]`。
-    Drive([Option<Operand>; 3]),
 }
 
 /// 連続代入・ポート接続の左辺値 `lv` の書き込み先を、駆動の位置の局所番号に付け替える (局所番号の規則 (5)、
 /// M2 plan.md §4.3)。配列の要素の選択は外す (要素の位置は `SlotEntry.off` が指す)。
-pub fn to_drive(lw: &mut Lw<'_, '_>, mut lv: LValue, drives: &[DriveLeaf]) -> LValue {
-    for ((p, t), d) in lv.parts.iter_mut().zip(drives) {
-        match (*d, &mut *p) {
-            (DriveLeaf::Slot(slot), Place::Sig(s)) => {
-                s.slot = slot;
+///
+/// `DrivePart` で書く葉のうち、宣言の範囲をはみ出した部分 (書きは無視。§11.5.1) は、捨てる一時値に分ける。
+pub fn to_drive(lw: &mut Lw<'_, '_>, lv: LValue, drives: &[DriveLeaf]) -> DriveLv {
+    let mut parts = Vec::with_capacity(lv.parts.len());
+    for (k, (p, t)) in lv.parts.into_iter().enumerate() {
+        let discard = |lw: &mut Lw<'_, '_>, t: VType| (DriveDst::Place(Place::Temp(lw.temp(t))), t);
+        match (drives.get(k), p) {
+            (Some(DriveLeaf::Slot(slot)), Place::Sig(mut s)) => {
+                s.slot = *slot;
                 s.sel.elem = None;
+                parts.push((DriveDst::Place(Place::Sig(s)), t));
             }
-            (DriveLeaf::Discard, _) => *p = Place::Temp(lw.temp(*t)),
-            _ => {}
+            (Some(DriveLeaf::Part(d)), Place::Sig(s)) => {
+                // 選択の先頭が負なら、下位のビットは範囲外。
+                let low = match s.sel.bits {
+                    BitSel::Const { lo, .. } => lo.min(0).unsigned_abs() as u32,
+                    _ => 0,
+                };
+                let w = t.width().unwrap_or(0);
+                let ty = |n| VType::int(n, false, t.is_four_state());
+                debug_assert!(low + d.width <= w);
+                let high = w - low - d.width;
+                if high > 0 {
+                    parts.push(discard(lw, ty(high)));
+                }
+                parts.push((DriveDst::Part(*d), ty(d.width)));
+                if low > 0 {
+                    parts.push(discard(lw, ty(low)));
+                }
+            }
+            (Some(DriveLeaf::Discard), _) => parts.push(discard(lw, t)),
+            (_, p) => parts.push((DriveDst::Place(p), t)),
         }
     }
-    lv
+    DriveLv { parts, ty: lv.ty }
+}
+
+/// 連続の駆動の書き込み先 1 個。
+#[derive(Clone, Copy, Debug)]
+pub enum DriveDst {
+    /// 普通の書き込み先。
+    Place(Place),
+    /// 駆動の位置の一部のビット (`Inst::DrivePart`)。
+    Part(DrivePart),
+}
+
+/// 連続代入・ポート接続の書き込み先 ([`LValue`] を [`to_drive`] で付け替えたもの。MSB 側から)。
+#[derive(Clone, Debug)]
+pub struct DriveLv {
+    /// 部分 (書き込み先と型)。
+    pub parts: Vec<(DriveDst, VType)>,
+    /// 全体の型。
+    pub ty: VType,
+}
+
+/// `lv = v` を連続の駆動として書く ([`store`] と同じ。`delay` は連続代入の遅延、§10.3.3)。
+pub fn drive(lw: &mut Lw<'_, '_>, lv: &DriveLv, v: Operand, delay: Option<[Option<Operand>; 3]>) {
+    split_store(lw, &lv.parts, lv.ty, v, |lw, d, v, t| match (d, delay) {
+        (DriveDst::Part(d), _) => lw.b.push(Inst::DrivePart {
+            slot: d.slot,
+            pos: d.pos,
+            width: d.width,
+            src: v,
+            delay,
+        }),
+        (DriveDst::Place(Place::Sig(dst)), Some(delay)) => {
+            lw.b.push(Inst::DriveDelayed { dst, src: v, delay });
+        }
+        (DriveDst::Place(p), _) => set(lw, p, v, t),
+    });
 }
 
 /// `lv = v` (`v` の型は `lv.ty` と同じ形)。連結の左辺は下位から順に部分を切り出して書く (§11.4.12)。
 pub fn store(lw: &mut Lw<'_, '_>, lv: &LValue, v: Operand, kind: StoreKind) {
-    let total = lv.ty;
-    if let [(p, t)] = lv.parts.as_slice() {
+    split_store(lw, &lv.parts, lv.ty, v, |lw, p, v, t| {
+        store_one(lw, p, v, t, kind);
+    });
+}
+
+/// 値 `v` (型 `total`) を部分 `parts` (MSB 側から) に分け、下位から順に `one` で書く。
+fn split_store<P: Copy>(
+    lw: &mut Lw<'_, '_>,
+    parts: &[(P, VType)],
+    total: VType,
+    v: Operand,
+    one: impl Fn(&mut Lw<'_, '_>, P, Operand, VType),
+) {
+    if let [(p, t)] = parts {
         let v = coerce(lw, v, total, *t);
-        store_one(lw, *p, v, *t, kind);
+        one(lw, *p, v, *t);
         return;
     }
     let w = total.width().unwrap_or(0);
     let f = total.is_four_state();
     let v = pin(lw, v, total);
     let mut off = 0u32;
-    for (p, t) in lv.parts.iter().rev() {
+    for (p, t) in parts.iter().rev() {
         let pw = t.width().unwrap_or(0);
         let sh = if off > 0 {
             let a = int_const(lw, U32_2, u64::from(off));
@@ -980,7 +1048,7 @@ pub fn store(lw: &mut Lw<'_, '_>, lv: &LValue, v: Operand, kind: StoreKind) {
             sh
         };
         let part = coerce(lw, part, VType::int(pw, false, f), *t);
-        store_one(lw, *p, part, *t, kind);
+        one(lw, *p, part, *t);
         off += pw;
     }
 }
@@ -988,11 +1056,6 @@ pub fn store(lw: &mut Lw<'_, '_>, lv: &LValue, v: Operand, kind: StoreKind) {
 fn store_one(lw: &mut Lw<'_, '_>, p: Place, v: Operand, ty: VType, kind: StoreKind) {
     match (p, kind) {
         (Place::Sig(s), StoreKind::Nba(delay)) => lw.b.push(Inst::ScheduleNba {
-            dst: s,
-            src: v,
-            delay,
-        }),
-        (Place::Sig(s), StoreKind::Drive(delay)) => lw.b.push(Inst::DriveDelayed {
             dst: s,
             src: v,
             delay,

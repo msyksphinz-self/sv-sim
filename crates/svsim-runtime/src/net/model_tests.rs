@@ -529,7 +529,8 @@ fn apply(cx: &mut RtCtx<'_>, base: usize, a: &Act) {
         }
         Act::Store(k, lo, v) | Act::Delayed(k, lo, v, _) => {
             let mut p = ResolvedPlace::whole(cx.design(), sid(base + k));
-            p.bit_lo = *lo as u32;
+            // モデルの枠は対象の全幅 (駆動しないビットは z)、runtime の枠は駆動するビットだけ。
+            p.bit_lo = *lo as u32 - cx.design().nets.slots[DrvSlotId::from_u32(*k as u32)].bit_lo;
             p.width = v.len() as u32;
             let words = planar(v);
             let src = ValueRef::new(VType::int(p.width, false, true), &words);

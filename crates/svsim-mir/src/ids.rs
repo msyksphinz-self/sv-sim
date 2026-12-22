@@ -93,6 +93,12 @@ define_index! {
     pub struct OverrideSiteId;
 }
 
+define_index! {
+    /// インスタンスごとにビットの位置が違う駆動の位置 ([`crate::ir::Inst::DrivePart`])。**特殊化ごと**の番号で、
+    /// 位置は `NetTable.drives` を (インスタンス, この番号) で引く (M2-T14a-slot)。
+    pub struct DrivePosId;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +142,6 @@ mod tests {
         assert_eq!(size_of::<GateId>(), 4);
         assert_eq!(size_of::<CompId>(), 4);
         assert_eq!(size_of::<OverrideSiteId>(), 4);
+        assert_eq!(size_of::<DrivePosId>(), 4);
     }
 }

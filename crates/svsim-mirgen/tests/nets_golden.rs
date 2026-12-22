@@ -5,9 +5,12 @@ mod design_util;
 
 use design_util::*;
 use svsim_common::Idx;
-use svsim_mir::{InitAction, InstId, LocalSigId, ResKind, ResMode, SlotFormat, StoreKind};
+use svsim_mir::{
+    BitSel, InitAction, Inst, InstId, LocalSigId, ResKind, ResMode, SlotFormat, StoreKind,
+};
 
-/// 単位・枠の要約: `種別 解き方 [信号[要素][先頭のビット +: 幅]] 枠:先頭のビット 遅延`。
+/// 単位・枠の要約: `種別 解き方 [信号[要素][先頭のビット +: 幅]] 枠:枠の先頭のビット[>単位のビット+:幅] 遅延`
+/// (`>` 以下は、タップが単位の一部だけのとき)。
 fn units(g: &Gen) -> Vec<String> {
     let d = g.d();
     let n = &d.nets;
@@ -32,7 +35,12 @@ fn units(g: &Gen) -> Vec<String> {
                 .map(|t| {
                     let c = n.slots[t.slot].constant.is_some();
                     let k = if c { "c" } else { "d" };
-                    format!("{k}{}:{}", t.slot.as_u32(), t.slot_bit_lo)
+                    let part = if (t.unit_bit_lo, t.width) == (0, u.width) {
+                        String::new()
+                    } else {
+                        format!(">{}+:{}", t.unit_bit_lo, t.width)
+                    };
+                    format!("{k}{}:{}{part}", t.slot.as_u32(), t.slot_bit_lo)
                 })
                 .collect();
             let dl = u
@@ -155,7 +163,7 @@ fn trireg_charge_and_decay() {
 fn only_the_contended_bits() {
     let g = check(
         "wire [1023:0] n; assign n[1023] = a; assign n[1023] = b; assign n[7:0] = p;",
-        &["Wire Res4(Strong) n[1023+:1] <- d0:1023 d1:1023"],
+        &["Wire Res4(Strong) n[1023+:1] <- d0:0 d1:0"],
     );
     let (d, n) = (g.d(), g.sig("top", "n"));
     assert_eq!(d.nets.sig_segs.len(), 1);
@@ -169,8 +177,8 @@ fn only_the_contended_bits() {
         "wire [7:0] w; assign w[5:0] = p[5:0]; assign w[7:4] = q[3:0];",
         &[
             "Wire Res4(Strong) w[0+:4] <- d0:0",
-            "Wire Res4(Strong) w[4+:2] <- d0:4 d1:4",
-            "Wire Res4(Strong) w[6+:2] <- d1:6",
+            "Wire Res4(Strong) w[4+:2] <- d0:4 d1:0",
+            "Wire Res4(Strong) w[6+:2] <- d1:2",
         ],
     );
 }
@@ -242,7 +250,7 @@ fn array_of_tri1_expands() {
 fn delayed_vector_is_one_unit() {
     check(
         "wire [7:0] #(2,3) w; assign w[3:0] = p[3:0]; assign w[7:4] = q[3:0];",
-        &["Wire Res4(Strong) w[0+:8] <- d0:0 d1:0 #(2,3,None)"],
+        &["Wire Res4(Strong) w[0+:8] <- d0:0>0+:4 d1:0>4+:4 #(2,3,None)"],
     );
 }
 
@@ -347,11 +355,13 @@ fn continuous_stores_have_no_element_select() {
             continue;
         }
         for i in p.body.blocks.iter().flat_map(|b| &b.insts) {
-            if let svsim_mir::Inst::Store { dst, .. } | svsim_mir::Inst::DriveDelayed { dst, .. } =
-                i
-            {
-                assert!(dst.sel.elem.is_none(), "{i:?}");
-                n += 1;
+            match i {
+                Inst::Store { dst, .. } | Inst::DriveDelayed { dst, .. } => {
+                    assert!(dst.sel.elem.is_none(), "{i:?}");
+                    n += 1;
+                }
+                Inst::DrivePart { .. } => n += 1,
+                _ => {}
             }
         }
     }
@@ -386,4 +396,109 @@ fn inconsistent_drive_shapes_are_an_internal_error() {
     // 何も書かない (`Discard`) と、要素の決まらない (`Keep`) インスタンス。
     assert_eq!(run(&|d| d.bits = d.bits.map(|_| (0, 0))), ["EL0408"]);
     assert_eq!(run(&|d| d.elem = None), ["EL0408"]);
+}
+
+/// 枠の幅と `DrivePart` の要約: 枠ごとの (対象の先頭のビット, 幅) と、本体の `DrivePart` の幅。
+fn narrow(g: &Gen) -> (Vec<(u32, u32)>, Vec<u32>) {
+    let d = g.d();
+    let slots = d.nets.slots.iter();
+    let slots = slots.map(|s| (s.bit_lo, d.signals[s.sig].ty.width().unwrap()));
+    let insts = d.procs.iter().flat_map(|p| p.body.blocks.iter());
+    let parts = insts.flat_map(|b| &b.insts).filter_map(|i| match i {
+        Inst::DrivePart { width, .. } => Some(*width),
+        _ => None,
+    });
+    (slots.collect(), parts.collect())
+}
+
+/// M2-T14a-slot: 枠は駆動するビットの幅だけ。1 本のバスを N 個の出力ポートで分けて駆動しても O(N)。
+#[test]
+fn slots_have_the_width_of_the_driven_bits() {
+    let words = |n: u32| {
+        let ffs: String = (0..n)
+            .map(|i| format!("ff u{i}(c, n[{}:{}]);\n", 4 * i + 3, 4 * i))
+            .collect();
+        let g = gen_full(&format!(
+            "module ff(input c, output reg [3:0] q); always @(posedge c) q <= 1; endmodule\n\
+             module top; reg c; wire [{}:0] n; {ffs} assign n[0] = 1'b1; endmodule\n",
+            4 * n - 1
+        ));
+        g.assert_verified();
+        let (slots, _) = narrow(&g);
+        assert!(slots.iter().all(|s| s.1 <= 4), "{slots:?}");
+        g.d().layout.len_words()
+    };
+    let (a, b) = (words(16), words(128));
+    assert!(b <= 8 * a, "{a} -> {b} words");
+}
+
+/// M2-T14a-slot: 同じ特殊化で、枠に書くインスタンスと、直接 (対象の途中のビットに) 書くインスタンス。位置は
+/// `NetTable.drives` だけにあり、どのインスタンスも同じ直接の位置なら普通の定数の選択のまま。
+#[test]
+fn drive_positions_differ_between_instances() {
+    let leaf = "module leaf(output [7:0] o, input a); assign o[2:1] = {a, a}; endmodule\n";
+    let g = gen_full(&format!(
+        "{leaf}module top; reg a; wire [7:0] p, q; leaf u1(p, a); leaf u2(q, a);\n\
+           assign q[1] = 1'b0;\n\
+           initial begin a = 1; #1 $display(\"%b %b\", p, q); end endmodule\n"
+    ));
+    g.assert_verified();
+    assert_eq!(narrow(&g), (vec![(1, 1), (1, 2)], vec![1, 2]));
+    let pos = |h: &str| g.d().nets.drives.of(g.inst(h)).to_vec();
+    assert_eq!((pos("top.u1"), pos("top.u2")), (vec![1], vec![0]));
+    let (out, _) = run_design(&g, &[]);
+    assert_eq!(out.lines().next(), Some("zzzzz11z zzzzz1xz"));
+
+    let g = gen_full(&format!(
+        "{leaf}module top; reg a; wire [7:0] p, q; leaf u1(p, a); leaf u2(q, a); endmodule\n"
+    ));
+    g.assert_verified();
+    assert!(narrow(&g) == (vec![], vec![]) && g.d().nets.is_empty());
+    let stores = g.d().procs.iter().flat_map(|p| p.body.blocks.iter());
+    let n = stores
+        .flat_map(|b| &b.insts)
+        .filter(|i| {
+            matches!(i, Inst::Store { dst, .. }
+            if dst.sel.bits == BitSel::Const { lo: 1, width: 2 })
+        })
+        .count();
+    assert_eq!(n, 1);
+}
+
+/// §11.5.1: 範囲をはみ出す選択のはみ出したビットは捨てる。枠には中のビットだけが入る。
+#[test]
+fn out_of_range_bits_are_discarded() {
+    let g = gen_full(
+        "module top; reg [3:0] v; wire [7:0] w, x; assign w[9:6] = v; assign w[7] = 1'b0;\n\
+           assign #1 x[1:-2] = v; assign x[0] = 1'bz;\n\
+           initial begin v = 4'b0110; #2 $display(\"%b %b\", w, x); end endmodule\n",
+    );
+    g.assert_verified();
+    let (slots, _) = narrow(&g);
+    assert_eq!(slots, [(6, 2), (7, 1), (0, 2), (0, 1)]);
+    let (out, _) = run_design(&g, &[]);
+    assert_eq!(out.lines().next(), Some("x0zzzzzz zzzzzz01"));
+}
+
+/// §4.6: `pullup` の定数は同じ幅・値で共有し、X の枠は定数を持たない。
+#[test]
+fn slot_initial_values_are_shared() {
+    let n = |k: usize| {
+        let pulls: String = (0..k).map(|i| format!("pullup (w[{i}]);")).collect();
+        let g = gen_full(&format!(
+            "module top; reg a; wire [63:0] w; {pulls} assign w = {{64{{a}}}}; endmodule\n"
+        ));
+        g.assert_verified();
+        let d = g.d();
+        let slots: Vec<_> = d.nets.slots.iter().map(|s| (s.sig, s.constant)).collect();
+        let cs: std::collections::BTreeSet<_> = slots.iter().filter_map(|s| s.1).collect();
+        assert_eq!((slots.len(), cs.len()), (k + 1, 1));
+        for i in d.init.iter() {
+            if let InitAction::Const { sig, .. } = i {
+                assert!(slots.iter().all(|s| s.0 != *sig || s.1.is_some()));
+            }
+        }
+    };
+    n(1);
+    n(20);
 }

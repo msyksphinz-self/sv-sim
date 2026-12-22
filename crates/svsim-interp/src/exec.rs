@@ -40,8 +40,8 @@ use svsim_mir::{
     SigPlace, SignalId, StrRange, SysArg, SysArgRange, Terminator, VType,
 };
 use svsim_runtime::{
-    Activation, Backend, FrameRef, FuncOutcome, RtCtx, RuntimeError, Suspend, SysArgValue, SysOut,
-    SysOutcome, ThreadId, ValueMut, ValueRef,
+    Activation, Backend, FrameRef, FuncOutcome, ResolvedPlace, RtCtx, RuntimeError, Suspend,
+    SysArgValue, SysOut, SysOutcome, ThreadId, ValueMut, ValueRef,
 };
 
 use crate::codes;
@@ -564,6 +564,16 @@ impl Interp {
             Inst::DriveDelayed { dst, src, delay } => {
                 self.exec_drive_delayed(cx, act, &dst, &src, &delay)?;
             }
+            Inst::DrivePart {
+                slot,
+                pos,
+                width,
+                src,
+                delay,
+            } => {
+                let dst = place::drive_part_place(cx, act, slot, pos, width);
+                self.exec_drive_part(cx, act, dst, &src, delay.as_ref())?;
+            }
             Inst::Force { .. }
             | Inst::Release { .. }
             | Inst::ProcAssign { .. }
@@ -590,6 +600,17 @@ impl Interp {
         delay: &[Option<Operand>; 3],
     ) -> Result<(), RuntimeError> {
         let v = self.push_operand(cx, act, src);
+        let (ticks, n) = self.drive_ticks(cx, act, delay);
+        place::drive_sig(cx, act, dst, v, &mut self.buf, &ticks[..n])
+    }
+
+    /// 連続代入の遅延を刻みにする (値と個数)。
+    fn drive_ticks(
+        &mut self,
+        cx: &RtCtx<'_>,
+        act: &Act,
+        delay: &[Option<Operand>; 3],
+    ) -> ([u64; 3], usize) {
         let mut ticks = [0u64; 3];
         let mut n = 0;
         for d in delay.iter().map_while(|d| d.as_ref()) {
@@ -597,7 +618,29 @@ impl Interp {
             ticks[n] = delay_ticks(cx.design(), act.code, &self.buf, dv);
             n += 1;
         }
-        place::drive_sig(cx, act, dst, v, &mut self.buf, &ticks[..n])
+        (ticks, n)
+    }
+
+    /// 部分選択の連続の駆動 (`Inst::DrivePart`。§10.3、M2 plan §4.3)。
+    #[inline(never)] // 普通の命令の経路を小さく保つ
+    fn exec_drive_part(
+        &mut self,
+        cx: &mut RtCtx<'_>,
+        act: &Act,
+        dst: ResolvedPlace,
+        src: &Operand,
+        delay: Option<&[Option<Operand>; 3]>,
+    ) -> Result<(), RuntimeError> {
+        let v = self.push_operand(cx, act, src);
+        let ticks = delay.map(|d| self.drive_ticks(cx, act, d));
+        let val = ValueRef {
+            ty: v.ty,
+            words: &self.buf[v.at..v.at + v.words()],
+        };
+        match ticks {
+            None => cx.store(dst, val),
+            Some((t, n)) => cx.drive_delayed(dst, val, &t[..n]),
+        }
     }
 
     /// `force`/`release`/`assign`/`deassign` と追従の書き込み (§10.6、M2 plan §5.1)。

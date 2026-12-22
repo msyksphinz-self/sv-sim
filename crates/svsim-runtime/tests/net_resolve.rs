@@ -184,7 +184,7 @@ fn res4_matches_strength_random_partial_writes() {
     }
 }
 
-/// TC23-1: 部分代入の枠の駆動しないビットは Z。
+/// TC23-1: 部分代入の枠は駆動するビットだけを持ち、ほかのビットには寄与しない (z)。
 #[test]
 fn partial_driver_slot() {
     let mut n = Nets::new(Spec::default().sig(SignalKind::Net, L8).initial());
@@ -220,6 +220,7 @@ fn unit_and_direct_ranges() {
     );
     let (a, b) = (n.slot(0, ST), n.slot(0, ST));
     n.slots[a as usize].bits = Some((0, 8));
+    // 枠 b のビット 0 は信号 0 のビット 4。
     n.slots[b as usize].bits = Some((4, 8));
     let r4 = ResMode::Res4 { s: Strong };
     n.units
@@ -241,7 +242,7 @@ fn unit_and_direct_ranges() {
         // 直接のビット。
         st(0, 8, 2, 0b10, 0),
         st(sa, 0, 8, 0x0f, 0),
-        st(n.slot_sig(b), 4, 4, 0, 0xf),
+        st(n.slot_sig(b), 0, 4, 0, 0xf),
         low(&t),
         delay(1),
         // ビット 5 だけ。
@@ -255,10 +256,10 @@ fn unit_and_direct_ranges() {
         // 同じ値 → 読み手を起こさない。
         st(sa, 0, 8, 0b0010_1011, 0),
         // b が 0 を足しても、ビット 4 の結果 (0) は変わらない → 起こさない (TC23-5)。
-        st(n.slot_sig(b), 4, 1, 0, 0),
+        st(n.slot_sig(b), 0, 1, 0, 0),
         delay(1),
         // ビット 5 は 1 と 0 の衝突で x → 起こす。
-        st(n.slot_sig(b), 5, 1, 0, 0),
+        st(n.slot_sig(b), 1, 1, 0, 0),
     ];
     let mut w = vec![];
     for _ in 0..5 {

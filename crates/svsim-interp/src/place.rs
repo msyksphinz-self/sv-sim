@@ -20,8 +20,8 @@ use svsim_common::WordOffset;
 use svsim_logic::ops::select::{self, Index};
 use svsim_logic::{BitMut, BitRef, L64, LogicMut, LogicRef, words_for};
 use svsim_mir::{
-    AutoPlace, BitSel, Body, CodeRef, MirDesign, Operand, Place, ProcKind, Sel, SigPlace, SignalId,
-    TempId, VType,
+    AutoPlace, BitSel, Body, CodeRef, DrivePosId, LocalSigId, MirDesign, Operand, Place, ProcKind,
+    Sel, SigPlace, SignalId, TempId, VType,
 };
 use svsim_runtime::{FrameRef, ResolvedPlace, RtCtx, RuntimeError, ValueRef};
 
@@ -505,6 +505,24 @@ pub fn drive_sig(
         words: &buf[v.at..v.at + v.words()],
     };
     cx.drive_delayed(rp, src, delays)
+}
+
+/// 部分選択の駆動の位置 (`Inst::DrivePart`) の書き込み先。ビットの位置はインスタンスごとの表から引く (範囲は検証器が
+/// 確かめてある。M2 plan §4.3、M2-T14a-slot)。
+pub fn drive_part_place(
+    cx: &RtCtx<'_>,
+    act: &Act,
+    slot: LocalSigId,
+    pos: DrivePosId,
+    width: u32,
+) -> ResolvedPlace {
+    let e = cx.design().slot(act.inst, slot);
+    ResolvedPlace {
+        sig: e.sig,
+        off: e.off,
+        bit_lo: cx.design().nets.drives.get(act.inst, pos),
+        width,
+    }
 }
 
 /// フレームの上の場所 (automatic 変数・一時値) に書く (変化事象を起こさない。plan.md §6.2)。

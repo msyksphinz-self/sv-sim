@@ -1243,7 +1243,7 @@ M1 plan §12 の V-1〜V-78 はそのまま有効。v1 の V-79〜V-112 と M2-R
 | V-127 | 電源を共有する CMOS インバータ 2 個 (`tranif0` と `tranif1`) で、片方の入力が x、もう片方が 0 / 1 | 片方だけ `StX`、もう片方は `St1` / `St0` | §4.9.1、§4.9.4 | M2a |
 | V-128 | V-127 のインバータの 3 段の鎖: 時刻 0 の x から、入力を 0 → 1 にしたときの各段の値 | xxx → 101 → 010 | §4.9.1 | M2a |
 | V-129 | `trireg (medium)` 保持 1 –tranif1– `trireg (small)` 保持 0 –rtran– w のスイッチをオンにした後の全節点の `%v`、その後スイッチを切ったときの 2 番目の節点 | `Me1 Me1 Sm1`、切った後は `Sm1` | §4.9.2 | M2a |
-| V-130 | スイッチの間の `wand`/`wor`: (a) `St1 –tran– m (wand) –tran– St0`、m –tran– c の全節点、(b) m を `wor` に、(c) `St0`・`St1` が `tran` で出会う `wire` の先の `wand`、(d) 1 本の `wire` に `St0`・`St1` の両方をつなぎ、`tran` の先に `wand` (Q9-1。(c) と一緒に決める) | (a) `StX St0 St0`、c `St0`、(b) `St1 St1 StX`、c `St1`、(c) `St0`、(d) `StX` | §4.9.1 (P2) (推定) | M2a |
+| V-130 | スイッチの間の `wand`/`wor`: (a) `St1 –tran– m (wand) –tran– St0`、m –tran– c の全節点、(b) m を `wor` に、(c) `St0`・`St1` が `tran` で出会う `wire` の先の `wand`、(d) 1 本の `wire` に `St0`・`St1` の両方をつなぎ、`tran` の先に `wand` (Q9-1。(c) と一緒に決める)。電荷の衝突の先: `trireg Me1 –tran– trireg Me0 –tran– wor` | (a) `StX St0 St0`、c `St0`、(b) `St1 St1 StX`、c `St1`、(c) `St0`、(d) `StX`。電荷の衝突は `MeX MeX MeX` | §4.9.1 (P2) (推定) | M2a |
 | V-131 | 同じ制御 s = x の `tranif1` と `tranif0` で、値 1 の 2 つのネットを 1 つの出力につなぐ (マルチプレクサ) | スイッチごとに独立とみなし `StH` (x) | §4.9.1 | M2a |
 
 ---

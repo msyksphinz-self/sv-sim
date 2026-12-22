@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use net_common::*;
 use svsim_common::Idx;
-use svsim_logic::strength::GateFn;
 use svsim_logic::strength::Strength::*;
+use svsim_logic::strength::{GateFn, SVal};
 use svsim_logic_ref::strength as r;
 use svsim_logic_ref::value::RefLogic;
 use svsim_mir::*;
@@ -552,4 +552,80 @@ fn one_evaluation_per_activation() {
     ];
     run_ok(&mut sim(&n, vec![prog, watcher(&t, "y", 0, 0, 9)]));
     assert_eq!(*t.borrow(), ["0 y=0", "10 y=1"]);
+}
+
+/// M2-T14a-slot: ベクタのネットの 1 ビットに出すゲート (§28.3.6 の配列のインスタンスなど) の枠は 1 ビット。端子は対象の
+/// ビット (5)、枠・単位・強度の面の中ではビット 0 と 1。論理ゲート (4 値の枠) と bufif (強度の枠)、遅延の有無、
+/// ドライバの遅延の途中の値 (§28.16) も同じ。
+#[test]
+fn gate_output_in_a_one_bit_slot_of_a_vector() {
+    let l8 = VType::int(8, false, true);
+    for (format, delay_t) in [
+        (SlotFormat::Value4, None),
+        (SlotFormat::Value4, Some(3)),
+        (SlotFormat::Strength, None),
+        (SlotFormat::Strength, Some(3)),
+    ] {
+        let spec = Spec::default().sig(SignalKind::Net, l8).var(L1).var(L1);
+        let mut n = Nets::new(spec.initial());
+        let g = n.slot_with(0, format, ST);
+        n.slots[g as usize].bits = Some((5, 6));
+        let v = n.slot(0, ST);
+        // 単位は w[6:4]: ゲートはその中のビット 1 だけに寄与する (部分のタップ)。
+        n.slots[v as usize].bits = Some((4, 7));
+        n.units
+            .push(Unit::new(ResKind::Wire, ResMode::Strength, 3, 0, 4).taps(&[(g, 4), (v, 4)]));
+        let out = GatePin {
+            bit: 5,
+            ..slot(0, g)
+        };
+        let kind = match format {
+            SlotFormat::Value4 => GateKind::Nary(GateFn::And),
+            SlotFormat::Strength => GateKind::Bufif {
+                inv: false,
+                ctl_high: true,
+            },
+        };
+        let d = delay_t.map(DelaySpec::uniform);
+        n.gates.push((kind, vec![out, input(1), input(2)], d));
+        assert_eq!(n.build().signals[sid(n.slot_sig(g))].ty.width(), Some(1));
+        let t = trace();
+        let t2 = t.clone();
+        let see = move || {
+            let t = t2.clone();
+            step(move |cx| {
+                let s = bin(cx.design(), cx.arena(), 0);
+                let v = cx.strength_of(sid(0), None, 5);
+                t.borrow_mut().push(format!("{} {s} {v:?}", cx.now()));
+                None
+            })
+        };
+        let prog = vec![
+            st(n.slot_sig(v), 0, 3, 0b000, 0b111), // 4 値の z
+            st1(1, '1'),
+            st1(2, '1'),
+            delay(10),
+            see(),
+            st(n.slot_sig(v), 0, 3, 0b101, 0b010), // 両隣は 1、ビット 5 は z
+            st1(1, '0'),
+            delay(2),
+            see(),
+            delay(8),
+            see(),
+        ];
+        run_ok(&mut sim_of(with_strength(&n, ST), prog, 1000));
+        let (st0, st1) = (format!("{:?}", SVal::ST0), format!("{:?}", SVal::ST1));
+        let mid = match delay_t {
+            None => format!("12 z101zzzz {st0}"),
+            Some(_) => format!("12 z111zzzz {st1}"),
+        };
+        let want = [
+            format!("10 zz1zzzzz {st1}"),
+            mid,
+            format!("20 z101zzzz {st0}"),
+        ];
+        // 直接の書き手も単位も無いビット (7 と [3:0]) は `net_common` の初期値のまま。
+        let got: Vec<String> = t.borrow().iter().map(|l| l.replace('x', "z")).collect();
+        assert_eq!(got, want, "{format:?} {delay_t:?}");
+    }
 }

@@ -28,8 +28,7 @@ use svsim_common::WordOffset;
 use svsim_logic::strength::{DriveStrength, SVal, Strength};
 use svsim_logic::{L64, Logic, words_for};
 use svsim_mir::{
-    DrvSlotId, MirDesign, ResKind, ResMode, SigSeg, SignalId, SignalKind, SlotFormat, StoreKind,
-    VType,
+    DrvSlotId, MirDesign, ResKind, ResMode, SigSeg, SignalId, SlotFormat, StoreKind, VType,
 };
 
 use crate::ctx::{CtxMode, ResolvedPlace, RtCtx, RuntimeError, ValueRef, get_bits, write_value};
@@ -229,8 +228,8 @@ fn sync_slot_plane(cx: &mut RtCtx<'_>, k: DrvSlotId, off: WordOffset, lo: u32, w
     changed
 }
 
-/// 強度の枠 (`SlotFormat::Strength`) `k` のビット `bit` に強度付きの値を書く (bufif/notif/MOS/cmos の出力。
-/// M2-T11 が使う)。強度だけの変化でも単位を解き直す (網なら `ActiveItem::Comp`。R-2)。
+/// 強度の枠 (`SlotFormat::Strength`) `k` の、**対象のネットのビット** `bit` (ゲートの端子のビット) に当たる所に
+/// 強度付きの値を書く (bufif/notif/MOS/cmos の出力。M2-T11 が使う)。強度だけの変化でも単位を解き直す (網なら `ActiveItem::Comp`。R-2)。
 ///
 /// `SlotFormat::Value4` の枠なら `to_logic` の値を 4 値で書く。
 pub(crate) fn drive_slot_strength(
@@ -242,6 +241,7 @@ pub(crate) fn drive_slot_strength(
     let design = cx.design;
     let slot = &design.nets.slots[k];
     let info = &design.signals[slot.sig];
+    let bit = bit - slot.bit_lo;
     let dst = ResolvedPlace {
         sig: slot.sig,
         off: info.storage.off,
@@ -277,7 +277,7 @@ pub(crate) fn drive_slot_strength(
     Ok(())
 }
 
-/// 枠 `k` のビット `[lo, lo + w)` が変わった: そのビットの単位の、その範囲だけを解く (R-7)。
+/// 枠 `k` のビット `[lo, lo + w)` (枠の中の番号) が変わった: そのビットの単位の、その範囲だけを解く (R-7)。
 ///
 /// 1 つの単位は 1 回だけ解く: 同じ信号のビットが 1 つの単位に 2 回入る場合 (`inout` の両端に同じネットの別の
 /// ビットをつなぐ等) は、書いた範囲の単位のビットを全部含む範囲にまとめる。別々に解くと、途中の値で遅延を選んだり、
@@ -285,13 +285,8 @@ pub(crate) fn drive_slot_strength(
 fn slot_changed(cx: &mut RtCtx<'_>, k: DrvSlotId, lo: u32, w: u32) -> Result<(), RuntimeError> {
     let design = cx.design;
     let slot = &design.nets.slots[k];
+    let lo = slot.bit_lo + lo; // 対象のビット
     for g in segs_overlapping(design, slot.target, slot.elem, lo, w) {
-        // この枠が寄与しない単位 (枠のビットが常に Z の範囲) は解かない。
-        let taps = design.nets.unit_taps(g.unit);
-        let i = taps.partition_point(|t| t.slot < k);
-        if taps.get(i).is_none_or(|t| t.slot != k) {
-            continue;
-        }
         // メンバごとの (信号の先頭のビット, 単位の範囲)。
         let unit = &design.nets.units[g.unit];
         let (mut first, mut ulo, mut uhi) = (u32::MAX, u32::MAX, 0);
@@ -319,8 +314,7 @@ fn slot_changed(cx: &mut RtCtx<'_>, k: DrvSlotId, lo: u32, w: u32) -> Result<(),
 /// 時刻 0 の前に、枠と全単位の初期値を作る (§4.12 の 1 と 3)。変化事象を起こさない (`cx` は
 /// [`CtxMode::Init`])。`tri0`/`supply*`/`pullup` の値がプロセスの開始前に入る (V-118)。
 ///
-/// 枠の 4 値は `MirDesign::init` が入れてある (プロセス・ゲートのドライバは X、ドライバが書かないビットは
-/// Z)。定数の枠 (`DriverSlot::constant`) と強度の面は runtime が作る。
+/// 枠の 4 値は `MirDesign::init` が入れてある (プロセス・ゲートのドライバは X)。定数の枠 (`DriverSlot::constant`) と強度の面は runtime が作る。
 pub(crate) fn initialize(cx: &mut RtCtx<'_>) -> Result<(), RuntimeError> {
     let design = cx.design;
     let nets = &design.nets;
@@ -386,7 +380,8 @@ pub(crate) fn run_item(cx: &mut RtCtx<'_>, item: ActiveItem) -> Result<(), Runti
 // 強度の読み出し (plan §3.4、§7)
 // ---------------------------------------------------------------------------------------------
 
-/// [`RtCtx::strength_of`] の中身。
+/// [`RtCtx::strength_of`] の中身。`sig` が枠の信号なら、`bit` は**対象のネットのビット** (ゲートの端子のビット) で、
+/// 枠の外のビットは駆動していない (HiZ)。
 pub(crate) fn strength_of(cx: &RtCtx<'_>, sig: SignalId, elem: Option<u64>, bit: u32) -> SVal {
     let design = cx.design;
     let info = &design.signals[sig];
@@ -395,21 +390,21 @@ pub(crate) fn strength_of(cx: &RtCtx<'_>, sig: SignalId, elem: Option<u64>, bit:
     {
         return v;
     }
-    let v = read_bits(design, cx.arena, sig, elem, bit, 1).bit(0);
-    if info.kind == SignalKind::DriverSlot {
-        let StoreKind::DriverSlot(k) = info.store else {
-            return SVal::from_logic(v, DriveStrength::STRONG);
-        };
+    if let StoreKind::DriverSlot(k) = info.store {
         let slot = &design.nets.slots[k];
+        let w = info.ty.width().unwrap_or(0);
+        let Some(at) = bit.checked_sub(slot.bit_lo).filter(|&b| b < w) else {
+            return SVal::HIZ;
+        };
         return match slot.strength_off {
-            Some(off) => plane_get(
-                cx.arena
-                    .slice(off, plane_words(info.ty.width().unwrap_or(0))),
-                bit,
-            ),
-            None => SVal::from_logic(v, slot.strength),
+            Some(off) => plane_get(cx.arena.slice(off, plane_words(w)), at),
+            None => {
+                let v = read_bits(design, cx.arena, sig, None, at, 1).bit(0);
+                SVal::from_logic(v, slot.strength)
+            }
         };
     }
+    let v = read_bits(design, cx.arena, sig, elem, bit, 1).bit(0);
     let Some(g) = segs_overlapping(design, sig, elem, bit, 1).first() else {
         // 単位でないネットと変数: 「4 値 + strong」(z は HiZ)。
         return SVal::from_logic(v, DriveStrength::STRONG);

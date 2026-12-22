@@ -20,6 +20,9 @@
 //!    (ソースの順) × 葉の順。インスタンスごとに、そのドライバの枠の信号か、駆動するネット・変数そのもの (配列なら
 //!    `off` がその**要素**の先頭) を指す。読む側は規則 (1)〜(4) の番号のまま (解決した後の値を読む)。
 //!    何も書かない葉 (範囲外の選択) には振らない ([`DriveLeaf`])。定数でない添字は `EL0407`。
+//!    枠は駆動するビットの範囲の幅しか持たない (M2-T14a-slot) ので、部分選択の葉がどれかのインスタンスで枠に
+//!    書くなら、書き込みは `Inst::DrivePart` にして、先頭のビットをインスタンスごとの表 (`NetTable.drives`) に置く。
+//!    全インスタンスで同じビットに直接書くなら、普通の `Store` の定数の選択のまま (M1 と同じ)。
 //!
 //! automatic な変数 (automatic のサブルーチンの引数・局所変数) は局所番号を持たない (フレームに置く。
 //! T14c)。パラメータと genvar は信号にしない。
@@ -33,7 +36,7 @@
 
 use svsim_common::Idx;
 use svsim_elab::{SpecId, TypedModule};
-use svsim_mir::{FuncId, InstTarget, LocalSigId, MirScopeId, ScopeRef, SigRef};
+use svsim_mir::{DrivePosId, FuncId, InstTarget, LocalSigId, MirScopeId, ScopeRef, SigRef};
 use svsim_sema::hir::{DeclId, DeclKind, ExprId, Lifetime, ModuleDef, ModuleId, ScopeKind, SubrId};
 use svsim_sema::typeck::{SelectKind, TCallee, TExprId, TExprKind};
 
@@ -65,10 +68,23 @@ pub enum SlotOrigin {
 pub enum DriveLeaf {
     /// 規則 (5) の局所番号に書く (配列の要素の選択は付けない。要素は `SlotEntry.off` が指す)。
     Slot(LocalSigId),
+    /// 規則 (5) の局所番号の一部のビットに `DrivePart` で書く。
+    Part(DrivePart),
     /// 何も書かない (範囲外か X の定数の添字。§7.4.6、§11.5.1)。
     Discard,
     /// 規則 (1)・(3)・(4) の局所番号のまま (書けない形。診断済みの設計だけ)。
     Keep,
+}
+
+/// 部分選択の駆動の位置の書き込み先 (`Inst::DrivePart` の `slot`・`pos`・`width`)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct DrivePart {
+    /// 規則 (5) の局所番号。
+    pub slot: LocalSigId,
+    /// 先頭のビットの番号。
+    pub pos: DrivePosId,
+    /// 駆動するビット数 (宣言の範囲で切ってある)。
+    pub width: u32,
 }
 
 /// 左辺値の葉 (連結をほどいた順。elab の [`svsim_elab::Driver::leaf`] と同じ番号)。
@@ -138,6 +154,8 @@ pub struct SpecMap {
     pub decl_subr: Vec<Option<SubrId>>,
     /// 階層参照の位置 (`hier_sites` の添字) → 表し方。
     pub sites: Vec<SiteRes>,
+    /// [`DrivePosId`] → 規則 (5) の葉 (構文、葉の番号)。
+    pub parts: Vec<(DriveSrc, u32)>,
     /// `InstRefId` → 階層参照の位置 (`hier_sites` の添字)。長さ = `n_refs`。
     pub ref_sites: Vec<u32>,
     /// HIR のスコープ (`ScopeId` の添字) → MIR のスコープ。`scopes[0]` がモジュール (= `root_scope`)。

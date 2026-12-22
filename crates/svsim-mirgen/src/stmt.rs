@@ -29,8 +29,8 @@ use svsim_sema::hir::{
 
 use crate::body::{Lw, Src, reserve_fork_child, stmt_scope};
 use crate::expr::{
-    StoreKind, U32_2, coerce, expr, int_const, lv_read, lvalue, pin, store, to_drive, to_temp,
-    truth, ty_of,
+    StoreKind, U32_2, coerce, drive, expr, int_const, lv_read, lvalue, pin, store, to_drive,
+    to_temp, truth, ty_of,
 };
 use crate::ports::PortConnSource;
 use crate::slots::DriveLeaf;
@@ -512,17 +512,15 @@ pub fn cont_assign(lw: &mut Lw<'_, '_>, ca: &ContAssign, drives: &[DriveLeaf]) {
     let lv = lvalue(lw, src, l);
     let lv = to_drive(lw, lv, drives);
     let v = coerce(lw, v, rt, lt);
-    let kind = drive_kind(lw, ca.delay.as_ref());
-    store(lw, &lv, v, kind);
+    let delay = drive_delay(lw, ca.delay.as_ref());
+    drive(lw, &lv, v, delay);
 }
 
 /// 連続代入の遅延 (§10.3.3) を、右辺を評価したこの時点の値で評価する。
-fn drive_kind(lw: &mut Lw<'_, '_>, delay: Option<&HirDelay>) -> StoreKind {
-    let Some(d) = delay else {
-        return StoreKind::Blocking;
-    };
+fn drive_delay(lw: &mut Lw<'_, '_>, delay: Option<&HirDelay>) -> Option<[Option<Operand>; 3]> {
+    let d = delay?;
     let src = lw.src;
-    StoreKind::Drive([Some(d.rise), d.fall, d.turnoff].map(|e| {
+    Some([Some(d.rise), d.fall, d.turnoff].map(|e| {
         let e = src.typed.root(e?)?;
         let v = expr(lw, src, e);
         Some(pin(lw, v, ty_of(src, e)))
@@ -548,8 +546,8 @@ pub fn net_decl_assign(lw: &mut Lw<'_, '_>, decl: DeclId, drives: &[DriveLeaf]) 
     };
     let lv = to_drive(lw, lv, drives);
     // 宣言の遅延は副作用の無い定数 (sema の `UN0222`) なので、右辺の値を固定しなくてよい。
-    let kind = drive_kind(lw, net_decl_assign_delay(src.m, decl).as_ref());
-    store(lw, &lv, v, kind);
+    let delay = drive_delay(lw, net_decl_assign_delay(src.m, decl).as_ref());
+    drive(lw, &lv, v, delay);
 }
 
 /// 変数宣言の初期化子の関数の本体 (§6.8、§5.5。`InitAction::Run`)。
@@ -661,7 +659,7 @@ pub fn port_conn(
             let plv = lvalue(lw, psrc, pr);
             let plv = to_drive(lw, plv, drives);
             let v = coerce(lw, v, ct, plv.ty);
-            store(lw, &plv, v, StoreKind::Blocking);
+            drive(lw, &plv, v, None);
         }
         _ => {
             let v = expr(lw, psrc, pr);
@@ -669,7 +667,7 @@ pub fn port_conn(
             let Some(clv) = child_lv(lw) else { return };
             let clv = to_drive(lw, clv, drives);
             let v = coerce(lw, v, vt, clv.ty);
-            store(lw, &clv, v, StoreKind::Blocking);
+            drive(lw, &clv, v, None);
         }
     }
 }

@@ -11,14 +11,15 @@
 //!   `(elem, sig_bit_lo)` の昇順で重ならず、同じ単位のメンバ `(sig, elem, sig_bit_lo - unit_bit_lo)` がある。
 //! - 単位: 幅 1 以上、メンバ 1 個以上。メンバのビット `[bit_lo, bit_lo + width)` と要素が信号に収まり
 //!   (TC8 の 2・3)、メンバの信号の `store` は `Unit`/`Overridable`、メンバの全ビットがその信号の
-//!   `segs` で覆われる。タップ `(slot, slot_bit_lo)` は昇順で、枠の幅に収まり、`(target, elem, slot_bit_lo)`
-//!   のメンバがある。`Strength` ⇔ `strength_off: Some` (アリーナに収まる)、`supply*` は `Strength`
+//!   `segs` で覆われる。タップ `(slot, slot_bit_lo, unit_bit_lo)` は昇順で、枠と単位の幅に収まり、同じビットに当たる
+//!   枠の対象のメンバがある。`Strength` ⇔ `strength_off: Some` (アリーナに収まる)、`supply*` は `Strength`
 //!   (m-5、TC8 の 14)、`trireg` も `Strength` (§4.7、v1.3)、網に入った単位は `Strength` (TC8 の 13)、
 //!   `Res4 { s }` は `s` が駆動強度 (highz・電荷強度でない) で全タップの枠が `Value4`・強度 `(s, s)`、
 //!   `tri0`/`tri1` の `Res4` は `s >= strong` (§3.4)、`trireg` の電荷強度は電荷強度、`decay` は `trireg` だけ。
 //!   0 でないネットの遅延がある単位は、`tri0`/`tri1` か、`Overridable` のメンバがあれば `Strength` (v1.6):
 //!   `Res4` は強度と `release` の後の値をドライバの枠から求め直すので、遅延の途中の「今の値」が分からない。
-//! - 枠: 信号の種類が `DriverSlot` (TC8 の 5)・配列でない・対象の要素と同じ形。`Strength` の形 ⇔
+//! - 枠: 信号の種類が `DriverSlot` (TC8 の 5)・配列でない・整数で 2/4 値が対象と同じ・ビット
+//!   `[bit_lo, bit_lo + 枠の幅)` が対象に収まる。`Strength` の形 ⇔
 //!   `strength_off: Some`。駆動強度が `(highz0, highz1)` でなく、電荷強度を含まない (ゲートも同じ)。定数は枠と
 //!   同じ形。タップが 1 個以上。書かれるビット (駆動の位置・ゲートの出力) はタップで覆われ、同じビットの書き手は
 //!   1 つ、定数の枠では 0。プロセスと n 入力ゲート・buf/not が書く枠は `Value4`。静的な感度を持たない。
@@ -46,6 +47,14 @@
 //! 単位の `segs` と重なってはいけない (単位のビットを書くのは runtime の解決だけ。[`StoreKind::Unit`])。実体が枠なら
 //! 上の枠の規則。単位の無い設計 (M1 の MIR) ではどちらも対象が無く、調べない。
 //!
+//! 連続代入・ポート接続の書き込み先は規則 (5) の駆動の位置で、配列の要素の選択を持たない。
+//!
+//! # 部分選択の駆動の位置 ([`crate::ir::Inst::DrivePart`]、M2-T14a-slot)
+//! 特殊化の全インスタンスで、`NetTable.drives` に位置があり、書くビットが実体に収まり (枠ならちょうど枠の全体)、
+//! 上の「本体の書き込み」の規則を満たす。幅は命令が持つので、全インスタンスで同じ。その局所番号は `DrivePart`
+//! 以外で使わない (実体の幅がインスタンスごとに違うため)。`Store`/`DriveDelayed` の定数の選択のビットは対象の
+//! ビットなので、対象の一部しか持たない枠には使えない。
+//!
 //! # 検証器で区別できないもの
 //! 規則 (5) の局所番号が配列のネットの要素 `k` を指すつもりで `SlotEntry.off` に配列の先頭を入れた (要素の指定
 //! 忘れ) 場合、要素 0 を指す正しい位置と同じ形なので見つけられない (mirgen のゴールドで確かめる)。
@@ -58,8 +67,8 @@ use svsim_logic::strength::{DriveStrength, Strength};
 
 use super::{BodyCx, BodyRole, Verifier, VerifyErrorKind};
 use crate::ids::{
-    CompId, DrvSlotId, GateId, InstId, LocalSigId, MirSpecId, OverrideSiteId, ProcInstId, SignalId,
-    UnitId,
+    CompId, DrivePosId, DrvSlotId, GateId, InstId, LocalSigId, MirSpecId, OverrideSiteId,
+    ProcInstId, SignalId, UnitId,
 };
 use crate::ir::{
     BitSel, Body, CodeRef, Operand, OverrideKind, OverrideSite, ProcKind, SigPlace, SignalInfo,
@@ -67,7 +76,7 @@ use crate::ir::{
 };
 use crate::net::{
     CsrTable, GateKind, GateOut, ResKind, ResMode, SigSeg, SlotFormat, StoreKind, SwitchKind,
-    overlapping_segs,
+    UnitTap, overlapping_segs,
 };
 use crate::vtype::VType;
 
@@ -238,10 +247,17 @@ impl Verifier<'_> {
         }
         for (k, insts) in ix.spec_insts.iter().enumerate() {
             let fl = &mut ix.slot_flags[k];
+            // 部分選択の駆動の位置は、全インスタンスで直接書くときも、ほかの使い方をしてはいけない。
+            let spec = MirSpecId::new(k);
+            fl.resize(d.specs[spec].n_slots as usize, 0);
+            for &(_, s) in self.part_slots.range((spec, 0)..=(spec, u32::MAX)) {
+                if let Some(f) = fl.get_mut(s as usize) {
+                    *f |= DRV;
+                }
+            }
             for &iid in insts {
                 let sl = &d.insts[iid].slots;
                 let es = &d.inst_slots[sl.start as usize..sl.end as usize];
-                fl.resize(es.len(), 0);
                 for (f, e) in fl.iter_mut().zip(es) {
                     *f |= ix.sig_flags.get(e.sig.index()).copied().unwrap_or(0);
                 }
@@ -257,7 +273,7 @@ impl Verifier<'_> {
             let ts = d.nets.taps.get(u.taps.start as usize..u.taps.end as usize);
             for t in ts.unwrap_or(&[]) {
                 let lo = u64::from(t.slot_bit_lo);
-                cover.push((t.slot.as_u32(), lo, lo + u64::from(u.width)));
+                cover.push((t.slot.as_u32(), lo, lo + u64::from(t.width)));
             }
         }
         cover.sort_unstable();
@@ -400,27 +416,39 @@ impl Verifier<'_> {
                 break;
             }
         }
-        // 書き手の記録 (動くのは `proc_insts` にある実体だけ)。
-        if fl & DRV != 0
-            && let CodeRef::Proc(p) = cx.code
-        {
-            for i in 0..self.net_ix.proc_insts[p.index()].len() {
-                let pi = self.net_ix.proc_insts[p.index()][i];
-                let inst = self.d.proc_insts[pi].inst;
-                if inst.index() < self.d.insts.len()
-                    && let Some(e) = self.entry(inst, dst.slot)
-                    && let Some(StoreKind::DriverSlot(slot)) =
-                        self.d.signals.get(e.sig).map(|s| s.store)
-                    && let Some((_, lo, hi)) = self.touched(cx.spec, e, dst, &cx.body().args)
-                {
-                    let writer = Writer::Proc(pi, dst.slot);
-                    self.net_ix.writes.push(SlotWrite {
-                        slot,
-                        writer,
-                        lo,
-                        hi,
-                    });
-                }
+        if fl & DRV != 0 {
+            self.record_writers(cx, dst.slot, |v, _, e| {
+                let (_, lo, hi) = v.touched(cx.spec, e, dst, &cx.body().args)?;
+                Some((lo, hi))
+            });
+        }
+    }
+
+    /// 駆動の位置 `ls` の、枠への書き手を記録する (動くのは `proc_insts` にある実体だけ)。`range` はインスタンスと
+    /// 実体から書くビットを求める。
+    fn record_writers(
+        &mut self,
+        cx: &BodyCx<'_>,
+        ls: LocalSigId,
+        range: impl Fn(&Self, InstId, SlotEntry) -> Option<(u32, u32)>,
+    ) {
+        let CodeRef::Proc(p) = cx.code else { return };
+        for i in 0..self.net_ix.proc_insts[p.index()].len() {
+            let pi = self.net_ix.proc_insts[p.index()][i];
+            let inst = self.d.proc_insts[pi].inst;
+            if inst.index() < self.d.insts.len()
+                && let Some(e) = self.entry(inst, ls)
+                && let Some(StoreKind::DriverSlot(slot)) =
+                    self.d.signals.get(e.sig).map(|s| s.store)
+                && let Some((lo, hi)) = range(self, inst, e)
+            {
+                let writer = Writer::Proc(pi, ls);
+                self.net_ix.writes.push(SlotWrite {
+                    slot,
+                    writer,
+                    lo,
+                    hi,
+                });
             }
         }
     }
@@ -431,13 +459,35 @@ impl Verifier<'_> {
         let Some(e) = self.entry(inst, dst.slot) else {
             return Ok(());
         };
-        let f = self.sig_flags(e.sig);
-        if f == 0 {
+        if self.sig_flags(e.sig) == 0 {
             return Ok(());
         }
         let Some((elem, lo, hi)) = self.touched(cx.spec, e, dst, &cx.body().args) else {
             return Ok(());
         };
+        if let StoreKind::DriverSlot(k) = d.signals[e.sig].store
+            && dst.sel.bits != BitSel::All
+            && let Some(sl) = d.nets.slots.get(k)
+            && d.signals.get(sl.target).and_then(int_width) != int_width(&d.signals[e.sig])
+        {
+            return Err(format!(
+                "bit select on slot{}, which holds only a part of its target (use DrivePart)",
+                k.as_u32()
+            ));
+        }
+        self.bits_ok(cx, e, elem, lo, hi)
+    }
+
+    /// 実体 `e` (の要素 `elem`) のビット `[lo, hi)` に書いてよいか。
+    fn bits_ok(
+        &self,
+        cx: &BodyCx<'_>,
+        e: SlotEntry,
+        elem: ElemSel,
+        lo: u32,
+        hi: u32,
+    ) -> Result<(), String> {
+        let d = self.d;
         let s = &d.signals[e.sig];
         let sn = e.sig.as_u32();
         if let StoreKind::DriverSlot(k) = s.store {
@@ -476,7 +526,7 @@ impl Verifier<'_> {
                 ));
             }
         }
-        if is_cont(cx) && f & FORCED_VAR != 0 {
+        if is_cont(cx) && self.sig_flags(e.sig) & FORCED_VAR != 0 {
             return Err(format!(
                 "variable signal{sn} is a force/release target, so its continuous driver must go \
                  through a driver slot (§5.1)"
@@ -893,10 +943,8 @@ impl Verifier<'_> {
             } else {
                 tap_ranges.push(u.taps.clone());
                 let ts = &n.taps[u.taps.start as usize..u.taps.end as usize];
-                if ts
-                    .windows(2)
-                    .any(|w| (w[0].slot, w[0].slot_bit_lo) >= (w[1].slot, w[1].slot_bit_lo))
-                {
+                let key = |t: &UnitTap| (t.slot, t.slot_bit_lo, t.unit_bit_lo);
+                if ts.windows(2).any(|w| key(&w[0]) >= key(&w[1])) {
                     self.derr(N, format!("unit{ui}: taps not sorted by (slot, bit)"));
                 }
                 for (k, t) in ts.iter().enumerate() {
@@ -905,10 +953,12 @@ impl Verifier<'_> {
                         continue;
                     };
                     let sw = d.signals.get(sl.sig).and_then(int_width);
-                    if !sw.is_some_and(|w| {
-                        u64::from(t.slot_bit_lo) + u64::from(u.width) <= u64::from(w)
-                    }) {
+                    let end = |lo: u32| u64::from(lo) + u64::from(t.width);
+                    if !sw.is_some_and(|w| end(t.slot_bit_lo) <= u64::from(w)) {
                         self.derr(N, format!("unit{ui} tap {k}: bits outside the slot"));
+                    }
+                    if t.width == 0 || end(t.unit_bit_lo) > u64::from(u.width) {
+                        self.derr(N, format!("unit{ui} tap {k}: bits outside the unit"));
                     }
                     if let ResMode::Res4 { s } = u.mode
                         && (sl.format != SlotFormat::Value4
@@ -925,14 +975,18 @@ impl Verifier<'_> {
                             ),
                         );
                     }
-                    let key = (uid, sl.target, sl.elem, u64::from(t.slot_bit_lo));
-                    if member_ix.binary_search(&key).is_err() {
+                    // 対象のビット `sl.bit_lo + slot_bit_lo` が単位のビット `unit_bit_lo` のメンバ。
+                    let bit = u64::from(sl.bit_lo) + u64::from(t.slot_bit_lo);
+                    let hit = bit.checked_sub(u64::from(t.unit_bit_lo)).is_some_and(|lo| {
+                        let key = (uid, sl.target, sl.elem, lo);
+                        member_ix.binary_search(&key).is_ok()
+                    });
+                    if !hit {
                         self.derr(
                             N,
                             format!(
-                                "unit{ui} tap {k}: slot{} target has no member at bit {}",
-                                t.slot.as_u32(),
-                                t.slot_bit_lo
+                                "unit{ui} tap {k}: slot{} target has no member at bit {bit}",
+                                t.slot.as_u32()
                             ),
                         );
                     }
@@ -941,6 +995,32 @@ impl Verifier<'_> {
         }
         if !disjoint(mem_ranges) || !disjoint(tap_ranges) {
             self.derr(N, "member/tap ranges of different units overlap");
+        }
+
+        // ---- 駆動の位置のビット (特殊化の全インスタンスで同じ数) ----
+        let dr = &n.drives;
+        if (dr.starts.is_empty() && !dr.bit_lo.is_empty())
+            || (!dr.starts.is_empty()
+                && (dr.starts.len() != d.insts.len() + 1
+                    || dr.starts[0] != 0
+                    || dr.starts.last().copied() != Some(dr.bit_lo.len() as u32)
+                    || dr.starts.windows(2).any(|w| w[0] > w[1])))
+        {
+            self.derr(N, "drives: malformed starts");
+        }
+        for k in 0..self.net_ix.spec_insts.len() {
+            let v = &self.net_ix.spec_insts[k];
+            let len = |i: &InstId| dr.of(*i).len();
+            if let Some(i) = v.iter().find(|i| len(i) != len(&v[0])).copied() {
+                self.derr(
+                    N,
+                    format!(
+                        "drives: inst{} has another number of bit positions than the other \
+                         instances of spec{k}",
+                        i.as_u32()
+                    ),
+                );
+            }
         }
 
         // ---- 枠 ----
@@ -973,12 +1053,27 @@ impl Verifier<'_> {
                     format!("slot{ki}: element {:?} does not match the target", sl.elem),
                 );
             }
-            if !s.ty.is_int() || !s.ty.same_shape(t.ty) {
+            let fits_target = match (s.ty, t.ty) {
+                (
+                    VType::Int {
+                        width: w,
+                        four_state: f,
+                        ..
+                    },
+                    VType::Int {
+                        width: tw,
+                        four_state: tf,
+                        ..
+                    },
+                ) => f == tf && u64::from(sl.bit_lo) + u64::from(w) <= u64::from(tw),
+                _ => false,
+            };
+            if !fits_target {
                 self.derr(
                     N,
                     format!(
-                        "slot{ki}: type {} differs from the target element {}",
-                        s.ty, t.ty
+                        "slot{ki}: {} at bit {} does not fit the target element {}",
+                        s.ty, sl.bit_lo, t.ty
                     ),
                 );
             }
@@ -1139,23 +1234,24 @@ impl Verifier<'_> {
                                 ),
                             );
                         }
-                        let hi = p.bit.saturating_add(1);
-                        if !self.slot_covered(sk, p.bit, hi) {
-                            self.derr(
+                        // 端子のビットは対象のビット (枠のビットではない)。
+                        let at = p.bit.checked_sub(sl.bit_lo);
+                        match at.filter(|&b| self.slot_covered(sk, b, b.saturating_add(1))) {
+                            None => self.derr(
                                 N,
                                 format!(
-                                    "gate{gi} pin {k}: bit {} of slot{} is not tapped by a unit",
+                                    "gate{gi} pin {k}: bit {} is not a tapped bit of slot{}",
                                     p.bit,
                                     sk.as_u32()
                                 ),
-                            );
+                            ),
+                            Some(lo) => self.net_ix.writes.push(SlotWrite {
+                                slot: sk,
+                                writer: Writer::Gate(gid, k as u32),
+                                lo,
+                                hi: lo + 1,
+                            }),
                         }
-                        self.net_ix.writes.push(SlotWrite {
-                            slot: sk,
-                            writer: Writer::Gate(gid, k as u32),
-                            lo: p.bit,
-                            hi,
-                        });
                         match sl.format {
                             SlotFormat::Strength if g.kind.ambiguous_output() => {}
                             SlotFormat::Strength => self.derr(
@@ -1672,24 +1768,11 @@ impl Verifier<'_> {
         Ok(())
     }
 
-    /// `Store` の駆動の位置の規則 (§4.3): 規則 (5) の局所番号 (要素を指す駆動の位置) に配列の要素の選択を
-    /// 付けない (TC8 の 6)。書き込み先そのものの検査は [`Self::check_sig_write`]。
-    ///
-    /// # M2-T14a まで緩めている条件
-    /// 本来は、`ContAssign`/`PortConn` の本体の `Store` の要素の選択は**すべて**誤り (`DriveDelayed` は既にそう)。
-    /// 今は M1 の MIR (配列のネットの要素を規則 (1) の局所番号で `Store s[c]` と書く) を通すため、次のどちらか
-    /// (= その局所番号が規則 (5) のものだと分かる場合) だけを誤りにする:
-    /// - (a) 同じ局所番号を、要素の選択の無い駆動の位置 (`drive_slots`) にも使っている。
-    /// - (b) その局所番号が、どれかのインスタンスでドライバの枠になる。
-    ///
-    /// どちらでもない `Store s[c]` は、書く要素が全インスタンスで単位に管理されない場合だけ通る
-    /// ([`Self::check_sig_write`])。**M2-T14a が連続代入を規則 (5) に移したら、`rule5` の条件を外し、
-    /// `cont && dst.sel.elem.is_some()` だけで誤りにする。**
+    /// 本体の `Store` の規則 (§4.3)。連続代入・ポート接続の書き込み先は規則 (5) の駆動の位置で、配列の要素の選択を
+    /// 付けない (要素は `SlotEntry.off` が指す。TC8 の 6)。書き込み先そのものの検査は [`Self::check_sig_write`]。
     pub(super) fn check_drive_store(&mut self, cx: &BodyCx<'_>, dst: &SigPlace) {
         let cont = is_cont(cx);
-        let rule5 = self.drive_slots.contains(&(cx.spec, dst.slot.as_u32()))
-            || self.is_driver_slot(cx.spec, dst.slot);
-        if cont && dst.sel.elem.is_some() && rule5 {
+        if cont && dst.sel.elem.is_some() {
             self.err_at(
                 Some(cx),
                 VerifyErrorKind::DriverPlace,
@@ -1699,7 +1782,132 @@ impl Verifier<'_> {
                 ),
             );
         }
+        self.check_not_part(cx, dst.slot);
         self.check_sig_write(cx, dst, cont);
+    }
+
+    /// `DrivePart` の書き込み先を `Store`/`DriveDelayed` に使っていないか。
+    fn check_not_part(&mut self, cx: &BodyCx<'_>, s: LocalSigId) {
+        if self.part_slots.contains(&(cx.spec, s.as_u32())) {
+            self.err_at(
+                Some(cx),
+                VerifyErrorKind::DriverPlace,
+                format!("s{} is also the destination of a DrivePart", s.as_u32()),
+            );
+        }
+    }
+
+    /// `DrivePart` (モジュールの doc の「部分選択の駆動の位置」)。誤りは最初の 1 インスタンスだけ報告する。
+    pub(super) fn check_drive_part(
+        &mut self,
+        cx: &BodyCx<'_>,
+        slot: LocalSigId,
+        pos: DrivePosId,
+        width: u32,
+        src: &Operand,
+        delay: Option<&[Option<Operand>; 3]>,
+    ) {
+        use VerifyErrorKind as K;
+        let ls = slot.as_u32();
+        if !is_cont(cx) {
+            self.err_at(
+                Some(cx),
+                K::DriverPlace,
+                "DrivePart outside a continuous assignment/port connection body",
+            );
+        }
+        if width == 0 {
+            self.err_at(Some(cx), K::DriverPlace, "zero-width DrivePart");
+        }
+        // 範囲外の局所番号はここで報告する。
+        let four = match self.slot_ty(cx, slot) {
+            Some(VType::Int { four_state, .. }) => Some(four_state),
+            Some(t) => {
+                self.err_at(Some(cx), K::TypeMismatch, format!("DrivePart of {t}"));
+                None
+            }
+            None => None,
+        };
+        let st = self.operand_ty(cx, src, false);
+        let dt = four.map(|f| VType::int(width, false, f));
+        self.expect_shape(cx, "DrivePart", st, dt);
+        if let Some(d) = delay {
+            self.check_delay_ops(cx, "DrivePart", d);
+        }
+        for i in 0..self.net_ix.spec_insts[cx.spec.index()].len() {
+            let iid = self.net_ix.spec_insts[cx.spec.index()][i];
+            if let Err((k, m)) = self.part_ok(cx, iid, slot, pos, width) {
+                self.err_at(Some(cx), k, format!("s{ls} in inst{}: {m}", iid.as_u32()));
+                return;
+            }
+        }
+        self.record_writers(cx, slot, |v, inst, _| {
+            let lo = *v.d.nets.drives.of(inst).get(pos.index())?;
+            Some((lo, lo.checked_add(width)?))
+        });
+    }
+
+    /// インスタンス `inst` での `DrivePart` の書き込み先の検査。
+    fn part_ok(
+        &self,
+        cx: &BodyCx<'_>,
+        inst: InstId,
+        slot: LocalSigId,
+        pos: DrivePosId,
+        width: u32,
+    ) -> Result<(), (VerifyErrorKind, String)> {
+        use VerifyErrorKind as K;
+        let d = self.d;
+        let Some(&lo) = d.nets.drives.of(inst).get(pos.index()) else {
+            let m = format!("no bit position p{}", pos.as_u32());
+            return Err((K::OutOfRange, m));
+        };
+        // 局所番号・実体・型の誤りは別の検査が報告する。
+        let Some(e) = self.entry(inst, slot) else {
+            return Ok(());
+        };
+        let Some(sw) = d.signals.get(e.sig).and_then(int_width) else {
+            return Ok(());
+        };
+        let bad = |m| Err((K::DriverPlace, m));
+        let hi = match lo.checked_add(width) {
+            Some(hi) if hi <= sw => hi,
+            _ => {
+                return bad(format!(
+                    "bits [{lo}, +{width}) outside signal{} ({sw} bits)",
+                    e.sig.as_u32()
+                ));
+            }
+        };
+        if matches!(d.signals[e.sig].store, StoreKind::DriverSlot(_)) && (lo, hi) != (0, sw) {
+            return bad(format!(
+                "bits [{lo}, {hi}) are not the whole driver slot ({sw} bits)"
+            ));
+        }
+        let Some((elem, ..)) = self.touched(cx.spec, e, &SigPlace::whole(slot), &[]) else {
+            return Ok(());
+        };
+        self.bits_ok(cx, e, elem, lo, hi)
+            .map_err(|m| (K::DriverPlace, m))
+    }
+
+    /// 遅延のオペランドの形と型 (§10.3.3)。
+    fn check_delay_ops(&mut self, cx: &BodyCx<'_>, what: &str, delay: &[Option<Operand>; 3]) {
+        use VerifyErrorKind as K;
+        if delay[0].is_none() || (delay[1].is_none() && delay[2].is_some()) {
+            self.err_at(
+                Some(cx),
+                K::DriverPlace,
+                format!("{what} delay must be [d], [r, f] or [r, f, t]"),
+            );
+        }
+        for dl in delay.iter().flatten() {
+            if let Some(t) = self.operand_ty(cx, dl, false)
+                && !matches!(t, VType::Int { .. } | VType::Real)
+            {
+                self.err_at(Some(cx), K::TypeMismatch, format!("delay type {t}"));
+            }
+        }
     }
 
     /// `DriveDelayed` (§4.11、§5.4)。
@@ -1725,25 +1933,12 @@ impl Verifier<'_> {
                 format!("DriveDelayed s{} has an element select", dst.slot.as_u32()),
             );
         }
+        self.check_not_part(cx, dst.slot);
         self.check_sig_write(cx, dst, is_cont(cx));
         let dt = self.sig_ty(cx, dst, false);
         let st = self.operand_ty(cx, src, false);
         self.expect_shape(cx, "DriveDelayed", st, dt);
-        let shape_ok = delay[0].is_some() && (delay[1].is_some() || delay[2].is_none());
-        if !shape_ok {
-            self.err_at(
-                Some(cx),
-                K::DriverPlace,
-                "DriveDelayed delay must be [d], [r, f] or [r, f, t]",
-            );
-        }
-        for dl in delay.iter().flatten() {
-            if let Some(t) = self.operand_ty(cx, dl, false)
-                && !matches!(t, VType::Int { .. } | VType::Real)
-            {
-                self.err_at(Some(cx), K::TypeMismatch, format!("delay type {t}"));
-            }
-        }
+        self.check_delay_ops(cx, "DriveDelayed", delay);
     }
 
     /// `Force`/`Release`/`ProcAssign`/`Deassign`/`OverrideWrite` の位置と値。`want` が `None` なら種類を問わない。

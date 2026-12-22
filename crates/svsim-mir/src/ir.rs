@@ -26,8 +26,8 @@ use svsim_common::{ArenaLayout, IndexVec, Symbol, WordOffset};
 
 use crate::fmt::FormatSpec;
 use crate::ids::{
-    AutoId, BlockId, ConstRef, DriverId, FmtId, FuncId, InstId, InstRefId, LocalSigId, MirScopeId,
-    MirSpecId, OverrideSiteId, ProcId, ProcInstId, SensId, SignalId, TempId,
+    AutoId, BlockId, ConstRef, DrivePosId, DriverId, FmtId, FuncId, InstId, InstRefId, LocalSigId,
+    MirScopeId, MirSpecId, OverrideSiteId, ProcId, ProcInstId, SensId, SignalId, TempId,
 };
 use crate::layout::{ArrayLayout, ConstPool, FrameLayout};
 use crate::net::{NetSigInfo, NetTable, StoreKind};
@@ -281,7 +281,7 @@ pub enum SignalKind {
     Event,
     /// static なサブルーチンの引数・戻り値・局所変数 (§5.3)。
     SubrStatic,
-    /// ドライバの枠 (plan M2 §4.1。対象のネットの要素と同じ型の隠れた信号)。`store` は
+    /// ドライバの枠 (plan M2 §4.1。駆動するビットの範囲の幅の隠れた信号)。`store` は
     /// [`StoreKind::DriverSlot`]。VCD には出さない (M2-T14b)。
     DriverSlot,
     /// 隠れたネット (ゲートの入力の式などを受ける合成ネット。plan M2 §4.10)。ネットとして扱い、
@@ -1360,6 +1360,27 @@ pub enum Inst {
         src: Operand,
         /// 遅延 `[rise, fall, turnoff]`。
         delay: [Option<Operand>; 3],
+    },
+    /// 駆動の位置の一部のビットへの書き込み (連続代入・ポート接続の部分選択の左辺。§10.3.2、plan M2 §4.3 の規則
+    /// (5)、M2-T14a-slot)。`ContAssign`/`PortConn` の本体だけに置く。
+    ///
+    /// 本体は特殊化で共有するが、書き込み先のビットの位置はインスタンスごとに違う: ドライバの枠は駆動するビットの
+    /// 範囲の幅しか持たないので先頭は 0、ネットに直接書くならネットの中の位置。書くビットは実体の
+    /// `[lo, lo + width)` で、`lo` は [`crate::net::DriveTable`] を (インスタンス, `pos`) で引く。範囲は必ず実体に
+    /// 収まり、枠ならちょうど枠の全体 (検証器が確かめる。範囲外のビットは mirgen が除いてある)。
+    ///
+    /// この局所番号は、ほかの命令では使わない (インスタンスごとに実体の幅が違ってよいため)。
+    DrivePart {
+        /// 駆動の位置 (規則 (5) の局所番号)。
+        slot: LocalSigId,
+        /// ビットの位置の番号。
+        pos: DrivePosId,
+        /// 書くビット数 (1 以上)。
+        width: u32,
+        /// 値 (幅 `width` の符号なし)。
+        src: Operand,
+        /// 連続代入の遅延 ([`Inst::DriveDelayed`] と同じ形)。
+        delay: Option<[Option<Operand>; 3]>,
     },
     /// `force` (§10.6.2 推定、plan M2 §5.1)。右辺はこの場で評価済み (`src`。幅は対象の幅の和)。すぐに効き、
     /// 位置に追従の本体があれば切り離して起動する。

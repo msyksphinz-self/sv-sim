@@ -161,6 +161,7 @@ pub fn verify(d: &MirDesign) -> Result<(), Vec<VerifyError>> {
         slot_views: IndexVec::new(),
         ref_specs: BTreeMap::new(),
         drive_slots: collect_drive_slots(d),
+        part_slots: collect_part_slots(d),
         override_widths: BTreeMap::new(),
         net_ix: nets::NetIndex::default(),
     };
@@ -199,6 +200,9 @@ struct Verifier<'a> {
     /// `Store` の `dst` と、`DriveDelayed` の `dst` (要素の選択を持たないもの) (M2-T3a、M2-T14a)。配列の信号なら
     /// 要素を指す (要素の型で見る)。
     drive_slots: BTreeSet<(MirSpecId, u32)>,
+    /// `DrivePart` の書き込み先の (特殊化, 局所番号) (M2-T14a-slot。`drive_slots` にも入る)。実体の幅は
+    /// インスタンスごとに違ってよい。
+    part_slots: BTreeSet<(MirSpecId, u32)>,
     /// (特殊化, 上書きの位置) → 値の型 (対象の幅の和。実数の対象 1 個なら `real`)。表の検査で作る。
     override_widths: BTreeMap<(MirSpecId, OverrideSiteId), VType>,
     /// ネットの検査の索引 (M2-T3a-fix。表の検査の始めに 1 回だけ作る)。
@@ -220,6 +224,9 @@ fn collect_drive_slots(d: &MirDesign) -> BTreeSet<(MirSpecId, u32)> {
                     Inst::DriveDelayed { dst, .. } if dst.sel.elem.is_none() => {
                         out.insert((spec, dst.slot.as_u32()));
                     }
+                    Inst::DrivePart { slot, .. } => {
+                        out.insert((spec, slot.as_u32()));
+                    }
                     _ => {}
                 }
             }
@@ -236,6 +243,20 @@ fn collect_drive_slots(d: &MirDesign) -> BTreeSet<(MirSpecId, u32)> {
         scan(f.spec, &f.body, false);
     }
     out
+}
+
+/// `DrivePart` の書き込み先の (特殊化, 局所番号) を集める (M2-T14a-slot)。
+fn collect_part_slots(d: &MirDesign) -> BTreeSet<(MirSpecId, u32)> {
+    let bodies = d.procs.iter().map(|p| (p.spec, &p.body));
+    bodies
+        .chain(d.funcs.iter().map(|f| (f.spec, &f.body)))
+        .flat_map(|(spec, b)| b.blocks.iter().map(move |b| (spec, b)))
+        .flat_map(|(spec, b)| b.insts.iter().map(move |i| (spec, i)))
+        .filter_map(|(spec, i)| match i {
+            Inst::DrivePart { slot, .. } => Some((spec, slot.as_u32())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `%v` に対応する引数の番号 (書式の引数の番号に `start` を足したもの。M2-T3a、R-3)。
@@ -847,7 +868,14 @@ impl<'a> Verifier<'a> {
                             (Some(x), Some(y)) => x.dims == y.dims && x.elem_words == y.elem_words,
                             _ => false,
                         };
-                        if !a.ty.same_shape(b.ty) || !same_arr {
+                        // 部分選択の駆動の位置は、枠 (駆動する幅) かネット (全幅) か、インスタンスごとに違う
+                        // (`check_drive_part` が範囲を確かめる)。
+                        let part = self.part_slots.contains(&(inst.spec, k as u32));
+                        let same_ty = match (int_parts(a.ty), int_parts(b.ty)) {
+                            (Some(x), Some(y)) if part => x.1 == y.1,
+                            _ => a.ty.same_shape(b.ty),
+                        };
+                        if !same_ty || !same_arr {
                             mismatch.push(k);
                         }
                     }
@@ -2084,6 +2112,13 @@ impl<'a> Verifier<'a> {
                 }
             }
             Inst::DriveDelayed { dst, src, delay } => self.check_drive_delayed(cx, dst, src, delay),
+            Inst::DrivePart {
+                slot,
+                pos,
+                width,
+                src,
+                delay,
+            } => self.check_drive_part(cx, *slot, *pos, *width, src, delay.as_ref()),
             Inst::Force { site, src } => {
                 self.check_override_inst(cx, *site, Some(OverrideKind::Force), Some(src))
             }

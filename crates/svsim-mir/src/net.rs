@@ -1,7 +1,7 @@
 //! ネットの表 (plan M2 §4.1〜§4.3、§4.6、§4.7、§4.9〜§4.11。M2-T3a)。
 //!
 //! 多重ドライバや特殊な種別のネット (のビット範囲・要素) は**解決単位** ([`NetUnit`]) にまとめ、
-//! 各ドライバは自分専用の**ドライバの枠** ([`DriverSlot`]。対象のネットと同じ形の隠れた信号) に書く。
+//! 各ドライバは自分専用の**ドライバの枠** ([`DriverSlot`]。駆動するビットの範囲だけを持つ隠れた信号) に書く。
 //! 枠が変わったら runtime が書かれたビットの単位を解き、結果を単位のメンバ (ネットの格納) に書く。
 //! 読む側は M1 と同じくネットの格納を 4 値で読む。
 //!
@@ -21,10 +21,10 @@
 //! - メンバ ([`UnitMember`]) は**それぞれが単位の全ビット** `[0, width)` を覆う: 単位のビット `i` は
 //!   各メンバの信号 (の要素) のビット `bit_lo + i`。静的な別名 (§4.5 の 2) で別々の信号の一部どうしを
 //!   つなぐ場合、mirgen は全メンバが単位の全幅を覆うように単位を分ける。
-//! - タップ ([`UnitTap`]) の枠は対象のネットの影なので、タップ `(slot, slot_bit_lo)` には
-//!   `(slots[slot].target, slots[slot].elem, slot_bit_lo)` のメンバが必ずある
-//!   (枠のビット `b` = 対象のビット `b`)。runtime は「枠 → 対象の信号の `sig_segs` → 単位」で
-//!   書かれたビットの単位を引ける。
+//! - 枠のビット `b` は対象のビット `slots[k].bit_lo + b` の駆動。タップ ([`UnitTap`]) は枠のビットの範囲を単位の
+//!   ビットの範囲に対応させ、そのビットに当たる `(slots[k].target, slots[k].elem)` のメンバが必ずある。runtime は
+//!   「枠 → 対象の信号の `sig_segs` → 単位」で書かれたビットの単位を引ける。タップは単位の一部のビットだけでも
+//!   よく (ネットの遅延のある単位は、別々のドライバが駆動するビットをまとめる)、残りのビットへの寄与は z。
 //! - スイッチ網に入った単位 (`comp: Some(c)`) は、**全ビット**が網 `c` の節点 ([`CompNode`]) になる
 //!   (網は連結でなくてよい。単位の一部のビットだけが別の連結成分に属する場合、mirgen はそれらを 1 つの網に
 //!   まとめる)。
@@ -36,7 +36,9 @@ use svsim_common::source::Span;
 use svsim_common::{Idx, IndexVec, WordOffset};
 use svsim_logic::strength::{DriveStrength, GateFn, Strength, WiredKind};
 
-use crate::ids::{CompId, ConstRef, DriverId, DrvSlotId, GateId, InstId, SignalId, UnitId};
+use crate::ids::{
+    CompId, ConstRef, DrivePosId, DriverId, DrvSlotId, GateId, InstId, SignalId, UnitId,
+};
 
 // ---------------------------------------------------------------------------------------------
 // 信号の側の情報
@@ -212,7 +214,7 @@ pub struct NetUnit {
     pub width: u32,
     /// [`NetTable::members`] の範囲 (1 個以上)。各メンバが単位の全ビットを覆う (モジュールの doc)。
     pub members: Range<u32>,
-    /// [`NetTable::taps`] の範囲 (寄与するドライバの枠。`(slot, slot_bit_lo)` の昇順)。空でもよい
+    /// [`NetTable::taps`] の範囲 (寄与するドライバの枠。`(slot, slot_bit_lo, unit_bit_lo)` の昇順)。空でもよい
     /// (`tri0`/`supply*` の暗黙のドライバだけ、または未駆動の `inout` の別名)。
     pub taps: Range<u32>,
     /// [`ResMode::Strength`] の強度の面 (アリーナ、1 ビット 1 バイトの `SVal` を 1 ワードに 8 個。
@@ -241,13 +243,28 @@ pub struct UnitMember {
 }
 
 /// 単位に寄与するドライバの枠: 枠のビット `[slot_bit_lo, slot_bit_lo + width)` が単位のビット
-/// `[0, width)` に寄与する。
+/// `[unit_bit_lo, unit_bit_lo + width)` に寄与する。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct UnitTap {
     /// 枠。
     pub slot: DrvSlotId,
     /// 枠の中の先頭のビット。
     pub slot_bit_lo: u32,
+    /// 単位の中の先頭のビット。
+    pub unit_bit_lo: u32,
+    /// ビット数 (1 以上)。
+    pub width: u32,
+}
+
+impl UnitTap {
+    /// 単位のビット `[lo, lo + n)` のうち、このタップが寄与する部分: (範囲の先頭からのずれ, 枠の先頭のビット,
+    /// ビット数)。重ならなければ `None`。
+    #[inline]
+    pub fn overlap(&self, lo: u32, n: u32) -> Option<(u32, u32, u32)> {
+        let s = lo.max(self.unit_bit_lo);
+        let e = (lo + n).min(self.unit_bit_lo + self.width);
+        (s < e).then(|| (s - lo, self.slot_bit_lo + (s - self.unit_bit_lo), e - s))
+    }
 }
 
 /// 信号のビット範囲 → 単位 (R-7 (c))。信号のビット `[sig_bit_lo, sig_bit_lo + width)` (要素 `elem`) が
@@ -283,21 +300,26 @@ pub enum SlotFormat {
     Strength,
 }
 
-/// ドライバの枠 (plan M2 §4.1)。**対象 (スカラ・packed のネットはネット全体、配列のネットは駆動する
-/// 要素 1 個) の影**。初期値は X (プロセス・ゲートのドライバ) か定数 (§4.12) で、ドライバが書かない
-/// ビットは Z。
+/// ドライバの枠 (plan M2 §4.1、M2-T14a-slot)。**ドライバが駆動するビットの範囲だけ**を持つ: 枠のビット
+/// `[0, 枠の幅)` が、対象 (配列のネットなら要素 1 個) のビット `[bit_lo, bit_lo + 枠の幅)`。ネットの全幅にすると、
+/// 1 本のバスを N 個のドライバが分けて駆動する設計のメモリが O(N²) になる。
+///
+/// ドライバ 1 個 = 左辺値の葉 1 個 (§10.3.2 の定数の選択) かゲートの出力の端子 1 個なので、範囲は必ず 1 つに
+/// つながっている (連結の左辺は葉ごとに別のドライバ)。初期値は X (プロセス・ゲートのドライバ) か定数 (§4.12)。
 ///
 /// 検証器が確かめること: どの枠も 1 つ以上の単位のタップになり、書かれるビットはタップで覆われる。枠の同じ
 /// ビットの書き手 (駆動の位置のプロセスの実体・ゲートの出力の端子) は 1 つ以下、定数の枠では 0。
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct DriverSlot {
-    /// 格納 ([`crate::ir::SignalKind::DriverSlot`] の信号。対象のネットの要素と同じ型、配列でない。
+    /// 格納 ([`crate::ir::SignalKind::DriverSlot`] の信号。駆動するビット数の幅の整数、配列でない。
     /// `store` は `StoreKind::DriverSlot(この番号)`)。
     pub sig: SignalId,
     /// 駆動するネット。
     pub target: SignalId,
     /// 配列のネットなら、駆動する要素の通し番号 (R-7)。
     pub elem: Option<u64>,
+    /// 枠のビット 0 に当たる、対象 (の要素) のビット。
+    pub bit_lo: u32,
     /// 値の形。
     pub format: SlotFormat,
     /// 駆動強度 (`Value4` の静的な強度。`Strength` の枠では由来の記録だけ)。`(highz0, highz1)` は不正。
@@ -659,10 +681,59 @@ impl<K: Idx, V: Copy + Ord> CsrTable<K, V> {
 // 表
 // ---------------------------------------------------------------------------------------------
 
+/// 駆動の位置のビットの表 (局所番号の規則 (5)、[`crate::ir::Inst::DrivePart`]。M2-T14a-slot):
+/// (インスタンス, [`DrivePosId`]) → 書き込み先の実体の先頭のビット。
+///
+/// 普通の読み書きが引く `SlotEntry` に入れず別の表にする: 要るのは部分選択の連続の駆動だけで、`SlotEntry` に
+/// 足すと全部の信号の表が 1.5 倍になる。実測でも、欄を足して通常の経路で読むと `counter_1m` の命令数が
+/// 0.8% 増えた (別の表では 0.06%)。どのインスタンスでも直接で同じ位置の駆動は、ここに入れずに
+/// `Store` の定数の選択で書く (M1 の設計では空)。
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct DriveTable {
+    /// `starts[i]..starts[i + 1]` がインスタンス `i` の範囲 (長さ = インスタンスの数 + 1、または空)。
+    pub starts: Vec<u32>,
+    /// 先頭のビット。
+    pub bit_lo: Vec<u32>,
+}
+
+impl DriveTable {
+    /// インスタンス `inst` の列 ([`DrivePosId`] の順)。無ければ空。
+    pub fn of(&self, inst: InstId) -> &[u32] {
+        let i = inst.index();
+        match (self.starts.get(i), self.starts.get(i + 1)) {
+            (Some(&a), Some(&b)) => self.bit_lo.get(a as usize..b as usize).unwrap_or(&[]),
+            _ => &[],
+        }
+    }
+
+    /// 先頭のビット。
+    ///
+    /// # Panics
+    /// 範囲外のとき (検証器を通った MIR では起きない)。
+    #[inline]
+    pub fn get(&self, inst: InstId, pos: DrivePosId) -> u32 {
+        self.bit_lo[self.starts[inst.index()] as usize + pos.index()]
+    }
+
+    /// 次のインスタンスの列を足す (インスタンスの順に、全インスタンスで 1 回ずつ呼ぶ)。
+    pub fn push_inst(&mut self, bits: impl IntoIterator<Item = u32>) {
+        if self.starts.is_empty() {
+            self.starts.push(0);
+        }
+        self.bit_lo.extend(bits);
+        self.starts.push(self.bit_lo.len() as u32);
+    }
+
+    /// 1 つも無いか。
+    pub fn is_empty(&self) -> bool {
+        self.bit_lo.is_empty()
+    }
+}
+
 /// ネットの表 (plan M2 §4.1)。
 ///
 /// **インスタンスごとの実体の表は `units` / `members` / `taps` / `slots` / `sig_segs` / `gates` /
-/// `gate_pins` / `comps` / `switches` / `comp_nodes` だけ** (と、それらから引く感度の表 `gate_sens` /
+/// `gate_pins` / `comps` / `switches` / `comp_nodes` / `drives` だけ** (と、それらから引く感度の表 `gate_sens` /
 /// `gate_strength_sens` / `comp_sens`) (R-8)。特殊化で共有する本体の命令から指す表 (上書きの位置
 /// `SpecInfo.overrides`、M2b の disable の領域 `Body.regions`) はここに置かない。
 ///
@@ -695,6 +766,8 @@ pub struct NetTable {
     pub comp_nodes: Vec<CompNode>,
     /// スイッチの制御の信号 → 網 (`CompId` 順)。
     pub comp_sens: CsrTable<SignalId, CompId>,
+    /// 駆動の位置のビット (部分選択の連続の駆動)。
+    pub drives: DriveTable,
 }
 
 impl NetTable {
@@ -713,6 +786,7 @@ impl NetTable {
             && self.gate_sens.is_empty()
             && self.gate_strength_sens.is_empty()
             && self.comp_sens.is_empty()
+            && self.drives.is_empty()
     }
 
     /// 単位のメンバ。
@@ -797,6 +871,28 @@ mod tests {
         assert!(t.get(SignalId::new(9)).is_empty());
         let e: CsrTable<SignalId, GateId> = CsrTable::default();
         assert!(e.is_empty() && e.get(SignalId::new(0)).is_empty());
+    }
+
+    #[test]
+    fn tap_overlap_and_drive_table() {
+        let t = UnitTap {
+            slot: DrvSlotId::new(0),
+            slot_bit_lo: 2,
+            unit_bit_lo: 8,
+            width: 4,
+        };
+        assert_eq!(t.overlap(0, 64), Some((8, 2, 4)));
+        assert_eq!(t.overlap(9, 2), Some((0, 3, 2)));
+        assert_eq!(t.overlap(11, 9), Some((0, 5, 1)));
+        assert_eq!((t.overlap(0, 8), t.overlap(12, 4)), (None, None));
+        let d = DriveTable {
+            starts: vec![0, 0, 2],
+            bit_lo: vec![4, 0],
+        };
+        assert!(d.of(InstId::new(0)).is_empty() && d.of(InstId::new(7)).is_empty());
+        assert_eq!(d.of(InstId::new(1)), &[4, 0]);
+        assert_eq!(d.get(InstId::new(1), DrivePosId::new(0)), 4);
+        assert!(DriveTable::default().is_empty());
     }
 
     #[test]

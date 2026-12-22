@@ -42,7 +42,7 @@ pub struct Slot {
     pub strength: DriveStrength,
     /// 定数のドライバ (aval, bval)。幅 ≤ 64。
     pub constant: Option<(u64, u64)>,
-    /// 駆動するビット `[lo, hi)`。ほかのビットの初期値は Z。
+    /// 駆動する対象のビット `[lo, hi)`。枠はこの幅だけを持つ (枠のビット 0 = `lo`)。`None` は全体。
     pub bits: Option<(u32, u32)>,
 }
 
@@ -53,7 +53,7 @@ pub struct Unit {
     pub mode: ResMode,
     pub width: u32,
     pub members: Vec<(u32, Option<u64>, u32)>,
-    /// (枠, 枠のビット)。
+    /// (枠, 単位のビット 0 に当たる**対象の**ビット)。枠の駆動しないビットは除いてタップにする。
     pub taps: Vec<(u32, u32)>,
     pub delay: Option<DelaySpec>,
     pub decay: Option<u64>,
@@ -125,7 +125,10 @@ impl Nets {
         let mut spec = self.spec.clone();
         let base = spec.sigs.len();
         for s in &self.slots {
-            let ty = self.spec.sigs[s.target as usize].1;
+            let ty = match s.bits {
+                Some((lo, hi)) => VType::int(hi - lo, false, true),
+                None => self.spec.sigs[s.target as usize].1,
+            };
             spec.sigs.push((SignalKind::DriverSlot, ty));
         }
         let mut d = build(&spec);
@@ -136,7 +139,8 @@ impl Nets {
             .slots
             .iter()
             .map(|s| {
-                let w = self.spec.sigs[s.target as usize].1.width().unwrap();
+                let full = self.spec.sigs[s.target as usize].1.width().unwrap();
+                let w = s.bits.map_or(full, |(lo, hi)| hi - lo);
                 (s.format == SlotFormat::Strength).then(|| lb.alloc(w.div_ceil(8), 1).unwrap())
             })
             .collect();
@@ -159,28 +163,18 @@ impl Nets {
         for (k, s) in self.slots.iter().enumerate() {
             let sig = sid(base + k);
             let ty = d.signals[sig].ty;
-            let w = ty.width().unwrap();
             d.signals[sig].store = StoreKind::DriverSlot(DrvSlotId::new(k));
-            let (lo, hi) = s.bits.unwrap_or((0, w));
-            // 初期値: 駆動するビットは X、ほかは Z (§4.12)。
-            let m = |i: u32| u64::from(i >= lo && i < hi);
-            let nw = w.div_ceil(64) as usize;
-            let mut words = vec![0u64; 2 * nw];
-            for i in 0..w {
-                words[(i / 64) as usize] |= m(i) << (i % 64);
-                words[nw + (i / 64) as usize] |= 1 << (i % 64);
-            }
-            let c = d.consts.push_words(ty, &words);
-            d.init.push(InitAction::Const {
+            // 初期値は X (§4.12)。
+            d.init.push(InitAction::Fill {
                 sig,
-                elem: None,
-                value: c,
+                value: InitFill::X,
             });
             let constant = s.constant.map(|(a, b)| d.consts.push_words(ty, &[a, b]));
             t.slots.push(DriverSlot {
                 sig,
                 target: sid(s.target as usize),
                 elem: s.elem,
+                bit_lo: s.bits.map_or(0, |b| b.0),
                 format: s.format,
                 strength: s.strength,
                 strength_off: slot_planes[k],
@@ -207,13 +201,21 @@ impl Nets {
                 });
             }
             let t0 = t.taps.len() as u32;
-            let mut taps = u.taps.clone();
-            taps.sort_unstable();
-            t.taps
-                .extend(taps.iter().map(|&(slot, slot_bit_lo)| UnitTap {
+            let tap = |&(slot, at): &(u32, u32)| {
+                let s = &self.slots[slot as usize];
+                let w = self.spec.sigs[s.target as usize].1.width().unwrap();
+                let (lo, hi) = s.bits.unwrap_or((0, w));
+                let (a, b) = (at.max(lo), (at + u.width).min(hi));
+                (a < b).then(|| UnitTap {
                     slot: DrvSlotId::new(slot as usize),
-                    slot_bit_lo,
-                }));
+                    slot_bit_lo: a - lo,
+                    unit_bit_lo: a - at,
+                    width: b - a,
+                })
+            };
+            let mut taps: Vec<UnitTap> = u.taps.iter().filter_map(tap).collect();
+            taps.sort_unstable_by_key(|t| (t.slot, t.slot_bit_lo, t.unit_bit_lo));
+            t.taps.extend(taps);
             t.units.push(NetUnit {
                 kind: u.kind,
                 mode: u.mode,
