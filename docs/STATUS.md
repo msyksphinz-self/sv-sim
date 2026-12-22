@@ -112,6 +112,9 @@
 | M2-T11b-ref | スイッチ網の参照モデル (性質の総当たり、経路の列挙、答えの検査器)。計画レビューの後 | implementer (別個体) | done |
 | M2-T11b-icarus | 新旧の定義で値が変わるスイッチ網を設計集に足し、CI の Icarus と照合 (T11b の前) | test-planner | done |
 | M2-T11b | MIR の型 (Rail)・検証器・solve の作り直し。T12-fix・T11b-ref の後 | implementer | doing |
+| M2-T14b-1 | mirgen (M2a 2) のスイッチ網以外: `inout`・別名、ゲート、force/assign、`%v` の引数。T11b と並行 | implementer | doing |
+| M2-T14b-2 | mirgen のスイッチ網の構築。T11b と T14b-1 の後 | implementer | todo |
+| M2-T14a-slot レビュー | T14a-fix・T12-fix・T14a-slot のコードレビュー | code-reviewer | doing |
 | M2-T11c | gate_sens を (信号, ビット) 単位にする (性能)。T14b の後 | implementer | todo |
 | M2-T20b | VCS 確認集に V-122〜V-131 を足す | test-planner | todo |
 | M2-T20 | M2 の VCS 確認用テスト集 (波3) — 153 項目、Icarus で構文確認済み | implementer | done |
