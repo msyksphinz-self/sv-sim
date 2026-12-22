@@ -25,7 +25,9 @@
 //! # 強度とスイッチ網 (M2-T2、plan (M2) §3.8)
 //! - [`strength`]: 強度付きの値 (§28.11〜§28.15)。値は「取りうる曖昧でない値の集合」(区間) で、
 //!   組み合わせは全点の組の総当たり (表を使わない)。
-//! - [`switch`]: スイッチ網 (§28.8) の総当たりの解 [`solve_network_bruteforce`]。
+//! - [`switch_net`]: スイッチ網 (§28.8) の参照モデル (M2-T11b-ref)。性質の総当たり、世界の列挙
+//!   ([`settle_network`])、答えの検査器 ([`verify_solution`])、縮めたネット ([`solve_by_merging`])。
+//! - [`switch`]: 古い定義の参照モデル。T11b で消す。
 
 #![forbid(unsafe_code)]
 
@@ -40,6 +42,7 @@ pub mod strength;
 pub mod string;
 pub mod structural;
 pub mod switch;
+pub mod switch_net;
 pub mod value;
 
 pub use arith::{add, div, mul, neg, pow, rem, sub};
@@ -67,5 +70,10 @@ pub use structural::{
     RefIndex, ashr, clog2, concat, get_slice, index_value, replicate, resize, set_slice, shl, shr,
     to_two_state,
 };
-pub use switch::{RefNode, RefSwitch, RefSwitchKind, solve_network_bruteforce};
+pub use switch::{RefNode, solve_network_bruteforce};
+pub use switch_net::{
+    RefNetNode, RefNetSolution, RefSwitch, RefSwitchKind, check_all_solutions, explain_solution,
+    list_path_solutions, settle_network, settle_network_detail, solve_by_merging,
+    solve_network_properties, solve_network_worlds, verify_solution,
+};
 pub use value::{RefLogic, RefVec};

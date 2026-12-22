@@ -1,13 +1,16 @@
-//! スイッチ網の総当たりの参照モデル (IEEE 1800-2023 §28.8、§28.13、§28.14。plan (M2) §3.8、§4.9、R-6)。
-//! タスク M2-T2。
+//! スイッチ網の**古い**参照モデル (M2-T2)。**T11b で消す** (M2-T11b がこのファイルごと消す)。
 //!
-//! plan §3.8 の定義をそのまま書いた: 各ドライバ源の範囲の**全点**の選び方と、制御 x/z のスイッチの
+//! v1.8 までの定義 (源ごとの伝搬) で書いてあり、途中の節点で負けた値も先へ通すので、今の定義
+//! (plan (M2) v1.9 以降の §4.9.1) とは値が違うことがある (例 `St1 –tran– supply0 –tran– c`)。
+//! 正しい参照モデルは [`crate::switch_net`]。svsim-runtime の T11 のテストが使っている間だけ残す。
+//!
+//! 古い定義: 各ドライバ源の範囲の**全点**の選び方と、制御 x/z のスイッチの
 //! **オン/オフの全組み合わせ**について、曖昧でない網の値を求め、各節点の結果の hull を取る。
 //!
 //! 曖昧でない網の値 (1 つの選び方について):
 //! 1. 源 = HiZ でない点を選んだ節点。源ごとに、オンのスイッチだけを通る経路で各節点に届く
 //!    **最も強い強さ** を求める。スイッチを 1 つ通るたびに、`tran`/`tranif` は
-//!    [`reduce_nonresistive_level`]、`rtran`/`rtranif` は [`reduce_resistive_level`] で強さが下がる。
+//!    [`reduce_nonresistive_level`](crate::strength::reduce_nonresistive_level)、`rtran`/`rtranif` は [`reduce_resistive_level`](crate::strength::reduce_resistive_level) で強さが下がる。
 //!    源自身には強さそのままで届く。
 //! 2. 各節点の値 = 届いた全源の点 (値の側は源の点の側) を、その節点の配線の種類で
 //!    [`comb`] により畳み込んだもの (源の節点番号の順。何も届かなければ HiZ)。
@@ -17,84 +20,10 @@
 //! 費用は「各節点の範囲の点の数の積 × 2^(制御 x/z のスイッチの数)」に比例する。小さな網
 //! (節点 ≤ 6、スイッチ ≤ 6 程度、plan §3.8) だけに使う。
 
-use crate::strength::{RefSVal, RefWired, comb, reduce_nonresistive_level, reduce_resistive_level};
-use crate::value::RefLogic;
+use crate::strength::{RefSVal, RefWired, comb};
+pub use crate::switch_net::{RefSwitch, RefSwitchKind};
 
-/// 双方向スイッチの種類 (§28.8)。
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum RefSwitchKind {
-    /// `tran` (常にオン、抵抗なし)。
-    Tran,
-    /// `rtran` (常にオン、抵抗あり)。
-    Rtran,
-    /// `tranif0` (制御 0 でオン)。
-    Tranif0,
-    /// `tranif1` (制御 1 でオン)。
-    Tranif1,
-    /// `rtranif0` (制御 0 でオン、抵抗あり)。
-    Rtranif0,
-    /// `rtranif1` (制御 1 でオン、抵抗あり)。
-    Rtranif1,
-}
-
-impl RefSwitchKind {
-    /// 6 種類すべて。
-    pub const ALL: [RefSwitchKind; 6] = [
-        RefSwitchKind::Tran,
-        RefSwitchKind::Rtran,
-        RefSwitchKind::Tranif0,
-        RefSwitchKind::Tranif1,
-        RefSwitchKind::Rtranif0,
-        RefSwitchKind::Rtranif1,
-    ];
-
-    /// 抵抗のある素子 (`r` 付き) なら真 (§28.14)。
-    pub fn is_resistive(self) -> bool {
-        matches!(
-            self,
-            RefSwitchKind::Rtran | RefSwitchKind::Rtranif0 | RefSwitchKind::Rtranif1
-        )
-    }
-
-    /// 1 つ通ったときの強さ (§28.13、§28.14 Table 28-8)。
-    pub fn reduce_level(self, s: i8) -> i8 {
-        if self.is_resistive() {
-            reduce_resistive_level(s)
-        } else {
-            reduce_nonresistive_level(s)
-        }
-    }
-
-    /// 制御の値に対する導通: `Some(true)` = オン、`Some(false)` = オフ、`None` = 不定 (制御 x/z)。
-    /// `tran`/`rtran` は制御を見ず常にオン。
-    pub fn conduction(self, ctl: RefLogic) -> Option<bool> {
-        let on_when = match self {
-            RefSwitchKind::Tran | RefSwitchKind::Rtran => return Some(true),
-            RefSwitchKind::Tranif0 | RefSwitchKind::Rtranif0 => false,
-            RefSwitchKind::Tranif1 | RefSwitchKind::Rtranif1 => true,
-        };
-        match ctl {
-            RefLogic::Zero => Some(!on_when),
-            RefLogic::One => Some(on_when),
-            RefLogic::X | RefLogic::Z => None,
-        }
-    }
-}
-
-/// スイッチ 1 個 (端子は節点の番号)。
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct RefSwitch {
-    /// 種類。
-    pub kind: RefSwitchKind,
-    /// 端子 1 の節点。
-    pub a: usize,
-    /// 端子 2 の節点。
-    pub b: usize,
-    /// 制御の値 (`tran`/`rtran` では使わない)。
-    pub ctl: RefLogic,
-}
-
-/// 網の節点 1 個。
+/// 網の節点 1 個 (古い参照モデル用。**T11b で消す**。新しい形は [`crate::switch_net::RefNetNode`])。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct RefNode {
     /// 節点の配線の種類 (節点の値を求める畳み込みに使う)。
@@ -150,7 +79,9 @@ fn solve_unambiguous(
     val
 }
 
-/// スイッチ網の総当たりの解 (plan §3.8、R-6)。戻り値は節点ごとの値 (節点の番号順)。
+/// スイッチ網の古い定義の総当たりの解。**T11b で消す**
+/// (代わりは [`crate::switch_net::solve_network_worlds`] と [`crate::switch_net::settle_network`])。
+/// 戻り値は節点ごとの値 (節点の番号順)。
 ///
 /// 各節点の `own` の範囲の全点 × 制御 x/z のスイッチのオン/オフの全組み合わせについて
 /// 曖昧でない網の値を求め、節点ごとに hull を取る。オフのスイッチは通らない。
@@ -220,6 +151,8 @@ mod tests {
     //! test-plan §7.2 の W-1〜W-10、W-12 (W-11 は電荷の共有で、この定義の外)。節点はすべて `wire`。
     use super::*;
     use crate::strength::{format_strength, parse_strength};
+    use crate::switch_net::{RefNetNode, solve_network_worlds};
+    use crate::value::RefLogic;
     use RefLogic::{One as L1, X as LX, Z as LZ, Zero as L0};
     use RefSwitchKind::*;
 
@@ -359,31 +292,21 @@ mod tests {
 
     #[test]
     fn wired_kind_of_node_is_used() {
-        // 同じ強さの逆の値が届いた節点は、その節点の種類で解決する (plan §4.9 の 4)。
+        // 期待値を v1.9 の定義に直した (W-21、旧 StX St0 St1 StX)。`wand` で負けた 1 と `wor` で負けた 0 は
+        // 端の節点に戻らない (§4.9.1 (P2)「負けた値は通らない」)。古い関数はこの値を出せないので、
+        // 新しい参照モデルで確かめる。
+        let net = |own: &str, kind| RefNetNode::new(kind, parse_strength(own));
         let n = [
-            node("St0"),
-            RefNode {
-                kind: RefWired::Wand,
-                own: parse_strength("HiZ"),
-            },
-            RefNode {
-                kind: RefWired::Wor,
-                own: parse_strength("HiZ"),
-            },
-            node("St1"),
+            net("St0", RefWired::Wire),
+            net("HiZ", RefWired::Wand),
+            net("HiZ", RefWired::Wor),
+            net("St1", RefWired::Wire),
         ];
         let s = [sw(Tran, 0, 1), sw(Tran, 1, 2), sw(Tran, 2, 3)];
-        check("kinds", &n, &s, &["StX", "St0", "St1", "StX"]);
-    }
-
-    #[test]
-    fn conduction_table() {
-        // §28.8: tranif1 は制御 1 でオン、tranif0 は制御 0 でオン、x/z は不定。tran は常にオン。
-        assert_eq!(Tranif1.conduction(L1), Some(true));
-        assert_eq!(Tranif1.conduction(L0), Some(false));
-        assert_eq!(Rtranif0.conduction(L0), Some(true));
-        assert_eq!(Tranif0.conduction(LZ), None);
-        assert_eq!(Rtran.conduction(LX), Some(true));
-        assert!(Rtran.is_resistive() && !Tranif1.is_resistive());
+        let got: Vec<String> = solve_network_worlds(&n, &s)
+            .into_iter()
+            .map(format_strength)
+            .collect();
+        assert_eq!(got, ["St0", "St0", "St1", "St1"]);
     }
 }
