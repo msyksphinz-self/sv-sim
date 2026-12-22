@@ -1,0 +1,66 @@
+VCD info: dumpfile dump.vcd opened for output.
+1 idle scl=1 sda=1
+13 START scl=1 sda=0 active=1
+22 bit0 scl=1 sda=0 m0=0 m1=1
+32 bit1 scl=1 sda=1 m0=1 m1=1
+42 bit2 scl=1 sda=0 m0=0 m1=1
+52 bit3 scl=1 sda=1 m0=1 m1=1
+62 bit4 scl=1 sda=0 m0=0 m1=1
+72 bit5 scl=1 sda=1 m0=1 m1=1
+82 bit6 scl=1 sda=0 m0=0 m1=1
+92 bit7 scl=1 sda=0 m0=0 m1=1
+102 bit8 scl=1 sda=0 m0=1 m1=1
+105 byte m0=54 m1=ff ack=1 lost0=0 lost1=1
+112 bit9 scl=1 sda=1 m0=1 m1=1
+122 bit10 scl=1 sda=0 m0=0 m1=1
+132 bit11 scl=1 sda=1 m0=1 m1=1
+142 bit12 scl=1 sda=0 m0=0 m1=1
+152 bit13 scl=1 sda=0 m0=0 m1=1
+162 bit14 scl=1 sda=1 m0=1 m1=1
+172 bit15 scl=1 sda=0 m0=0 m1=1
+182 bit16 scl=1 sda=1 m0=1 m1=1
+192 bit17 scl=1 sda=0 m0=1 m1=1
+195 byte m0=a5 m1=ff ack=1 lost0=0 lost1=1
+203 STOP scl=1 sda=1 active=0
+205 A: selected=1 last_byte=a5 nbytes=1
+218 START scl=1 sda=0 active=1
+227 bit0 scl=1 sda=0 m0=0 m1=0
+237 bit1 scl=1 sda=1 m0=1 m1=1
+247 bit2 scl=1 sda=0 m0=0 m1=0
+257 bit3 scl=1 sda=1 m0=1 m1=1
+267 bit4 scl=1 sda=0 m0=0 m1=1
+277 bit5 scl=1 sda=1 m0=1 m1=1
+287 bit6 scl=1 sda=0 m0=0 m1=1
+297 bit7 scl=1 sda=0 m0=0 m1=1
+307 bit8 scl=1 sda=0 m0=1 m1=1
+310 byte m0=54 m1=58 ack=1 lost0=0 lost1=1
+317 bit9 scl=1 sda=0 m0=0 m1=1
+327 bit10 scl=1 sda=0 m0=0 m1=1
+337 bit11 scl=1 sda=1 m0=1 m1=1
+347 bit12 scl=1 sda=1 m0=1 m1=1
+357 bit13 scl=1 sda=1 m0=1 m1=1
+367 bit14 scl=1 sda=1 m0=1 m1=1
+377 bit15 scl=1 sda=0 m0=0 m1=1
+387 bit16 scl=1 sda=0 m0=0 m1=1
+397 bit17 scl=1 sda=0 m0=1 m1=1
+400 byte m0=3c m1=ff ack=1 lost0=0 lost1=1
+408 STOP scl=1 sda=1 active=0
+410 B: selected=1 last_byte=3c nbytes=2
+423 START scl=1 sda=0 active=1
+432 bit0 scl=1 sda=0 m0=0 m1=1
+442 bit1 scl=1 sda=0 m0=0 m1=1
+452 bit2 scl=1 sda=1 m0=1 m1=1
+462 bit3 scl=1 sda=0 m0=0 m1=1
+472 bit4 scl=1 sda=0 m0=0 m1=1
+482 bit5 scl=1 sda=0 m0=0 m1=1
+492 bit6 scl=1 sda=1 m0=1 m1=1
+502 bit7 scl=1 sda=0 m0=0 m1=1
+512 bit8 scl=1 sda=1 m0=1 m1=1
+515 byte m0=22 m1=ff ack=0 lost0=0 lost1=1
+523 STOP scl=1 sda=1 active=0
+525 C: selected=0 last_byte=3c nbytes=2
+536 D: m2 low  sda=0 active=1
+537 D: m0+m2 low sda=0
+538 D: m0 low  sda=0
+539 D: released sda=1 active=0
+top.v:177: $finish called at 544 (1ns)

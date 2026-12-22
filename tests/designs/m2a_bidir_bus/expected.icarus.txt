@@ -1,0 +1,19 @@
+VCD info: dumpfile dump.vcd opened for output.
+2 idle cs=0 we=0 oe=0 st=0 addr=0 bus=zzzzzzzz seen=zzzzzzzz
+14 read cs=1 we=0 oe=0 st=0 addr=1 bus=00010001 seen=00010001
+21 rd=11
+34 write cs=1 we=1 oe=1 st=0 addr=1 bus=10100101 seen=10100101
+54 write cs=1 we=1 oe=1 st=0 addr=2 bus=01011010 seen=01011010
+74 read cs=1 we=0 oe=0 st=0 addr=1 bus=10100101 seen=10100101
+81 rd=a5
+94 read cs=1 we=0 oe=0 st=0 addr=2 bus=01011010 seen=01011010
+101 rd=5a
+114 read cs=1 we=0 oe=0 st=0 addr=3 bus=00110011 seen=00110011
+121 rd=33
+134 status cs=0 we=0 oe=0 st=1 addr=3 bus=11000011 seen=11000011
+136 fight cs=1 we=0 oe=0 st=1 addr=1 bus=1xx00xx1 seen=1xx00xx1
+138 fight3 cs=1 we=0 oe=1 st=1 addr=1 bus=1xx00xx1 seen=1xx00xx1
+140 agree cs=0 we=0 oe=1 st=1 addr=1 bus=11000011 seen=11000011
+142 elease cs=0 we=0 oe=0 st=0 addr=1 bus=zzzzzzzz seen=zzzzzzzz
+144 dataz cs=0 we=0 oe=1 st=0 addr=1 bus=1001xxxx seen=1001xxxx
+top.v:122: $finish called at 155 (1ns)

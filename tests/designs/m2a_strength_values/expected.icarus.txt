@@ -1,0 +1,18 @@
+1 su=z s=z p=z w=z | n4=z n3=z n2=z a1=z
+2 su=z s=z p=z w=1 | n4=1 n3=1 n2=1 a1=z
+3 su=z s=z p=0 w=1 | n4=0 n3=0 n2=0 a1=0
+4 su=z s=1 p=0 w=1 | n4=1 n3=1 n2=0 a1=x
+5 su=0 s=1 p=0 w=1 | n4=0 n3=1 n2=0 a1=x
+6 su=z s=0 p=0 w=1 | n4=0 n3=0 n2=0 a1=0
+7 su=z s=0 p=1 w=0 | n4=0 n3=0 n2=1 a1=0
+8 su=z s=1 p=0 w=0 | n4=1 n3=1 n2=0 a1=x
+9 su=z s=1 p=1 w=1 | n4=1 n3=1 n2=1 a1=1
+10 su=z s=z p=0 w=x | n4=0 n3=0 n2=0 a1=0
+11 ps=1 pw=1
+12 oc ia=000 ib=111 oc=1
+13 oc ia=010 ib=111 oc=0
+14 oc ia=111 ib=101 oc=0
+15 oc ia=0x0 ib=010 oc=x
+16 vec vs=01zz vw=1010 nv=0110
+17 vec vs=z1x0 vw=0101 nv=01x0
+top.v:97: $finish called at 18 (1ns)

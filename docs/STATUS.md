@@ -99,7 +99,8 @@
 | M2-T3a | MIR の定義 (M2a) (波2) | implementer | review |
 | M2-T10 | runtime のネット解決の土台 (波3) | implementer | doing |
 | M2-T20 | M2 の VCS 確認用テスト集 (波3) | implementer | doing |
-| M2-T7 | M2a の設計集 21 本 (波2、別個体) — Icarus の期待出力は CI の往復待ち (要プッシュ) | implementer | review |
+| M2-T7 | M2a の設計集 21 本 (波2、別個体) — 16 本の Icarus の期待出力を取り込み済み | implementer | done |
+| M2-T7-fix | Icarus が動かせない 5 本の扱い (分割・known_diff) と、16 本の期待出力の意図との照合 (別個体) | implementer | doing |
 | M2-T8 | elab のドライバ表 v2 (波3) | implementer | doing |
 | M2-T4 | ivtest の Compare 段階と基準計測 B0 (波1) | implementer | review |
 | M2-T5 | sema の M2a 部分 (波1、M2-T5-fix 済み) | implementer | done |
@@ -288,6 +289,7 @@
 | 2026-12-15 | 一時停止 | ユーザの指示で作業を止める。T8/T10/T20 はレート制限 (解除 13:30) で止まったまま、途中成果は worktree に残す。定時ジョブ (毎日の再開・締め・終了、毎時の自動再開) はすべて削除。再開はユーザの指示を待つ (再開時は各エージェントに SendMessage で続きを依頼し、必要なら定時ジョブを作り直す) | ユーザ |
 | 2026-12-17 | 再開 | ユーザの指示で再開。M2-T8/T10/T20 に続きを依頼、定時ジョブ (再開・締め・終了・毎時の自動再開) を作り直した | ユーザ |
 | 2026-12-22 | クラウドセッションへ引き継ぎ | ユーザの判断で、以後はクラウドセッションが進める。M2-T8/T10/T20 は手元の worktree の途中成果を使わず、プッシュ済みの 0c213cf から最初からやり直す (手元のセッションは止めておく)。引き継ぎ時の確認: 0c213cf でテスト 1943 合格、定期 CI success。クラウド側に残っていた 11/27 開始分の古い worktree (T6a/T6b/T15a/T16、別途完了済み) は削除 | ユーザ |
+| 2026-12-22 | M2-T7 の Icarus 結果 | run 49937479112 で 16/21 本が動作、期待出力をコミット。残り 5 本は Icarus 12 の未対応か異常終了で、設計の文法誤りではない: m2a_trireg_hold・m2a_strength_ambiguous (trireg 未対応)、m2a_inertial_delay (ネットの遅延 未対応)、m2a_force_partial (部分選択への force 未対応)、m2a_assign_deassign (vvp_process.c の assert で core dump)。M2-T7-fix で、Icarus で確かめられる部分を分けて残し、未対応の部分は known_diff = ICARUS:<種類> と手計算の expected.svsim.txt にする | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |

@@ -1,0 +1,94 @@
+1 2in a=0 b=0 and=0 nand=1 or=0 nor=1 xor=0 xnor=1
+2 2in a=0 b=1 and=0 nand=1 or=1 nor=0 xor=1 xnor=0
+3 2in a=0 b=x and=0 nand=1 or=x nor=x xor=x xnor=x
+4 2in a=0 b=z and=0 nand=1 or=x nor=x xor=x xnor=x
+5 2in a=1 b=0 and=0 nand=1 or=1 nor=0 xor=1 xnor=0
+6 2in a=1 b=1 and=1 nand=0 or=1 nor=0 xor=0 xnor=1
+7 2in a=1 b=x and=x nand=x or=1 nor=0 xor=x xnor=x
+8 2in a=1 b=z and=x nand=x or=1 nor=0 xor=x xnor=x
+9 2in a=x b=0 and=0 nand=1 or=x nor=x xor=x xnor=x
+10 2in a=x b=1 and=x nand=x or=1 nor=0 xor=x xnor=x
+11 2in a=x b=x and=x nand=x or=x nor=x xor=x xnor=x
+12 2in a=x b=z and=x nand=x or=x nor=x xor=x xnor=x
+13 2in a=z b=0 and=0 nand=1 or=x nor=x xor=x xnor=x
+14 2in a=z b=1 and=x nand=x or=1 nor=0 xor=x xnor=x
+15 2in a=z b=x and=x nand=x or=x nor=x xor=x xnor=x
+16 2in a=z b=z and=x nand=x or=x nor=x xor=x xnor=x
+17 3in abc=000 and=0 nand=1 or=0 nor=1 xor=0 xnor=1
+18 3in abc=001 and=0 nand=1 or=1 nor=0 xor=1 xnor=0
+19 3in abc=00x and=0 nand=1 or=x nor=x xor=x xnor=x
+20 3in abc=00z and=0 nand=1 or=x nor=x xor=x xnor=x
+21 3in abc=010 and=0 nand=1 or=1 nor=0 xor=1 xnor=0
+22 3in abc=011 and=0 nand=1 or=1 nor=0 xor=0 xnor=1
+23 3in abc=01x and=0 nand=1 or=1 nor=0 xor=x xnor=x
+24 3in abc=01z and=0 nand=1 or=1 nor=0 xor=x xnor=x
+25 3in abc=0x0 and=0 nand=1 or=x nor=x xor=x xnor=x
+26 3in abc=0x1 and=0 nand=1 or=1 nor=0 xor=x xnor=x
+27 3in abc=0xx and=0 nand=1 or=x nor=x xor=x xnor=x
+28 3in abc=0xz and=0 nand=1 or=x nor=x xor=x xnor=x
+29 3in abc=0z0 and=0 nand=1 or=x nor=x xor=x xnor=x
+30 3in abc=0z1 and=0 nand=1 or=1 nor=0 xor=x xnor=x
+31 3in abc=0zx and=0 nand=1 or=x nor=x xor=x xnor=x
+32 3in abc=0zz and=0 nand=1 or=x nor=x xor=x xnor=x
+33 3in abc=100 and=0 nand=1 or=1 nor=0 xor=1 xnor=0
+34 3in abc=101 and=0 nand=1 or=1 nor=0 xor=0 xnor=1
+35 3in abc=10x and=0 nand=1 or=1 nor=0 xor=x xnor=x
+36 3in abc=10z and=0 nand=1 or=1 nor=0 xor=x xnor=x
+37 3in abc=110 and=0 nand=1 or=1 nor=0 xor=0 xnor=1
+38 3in abc=111 and=1 nand=0 or=1 nor=0 xor=1 xnor=0
+39 3in abc=11x and=x nand=x or=1 nor=0 xor=x xnor=x
+40 3in abc=11z and=x nand=x or=1 nor=0 xor=x xnor=x
+41 3in abc=1x0 and=0 nand=1 or=1 nor=0 xor=x xnor=x
+42 3in abc=1x1 and=x nand=x or=1 nor=0 xor=x xnor=x
+43 3in abc=1xx and=x nand=x or=1 nor=0 xor=x xnor=x
+44 3in abc=1xz and=x nand=x or=1 nor=0 xor=x xnor=x
+45 3in abc=1z0 and=0 nand=1 or=1 nor=0 xor=x xnor=x
+46 3in abc=1z1 and=x nand=x or=1 nor=0 xor=x xnor=x
+47 3in abc=1zx and=x nand=x or=1 nor=0 xor=x xnor=x
+48 3in abc=1zz and=x nand=x or=1 nor=0 xor=x xnor=x
+49 3in abc=x00 and=0 nand=1 or=x nor=x xor=x xnor=x
+50 3in abc=x01 and=0 nand=1 or=1 nor=0 xor=x xnor=x
+51 3in abc=x0x and=0 nand=1 or=x nor=x xor=x xnor=x
+52 3in abc=x0z and=0 nand=1 or=x nor=x xor=x xnor=x
+53 3in abc=x10 and=0 nand=1 or=1 nor=0 xor=x xnor=x
+54 3in abc=x11 and=x nand=x or=1 nor=0 xor=x xnor=x
+55 3in abc=x1x and=x nand=x or=1 nor=0 xor=x xnor=x
+56 3in abc=x1z and=x nand=x or=1 nor=0 xor=x xnor=x
+57 3in abc=xx0 and=0 nand=1 or=x nor=x xor=x xnor=x
+58 3in abc=xx1 and=x nand=x or=1 nor=0 xor=x xnor=x
+59 3in abc=xxx and=x nand=x or=x nor=x xor=x xnor=x
+60 3in abc=xxz and=x nand=x or=x nor=x xor=x xnor=x
+61 3in abc=xz0 and=0 nand=1 or=x nor=x xor=x xnor=x
+62 3in abc=xz1 and=x nand=x or=1 nor=0 xor=x xnor=x
+63 3in abc=xzx and=x nand=x or=x nor=x xor=x xnor=x
+64 3in abc=xzz and=x nand=x or=x nor=x xor=x xnor=x
+65 3in abc=z00 and=0 nand=1 or=x nor=x xor=x xnor=x
+66 3in abc=z01 and=0 nand=1 or=1 nor=0 xor=x xnor=x
+67 3in abc=z0x and=0 nand=1 or=x nor=x xor=x xnor=x
+68 3in abc=z0z and=0 nand=1 or=x nor=x xor=x xnor=x
+69 3in abc=z10 and=0 nand=1 or=1 nor=0 xor=x xnor=x
+70 3in abc=z11 and=x nand=x or=1 nor=0 xor=x xnor=x
+71 3in abc=z1x and=x nand=x or=1 nor=0 xor=x xnor=x
+72 3in abc=z1z and=x nand=x or=1 nor=0 xor=x xnor=x
+73 3in abc=zx0 and=0 nand=1 or=x nor=x xor=x xnor=x
+74 3in abc=zx1 and=x nand=x or=1 nor=0 xor=x xnor=x
+75 3in abc=zxx and=x nand=x or=x nor=x xor=x xnor=x
+76 3in abc=zxz and=x nand=x or=x nor=x xor=x xnor=x
+77 3in abc=zz0 and=0 nand=1 or=x nor=x xor=x xnor=x
+78 3in abc=zz1 and=x nand=x or=1 nor=0 xor=x xnor=x
+79 3in abc=zzx and=x nand=x or=x nor=x xor=x xnor=x
+80 3in abc=zzz and=x nand=x or=x nor=x xor=x xnor=x
+81 4in abcd=1111 and=1 xor=0 or=1
+82 4in abcd=1110 and=0 xor=1 or=1
+83 4in abcd=000z and=0 xor=x or=x
+84 4in abcd=0000 and=0 xor=0 or=0
+85 buf a=0 buf=000 not=11
+86 buf a=1 buf=111 not=00
+87 buf a=x buf=xxx not=xx
+88 buf a=z buf=xxx not=xx
+89 vec v=0000 yv=1010 or4b=0
+90 vec v=0011 yv=1011 or4b=1
+91 vec v=1111 yv=0011 or4b=1
+92 vec v=1x00 yv=1xx0 or4b=1
+93 vec v=z000 yv=1x00 or4b=x
+top.v:106: $finish called at 94 (1ns)

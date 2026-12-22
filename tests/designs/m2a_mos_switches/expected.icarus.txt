@@ -1,0 +1,25 @@
+1 d=0 nc=0 pc=1 | nmos=z pmos=z cmos=z rnmos=z rpmos=z rcmos=z
+2 d=0 nc=1 pc=1 | nmos=0 pmos=z cmos=0 rnmos=0 rpmos=z rcmos=0
+3 d=0 nc=0 pc=0 | nmos=z pmos=0 cmos=0 rnmos=z rpmos=0 rcmos=0
+4 d=0 nc=1 pc=0 | nmos=0 pmos=0 cmos=0 rnmos=0 rpmos=0 rcmos=0
+5 d=1 nc=0 pc=1 | nmos=z pmos=z cmos=z rnmos=z rpmos=z rcmos=z
+6 d=1 nc=1 pc=1 | nmos=1 pmos=z cmos=1 rnmos=1 rpmos=z rcmos=1
+7 d=1 nc=0 pc=0 | nmos=z pmos=1 cmos=1 rnmos=z rpmos=1 rcmos=1
+8 d=1 nc=1 pc=0 | nmos=1 pmos=1 cmos=1 rnmos=1 rpmos=1 rcmos=1
+9 d=x nc=0 pc=1 | nmos=z pmos=z cmos=z rnmos=z rpmos=z rcmos=z
+10 d=x nc=1 pc=1 | nmos=x pmos=z cmos=x rnmos=x rpmos=z rcmos=x
+11 d=x nc=0 pc=0 | nmos=z pmos=x cmos=x rnmos=z rpmos=x rcmos=x
+12 d=x nc=1 pc=0 | nmos=x pmos=x cmos=x rnmos=x rpmos=x rcmos=x
+13 d=z nc=0 pc=1 | nmos=z pmos=z cmos=z rnmos=z rpmos=z rcmos=z
+14 d=z nc=1 pc=1 | nmos=z pmos=z cmos=z rnmos=z rpmos=z rcmos=z
+15 d=z nc=0 pc=0 | nmos=z pmos=z cmos=z rnmos=z rpmos=z rcmos=z
+16 d=z nc=1 pc=0 | nmos=z pmos=z cmos=z rnmos=z rpmos=z rcmos=z
+17 en=0 pn=1 o2=x o3=x o4=0 o5=1
+18 en=1 pn=1 o2=1 o3=1 o4=x o5=1
+19 en=0 pn=1 o2=x o3=x o4=0 o5=1
+20 a=0 b=0 inv=1 nand=1 mid=z
+21 a=0 b=1 inv=1 nand=1 mid=0
+22 a=1 b=0 inv=0 nand=1 mid=z
+23 a=1 b=1 inv=0 nand=0 mid=0
+24 a=x b=1 inv=x nand=x
+top.v:83: $finish called at 25 (1ns)

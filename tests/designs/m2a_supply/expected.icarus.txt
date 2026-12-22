@@ -1,0 +1,6 @@
+1 a=0 en=0 s=0 | gnd=0 vdd=1 gnd4=0000 vdd4=1111 and=0 or=0 inv=0 buf=z expr=1 vec=1111 c1=0 c2=0 c3=x
+2 a=1 en=1 s=1 | gnd=0 vdd=1 gnd4=0000 vdd4=1111 and=1 or=1 inv=0 buf=1 expr=0 vec=1110 c1=1 c2=0 c3=x
+3 a=x en=0 s=1 | gnd=0 vdd=1 gnd4=0000 vdd4=1111 and=x or=x inv=0 buf=z expr=x vec=111x c1=1 c2=0 c3=x
+4 a=x en=0 s=x | gnd=0 vdd=1 gnd4=0000 vdd4=1111 and=x or=x inv=0 buf=z expr=x vec=111x c1=x c2=0 c3=x
+5 assigned supply s0x=0 s1x=1
+top.v:55: $finish called at 6 (1ns)

@@ -1,0 +1,9 @@
+1 foe=0 fv=00000 goe=0 gv=00000 ae=0 av=0 | a=z bb=z1zz fseen=zz1zz | bb2=zzzz c=1 gseen=zz1zz
+2 foe=1 fv=10110 goe=0 gv=00000 ae=0 av=0 | a=1 bb=0110 fseen=10110 | bb2=zzzz c=1 gseen=zz1zz
+3 foe=1 fv=01001 goe=0 gv=00000 ae=0 av=0 | a=0 bb=1001 fseen=01001 | bb2=zzzz c=1 gseen=zz1zz
+4 foe=1 fv=01001 goe=0 gv=00000 ae=1 av=1 | a=x bb=1001 fseen=x1001 | bb2=zzzz c=1 gseen=zz1zz
+5 foe=0 fv=01001 goe=0 gv=00000 ae=1 av=1 | a=1 bb=z1zz fseen=1z1zz | bb2=zzzz c=1 gseen=zz1zz
+6 foe=0 fv=01001 goe=1 gv=10011 ae=1 av=1 | a=1 bb=z1zz fseen=1z1zz | bb2=1110 c=0 gseen=10011
+7 foe=0 fv=01001 goe=1 gv=01100 ae=1 av=1 | a=1 bb=z1zz fseen=1z1zz | bb2=0001 c=1 gseen=01100
+8 foe=0 fv=01001 goe=0 gv=01100 ae=1 av=1 | a=1 bb=z1zz fseen=1z1zz | bb2=zzzz c=1 gseen=zz1zz
+top.v:49: $finish called at 9 (1ns)

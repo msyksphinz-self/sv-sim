@@ -1,0 +1,21 @@
+1 (1) sa=1 chain=11111
+2 (1) sa=0 chain=00000
+3 (1) sa=z chain=zzzzz
+4 (1) sa=x chain=xxxxx
+5 (2) rtran:1x tran:11 rtran_pull:1x tran_pull:11
+6 (2) W4=xxx W5=011 W12=0x
+7 (3) ctl=0 dl=1 dr=0 tranif1=10 tranif0=11 rtranif1=10 rtranif0=1x
+8 (3) ctl=1 dl=1 dr=0 tranif1=11 tranif0=10 rtranif1=11 rtranif0=10
+9 (3) ctl=1 dl=0 dr=1 tranif1=00 tranif0=01 rtranif1=00 rtranif0=00
+10 (3) ctl=0 dl=0 dr=1 tranif1=01 tranif0=00 rtranif1=01 rtranif0=00
+11 (3) ctl=0 dl=z dr=1 tranif1=z1 tranif0=11 rtranif1=z1 rtranif0=00
+12 (4) ex=0 ey=0 bx=z by=z
+13 (4) ex=1 ey=0 bx=1 by=1
+14 (4) ex=0 ey=1 bx=0 by=0
+15 (4) ex=1 ey=1 bx=x by=x
+16 (4) ex=1 ey=1 bx=0 by=0
+17 (5) sel=0 m0=0 m1=1 mo=0
+18 (5) sel=1 m0=0 m1=1 mo=1
+19 (5) sel=1 m0=0 m1=0 mo=0
+20 (5) sel=0 m0=1 m1=0 mo=1
+top.v:99: $finish called at 21 (1ns)

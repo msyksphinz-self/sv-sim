@@ -1,0 +1,26 @@
+1 a=0 b=0 wand=0 wor=0 triand=0 trior=0 wire=0 tri=0
+2 a=0 b=1 wand=0 wor=1 triand=0 trior=1 wire=x tri=x
+3 a=0 b=x wand=0 wor=x triand=0 trior=x wire=x tri=x
+4 a=0 b=z wand=0 wor=0 triand=0 trior=0 wire=0 tri=0
+5 a=1 b=0 wand=0 wor=1 triand=0 trior=1 wire=x tri=x
+6 a=1 b=1 wand=1 wor=1 triand=1 trior=1 wire=1 tri=1
+7 a=1 b=x wand=x wor=1 triand=x trior=1 wire=x tri=x
+8 a=1 b=z wand=1 wor=1 triand=1 trior=1 wire=1 tri=1
+9 a=x b=0 wand=0 wor=x triand=0 trior=x wire=x tri=x
+10 a=x b=1 wand=x wor=1 triand=x trior=1 wire=x tri=x
+11 a=x b=x wand=x wor=x triand=x trior=x wire=x tri=x
+12 a=x b=z wand=x wor=x triand=x trior=x wire=x tri=x
+13 a=z b=0 wand=0 wor=0 triand=0 trior=0 wire=0 tri=0
+14 a=z b=1 wand=1 wor=1 triand=1 trior=1 wire=1 tri=1
+15 a=z b=x wand=x wor=x triand=x trior=x wire=x tri=x
+16 a=z b=z wand=z wor=z triand=z trior=z wire=z tri=z
+17 va=1010 vb=1111 wand=1000 wor=1111
+18 va=1x0z vb=zz11 wand=1x00 wor=1x11
+19 va=zzzz vb=zzzz wand=1100 wor=0011
+20 va=xxxx vb=0101 wand=0x00 wor=x111
+21 g=110 gwo=1 gwa=1
+22 g=011 gwo=1 gwa=1
+23 g=000 gwo=0 gwa=0
+24 g=1x0 gwo=x gwa=x
+25 strength ws_a=0 ws_o=1 ws_b=0 ws_c=1
+top.v:78: $finish called at 26 (1ns)

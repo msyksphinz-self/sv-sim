@@ -1,0 +1,27 @@
+1 init w=0 w4=0 r4=5 ga=0 o1=0 o2=1
+2 A w=1
+4 B w=1
+5 C w=0
+7 D r4=3
+8 E r4=3
+9 F r4=9
+10 G w4=1010
+11 H w4=0110
+12 I w=0
+13 J w=1
+14 K w=0
+16 L w=1
+17 M w=0
+18 N w=x
+19 O w=z
+20 P w=0
+21 Q o1=1 u1.n=1 o2=1 u2.n=1
+22 R o1=1 o2=0
+23 S o1=0 o2=0
+24 T o1=0 o2=1
+26 U r1=1
+27 V r1=1
+29 W r1=0
+30 X ga=0
+31 Y ga=1
+top.v:107: $finish called at 32 (1ns)

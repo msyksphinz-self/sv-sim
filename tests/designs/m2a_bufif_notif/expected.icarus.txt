@@ -1,0 +1,25 @@
+1 d=0 c=0 bufif1=z bufif0=0 notif1=z notif0=1
+2 d=0 c=1 bufif1=0 bufif0=z notif1=1 notif0=z
+3 d=0 c=x bufif1=x bufif0=x notif1=x notif0=x
+4 d=0 c=z bufif1=x bufif0=x notif1=x notif0=x
+5 d=1 c=0 bufif1=z bufif0=1 notif1=z notif0=0
+6 d=1 c=1 bufif1=1 bufif0=z notif1=0 notif0=z
+7 d=1 c=x bufif1=x bufif0=x notif1=x notif0=x
+8 d=1 c=z bufif1=x bufif0=x notif1=x notif0=x
+9 d=x c=0 bufif1=z bufif0=x notif1=z notif0=x
+10 d=x c=1 bufif1=x bufif0=z notif1=x notif0=z
+11 d=x c=x bufif1=x bufif0=x notif1=x notif0=x
+12 d=x c=z bufif1=x bufif0=x notif1=x notif0=x
+13 d=z c=0 bufif1=z bufif0=x notif1=z notif0=x
+14 d=z c=1 bufif1=x bufif0=z notif1=x notif0=z
+15 d=z c=x bufif1=x bufif0=x notif1=x notif0=x
+16 d=z c=z bufif1=x bufif0=x notif1=x notif0=x
+17 two: a=0/1 b=1/0 two=0 ws=0
+18 two: a=0/1 b=1/1 two=x ws=1
+19 two: a=0/1 b=0/1 two=0 ws=0
+20 two: a=1/0 b=0/1 two=0 ws=0
+21 two: a=1/0 b=0/0 two=z ws=z
+22 mux sel=0 m0=0 m1=1 mux=0
+23 mux sel=1 m0=0 m1=1 mux=1
+24 mux sel=x m0=1 m1=1 mux=x
+top.v:71: $finish called at 25 (1ns)

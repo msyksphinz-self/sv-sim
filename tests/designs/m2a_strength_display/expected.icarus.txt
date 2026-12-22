@@ -1,0 +1,18 @@
+1 r=St1
+2 r=St0
+3 r=HiZ
+4 r=StX
+5 wu=z HiZ s0=0 Su0 s1=1 Su1 t0=0 Pu0 t1=1 Pu1
+6 pu=1 Pu1 pd=0 Pu0 we0=0 We0 pl1=1 Pu1 su0=0 Su0 st1=1 St1
+7 c_ps=0 St0 c_pp=x PuX c_ss=x StX c_wp=0 Pu0 c_su=1 Su1
+8 ga=1 gb=1 g_and=1 Pu1 g_buf=1 We1
+9 ga=0 gb=0 g_and=0 We0 g_buf=0 Pu0
+10 mc=1 mos=1 Pu1
+11 mc=0 mos=z HiZ
+12 d=1 ctl=1 | b1=1 St1 n1=0 St0
+13 d=0 ctl=1 | b1=0 St0 n1=1 St1
+14 d=0 ctl=0 | b1=z HiZ n1=z HiZ
+15 d=1 ctl=x | b1=x StH n1=x StX
+16 d=0 ctl=x | b1=x StL n1=x StX
+17 d=0 ctl=z | b1=x StL n1=x StX
+top.v:74: $finish called at 18 (1ns)
