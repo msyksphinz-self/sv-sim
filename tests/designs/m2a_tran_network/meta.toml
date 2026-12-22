@@ -4,5 +4,3 @@
 top = "top"
 description = "bidirectional switch networks with %b: tran/rtran chain, resistive reduction visible as values (rtran vs tran against pull/weak drivers, W-4/W-5/W-12), tranif0/tranif1/rtranif0/rtranif1 with control 0/1, direction reversal, pass-transistor mux"
 covers = ["m2a-req-8", "tran", "rtran", "tranif0", "tranif1", "rtranif0", "rtranif1", "resistive-switch", "pullup", "pulldown"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

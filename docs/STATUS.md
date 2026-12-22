@@ -117,7 +117,8 @@
 | M2-T14b-1 | mirgen (M2a 2) のスイッチ網以外: `inout`・別名、ゲート、force/assign、`%v` の引数。T11b と並行 | implementer | done |
 | M2-T14b-1 レビュー | `inout`・ゲート・force のコードレビュー | code-reviewer | done |
 | M2-T16a | `%v` の書式化、遅延の選択、`inout` の既定値の検査 | implementer | done |
-| M2-T14b-2 | mirgen のスイッチ網の構築。T11b と T14b-1 の後 | implementer | doing |
+| M2-T14b-2 | mirgen のスイッチ網の構築。T11b と T14b-1 の後 | implementer | done |
+| M2-T14b-2 レビュー | スイッチ網の構築のコードレビュー | code-reviewer | doing |
 | M2-T14b-1-fix | レビューの minor: force の印付けの二次 (単位ごとに 1 回)、連結の中の暗黙のネット (§6.10)、乱数の照合をテストに。T14b-2 の後 | implementer | todo |
 | M2-T14a-slot レビュー | T14a-fix・T12-fix・T14a-slot のコードレビュー | code-reviewer | done |
 | M2-T11c | gate_sens・gate_strength_sens を (信号, ビット範囲) 単位にする (性能)。T14b-2 と T11b-fix の後、**M2a の受け入れの前** | implementer | todo |
@@ -350,6 +351,7 @@
 | 2026-12-22 | M2-T14b-1 のレビュー | 承認 (blocker 0、major 0、minor 4)。乱数の値 12,134 設計・時刻付き 3,605 設計で不一致 0。minor は T14b-1-fix へ。幅の違う接続を通る強度 (MOS で 4 値の違いになる) は V-89/V-117 の確認項目に足す (T20b) | マネージャ |
 | 2026-12-22 | M2-T16a | 取り込み。`%v`、`--delays`/`+mindelays` 等、`inout` の既定値の誤り (SM0035)、定数関数の遅延。m2a_strength_display・m2a_trireg_strength が動く。**`%v` の 1 側だけの範囲は強い方を先に書く (`631`、Icarus と同じ。旧 `361`)** に変更 (Q-8)。ベクタの区切りは空白のまま V-80 で確かめる (ivtest の multi_bit_strength は食い違いのまま)。m2a_strength_ambiguous の期待 10 行目は Icarus の値が残っていた誤り (`rnmos` 系の減衰、§28.14) なので直した。ivtest の always3.1.3A〜H・J は既存の `ICARUS:INFLOOP` と同じ理由なので既知の差に登録 (Skipped)。変数の添字の `%v` は strong と出る (計画どおり、要改善) | マネージャ |
 | 2026-12-22 | M2-T11b のレビュー | 修正後承認 (blocker 0、major 1、minor 5)。独立に書いた計算と 60 万網で一致、参照モデルの共有部分も正しいと判断。**決定**: (1) ゲートを通る帰還 (両側が同じ値から保持に入る SRAM セル) が fifo で RT0002 → 同じ区切りの再実行が 64 回を超えた網だけ Active の先頭に入れる。(2) `Rail` の検査でゲートの強度も見る。(3) 総当たりの費用を作業量に足す。(4) 減衰の瞬間の余分な x を消す。(5) 共有で電荷が戻った trireg の減衰の起点は計画のまま V-84 に足す。(6) ベクタ 1 本に部分やゲートが N 個あると N² (12,288 個で 87〜207 ms/回) → 業務の設計で起こりうる形なので、**T11c を M2a の受け入れの前に行う** | マネージャ |
+| 2026-12-22 | M2-T14b-2 | 取り込み。双方向スイッチが Verilog から動く。乱数の Verilog 65 万照合で参照モデルと不一致 0、予想 (Icarus の前に書いた pred) と 21 本全行一致。**設計集 87 本の `svsim_pending` が 0 になった** (Icarus と一致 59、既知の差 28)。CMOS インバータ 1 万段 0.31 秒、SRAM 64×64 0.86 秒。ivtest AsExpected 1277 / Unexpected 110 / Undetermined 382、sv-tests 210 / 0 / 818。ivtest の M2a 部分集合は 175/272 (64.3%)。残りの主な理由: インスタンス・ゲートの配列 30 (M2b)、specify・SDF (対象外) 約 25、INFLOOP 9、V-123 の Icarus 独自の受け入れ 11、`$countdrivers` 5、定数でない遅延 6、遅延付き tranif 3 → 受け入れ基準の 70% は、対象外を除いた分母で test-runner が判定する。**要確認**: `wire vdd=1; wire gnd=0;` で電源を書いた CMOS の鎖は、強さが同じ衝突で x が自分を保ち、2 段以上で x のまま (§4.9.1 の定義どおり。`supply` なら動く)。V-132 として VCS で確かめる。pr1833024 (スカラへのビット選択を誤りにしていない、§11.5.1) は T14b-1-fix で直す | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |

@@ -1,0 +1,19 @@
+1 B sn=1 rn=1 q=x qb=x m1=x m2=x
+1 V sn=1 rn=1 q=StX qb=StX m1=StX m2=StX
+2 B sn=0 rn=1 q=1 qb=x m1=x m2=x
+2 V sn=0 rn=1 q=St1 qb=StX m1=StL m2=StX
+3 B sn=1 rn=1 q=x qb=0 m1=x m2=0
+3 V sn=1 rn=1 q=StX qb=St0 m1=StX m2=St0
+4 B sn=1 rn=0 q=1 qb=1 m1=1 m2=x
+4 V sn=1 rn=0 q=St1 qb=St1 m1=St1 m2=StL
+5 B sn=1 rn=1 q=0 qb=0 m1=0 m2=0
+5 V sn=1 rn=1 q=St0 qb=St0 m1=St0 m2=St0
+6 B sn=0 rn=1 q=1 qb=1 m1=z m2=1
+6 V sn=0 rn=1 q=St1 qb=St1 m1=HiZ m2=St1
+7 B sn=0 rn=0 q=1 qb=1 m1=0 m2=0
+7 V sn=0 rn=0 q=St1 qb=St1 m1=St0 m2=St0
+8 B sn=0 rn=1 q=1 qb=0 m1=0 m2=0
+8 V sn=0 rn=1 q=St1 qb=St0 m1=St0 m2=St0
+9 B sn=1 rn=1 q=1 qb=0 m1=1 m2=0
+9 V sn=1 rn=1 q=St1 qb=St0 m1=St1 m2=St0
+top.v:38: $finish called at 10 (1ns)

@@ -1,0 +1,23 @@
+1 B d=1 en=1 s=1 qb=0 s2=z q2b=z
+1 V d=1 en=1 s=St1 qb=St0 s2=HiZ q2b=HiZ
+2 B d=1 en=0 s=1 qb=0 s2=z q2b=z
+2 V d=1 en=0 s=St1 qb=St0 s2=HiZ q2b=HiZ
+3 B d=0 en=0 s=1 qb=0 s2=z q2b=z
+3 V d=0 en=0 s=St1 qb=St0 s2=HiZ q2b=HiZ
+4 B d=0 en=1 s=0 qb=1 s2=z q2b=z
+4 V d=0 en=1 s=St0 qb=St1 s2=HiZ q2b=HiZ
+5 B d=1 en=1 s=1 qb=0 s2=z q2b=z
+5 V d=1 en=1 s=St1 qb=St0 s2=HiZ q2b=HiZ
+6 B d=0 en=1 s=0 qb=1 s2=z q2b=z
+6 V d=0 en=1 s=St0 qb=St1 s2=HiZ q2b=HiZ
+7 B d=0 en=0 s=0 qb=1 s2=z q2b=z
+7 V d=0 en=0 s=St0 qb=St1 s2=HiZ q2b=HiZ
+8 B d=1 en=0 s=0 qb=1 s2=z q2b=z
+8 V d=1 en=0 s=St0 qb=St1 s2=HiZ q2b=HiZ
+9 B d=1 en=x s=x qb=x s2=z q2b=z
+9 V d=1 en=x s=StX qb=StX s2=HiZ q2b=HiZ
+10 B d=1 en=1 s=1 qb=0 s2=z q2b=z
+10 V d=1 en=1 s=St1 qb=St0 s2=HiZ q2b=HiZ
+11 B d=1 en=0 s=1 qb=0 s2=z q2b=z
+11 V d=1 en=0 s=St1 qb=St0 s2=HiZ q2b=HiZ
+top.v:48: $finish called at 12 (1ns)

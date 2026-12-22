@@ -3,5 +3,3 @@
 top = "top"
 description = "pass-gate multiplexers: 2:1 with complementary transmission gates including an unknown select (equal and different inputs), and a 4:1 tranif1 tree"
 covers = ["m2a-req-8", "tranif0", "tranif1", "pass-transistor-mux", "format-v"]
-# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
-svsim_pending = "M2a"

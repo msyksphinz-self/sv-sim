@@ -113,21 +113,19 @@ fn bidirectional_mismatched_ports_are_guarded() {
     g.assert_verified();
 }
 
-/// 双方向のスイッチはまだ止める (§28.8。M2-T14b の残り)。
+/// 幅の違う接続の書き込み先に双方向のスイッチが付いていれば、相手の側にも値が伝わるはずなので止める (§23.3.3、§28.8)。
+/// もとの側のスイッチは、解いた値が連続代入で伝わるので止めない。
 #[test]
-fn bidirectional_switches_are_guarded() {
-    for sw in [
-        "tran (a, b)",
-        "rtran (a, b)",
-        "tranif0 (a, b, c)",
-        "tranif1 (a, b, c)",
-        "rtranif0 (a, b, c)",
-        "rtranif1 (a, b, c)",
-    ] {
-        let g = gen_src(&format!("module top; wire a, b, c; {sw}; endmodule\n"));
-        assert!(g.gen_.is_none(), "{sw}");
-        assert_eq!(errors(&g.gen_diags), ["UN0499"], "{sw}\n{}", g.dump());
-    }
+fn switches_across_mismatched_ports() {
+    let m = "module c(input [1:0] i, input e); supply1 s; tranif1 (i[0], s, e); endmodule\n";
+    let top = |t: &str| gen_src(&format!("{m}module top; wire a, b, e; {t} endmodule\n"));
+    assert_eq!(errors(&top("c u(a, e);").gen_diags), ["UN0499"]);
+    let g = gen_src(
+        "module c(input [1:0] i); endmodule\n\
+         module top; wire a, b; tran (a, b); c u(a); endmodule\n",
+    );
+    assert!(errors(&g.gen_diags).is_empty(), "{}", g.dump());
+    g.assert_verified();
 }
 
 /// 幅の違う接続の書き込み先への `force` は、ポートの強制 (§23.3.3) なら相手にも見えるはずなので止める。もとの側への

@@ -1,8 +1,8 @@
 # M2-T11b-icarus。tranif の NAND の SR ラッチで S と R を同時に戻す (ベクタの書き方。plan-review の R9-1、E-5)。0 遅延で発振して止まらない可能性がある。
-# 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
+# Icarus の期待出力は無い (known_diff_reason)。expected.svsim.txt は実装前の予想 (T11b-icarus) と一致を確かめた。
 top = "top"
 description = "tranif NAND SR latch (the two bits of one vector) with set and reset released at the same time: only whether the outputs settle to opposite values is shown; may oscillate in zero time"
 covers = ["m2a-req-8", "tranif0", "tranif1", "supply0", "supply1", "zero-delay-feedback"]
 timeout_sec = 5
-# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
-svsim_pending = "M2a"
+known_diff = ["ICARUS:SWITCH_LOOP"]
+known_diff_reason = "Icarus 12 は 0 遅延で発振して止まらない (制限時間。Icarus の期待出力なし)。sv-sim は落ち着く (計画 §4.9.5 の R9-1 の順の解き直し)"

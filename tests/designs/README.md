@@ -87,6 +87,14 @@ order_dependent_reason = "..."       # order_dependent = true のとき必須
 | `m2a_strength_display` | `ICARUS:NOTIF_STRENGTH` | 制御 x の `notif1` の `%v`: Icarus `StX`、Table 28-5 と sv-sim は `StL`/`StH` |
 | `m2a_inertial_delay` | `V-99` | x を含む値へのベクタの遅延: Icarus は fall (133)、sv-sim は rise (132) |
 | `m2a_strength_ambiguous` | `V-80`、`V-114`、`ICARUS:RMOS_STRENGTH` | StL + Pu0 + WeH: Icarus `63X` (値 x)、sv-sim `650` (値 0)。ベクタの `%v` の区切り。`rnmos`/`rpmos`/`rcmos` の強度を Icarus が下げない (§28.14) |
+| `m2a_switch_inv_chain` | `ICARUS:SWITCH_STALE_CTL`、`V-128` | Icarus は、制御が同じ網のスカラの節点のとき 1 段前の値を使うと見られる |
+| `m2a_switch_cross_scalar`、`m2a_switch_sr_latch`、`m2a_switch_osc_inv_scalar`、`m2a_switch_osc_nand_scalar`、`m2a_switch_osc_sram` | `ICARUS:SWITCH_STALE_CTL` | 同上 (cross_scalar はベクタで書いた cross_vector が Icarus とも一致。ほかは推定) |
+| `m2a_switch_osc_inv_vector`、`m2a_switch_osc_nand_vector` | `ICARUS:SWITCH_LOOP` | Icarus が 0 遅延で止まらない (期待出力なし) |
+| `m2a_switch_bitline`、`m2a_switch_tgate_latch` | `ICARUS:SWITCH_NOT_Z` | Icarus で `not` の出力が z になる (§28.4 では出ない。原因は未調査) |
+| `m2a_switch_wired` | `ICARUS:SWITCH_WIRED`、`V-130` | Icarus は網の中の `wand`/`wor` を区別しないと見られる |
+| `m2a_switch_ctl_x` | `V-87` | 制御 x/z の c3: Icarus `65X`、sv-sim `650` |
+| `m2a_switch_trireg_precharge` | `ICARUS:TRIREG`、`V-85` | Icarus 12 が `trireg` に未対応 (期待出力なし) |
+| `m2a_switch_trireg_share` | `ICARUS:TRIREG`、`V-85`、`V-129` | 同上 |
 | `m2a_wired_logic` | `V-82` | 強度の違うドライバの wand/wor: Icarus は強度を見ずに AND/OR、sv-sim は強い方が勝つ (時刻 25) |
 
 `ICARUS:` の ID があり `expected.icarus.txt` が無い設計は、Icarus がコンパイルできなくても `icarus-golden` を失敗にしません。

@@ -3,5 +3,3 @@
 top = "top"
 description = "strength reduction through several rtran stages: full reduction ladder, a losing value that would tie again after the next reduction, a small-strength plateau between two drivers, and rtran loops that must not keep an old value"
 covers = ["m2a-req-8", "tran", "rtran", "resistive-switch", "drive-strength", "format-v"]
-# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
-svsim_pending = "M2a"

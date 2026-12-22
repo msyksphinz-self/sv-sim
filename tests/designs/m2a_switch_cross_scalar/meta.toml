@@ -1,7 +1,8 @@
 # M2-T11b-icarus。たすき掛けのインバータ、スカラの書き方 (plan-review の R9-1)。旧定義では書き込みの後も qb が x のまま。
+# expected.svsim.txt は実装前の予想 (T11b-icarus) と一致を確かめた。
 # 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
 top = "top"
 description = "cross-coupled tranif inverters sharing the rails, written with two scalar wires: start from x, write with a supply-strength driver, hold, then an equal-strength write that leaves x"
 covers = ["m2a-req-8", "tranif0", "tranif1", "supply0", "supply1", "bufif1", "format-v"]
-# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
-svsim_pending = "M2a"
+known_diff = ["ICARUS:SWITCH_STALE_CTL"]
+known_diff_reason = "Icarus 12 は、スイッチの制御が同じ網のスカラの節点のとき 1 段前の値を使うと見られる (T11b-icarus。同じ回路をベクタで書いた m2a_switch_cross_vector は Icarus も sv-sim と全行一致)"

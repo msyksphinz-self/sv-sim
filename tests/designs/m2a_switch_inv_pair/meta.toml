@@ -3,5 +3,3 @@
 top = "top"
 description = "two CMOS inverters made of tranif0/tranif1 sharing the same supply1/supply0 rails, all 16 input combinations of 0/1/x/z; an unknown input of one inverter must not disturb the other"
 covers = ["m2a-req-8", "tranif0", "tranif1", "supply0", "supply1", "format-v"]
-# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
-svsim_pending = "M2a"

@@ -3,5 +3,3 @@
 top = "top"
 description = "tran networks through supply rails: a value that loses at a supply node must not reach the far side; rail between tran/rtran/tranif1 with control 0/1/x, and an ordinary wire with a supply-strength driver"
 covers = ["m2a-req-8", "tran", "rtran", "tranif1", "supply0", "supply1", "format-v"]
-# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
-svsim_pending = "M2a"

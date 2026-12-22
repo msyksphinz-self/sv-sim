@@ -17,6 +17,10 @@
 //! 全体で決まるので、遅延があれば、メンバが隣り合う組を 1 つの単位にまとめる (タップは枠の駆動するビットだけに
 //! 掛かるので、解決の結果は変わらない)。静的な別名で分かれたビットはまとまらない [要VCS確認 V-99]。
 //!
+//! # 双方向のスイッチの端子 (M2-T14b)
+//! `tran` 系の端子 ([`DriverKind::Switch`]) の付くビットも単位にする (§4.2 の 5)。値は網 (`switches.rs`) を通って
+//! 来るので、枠もタップも持たず ([`Judged::slotted`] は偽)、解き方だけを `ResMode::Strength` にする。
+//!
 //! # 枠の幅 (M2-T14a-slot)
 //! 枠は、そのドライバが駆動するビットの範囲だけを持つ (ネットの全幅にすると、1 本のバスを N 個のドライバが分けて
 //! 駆動する設計のメモリが O(N²) になる)。ドライバは左辺値の葉 (かゲートの端子) ごとに 1 個で、葉の選択は定数の
@@ -146,6 +150,11 @@ pub fn continuous(d: &Driver) -> bool {
     !matches!(d.kind, DriverKind::Proc(_) | DriverKind::Subr(_))
 }
 
+/// 双方向のスイッチの端子か (駆動する値を自分では持たない)。
+pub fn is_switch(d: &Driver) -> bool {
+    matches!(d.kind, DriverKind::Switch { .. })
+}
+
 /// 組ごとに §4.2 の条件を調べる。
 pub fn judge(elab: &ElabDesign) -> Judged {
     let t = &elab.drivers;
@@ -166,13 +175,14 @@ pub fn judge(elab: &ElabDesign) -> Judged {
             || ds.iter().any(|d| !plain_driver(elab, &t.drivers[d.driver as usize])) // 3
             || class_delay(elab, c).0.is_some() // 4
             || ms.len() >= 2 // 5 (静的な別名)
+            || ds.iter().any(|d| is_switch(&t.drivers[d.driver as usize])) // 5 (スイッチの端子)
             || ms.iter().any(|m| forced.contains(&(m.inst, m.decl))); // 6
         if ms.iter().any(|m| forced.contains(&(m.inst, m.decl))) {
             closed.extend(ms.iter().map(|m| (m.inst, m.decl)));
         }
         if units[k] {
             for d in ds {
-                slotted[d.driver as usize] = true;
+                slotted[d.driver as usize] = !is_switch(&t.drivers[d.driver as usize]);
             }
         }
     }
@@ -412,6 +422,8 @@ struct Proto {
     taps: Vec<ProtoTap>,
     delay: Option<DelaySpec>,
     decay: Option<u64>,
+    /// 双方向のスイッチの端子になっているビットがある。
+    switched: bool,
 }
 
 /// 作りかけのタップ: 対象のビット `[net_lo, net_lo + width)` を駆動するドライバの、単位のビット
@@ -460,7 +472,7 @@ pub struct Sink<'a> {
 /// [`build`] の結果。
 #[derive(Debug, Default)]
 pub struct Built {
-    /// ネットの表 (ゲートと網は空)。
+    /// ネットの表 ([`build`] の時点ではゲートと網は空)。
     pub table: NetTable,
     /// ドライバ (`DriverTable::drivers` の添字) → 枠。
     pub slot_of: HashMap<u32, DrvSlotId>,
@@ -671,7 +683,10 @@ fn protos(elab: &ElabDesign, j: &Judged, out: &mut Sink<'_>) -> Option<Vec<Proto
             unit_lo: 0,
             width: c.width,
         };
-        let taps: Vec<ProtoTap> = tab.drivers_of_class(c).iter().map(tap).collect();
+        let is_sw = |d: &&svsim_elab::ClassDriver| is_switch(&tab.drivers[d.driver as usize]);
+        let ds = tab.drivers_of_class(c);
+        let taps: Vec<ProtoTap> = ds.iter().filter(|d| !is_sw(d)).map(tap).collect();
+        let switched = ds.iter().any(|d| is_sw(&d));
         let first = ms[0];
         let ty = elab.spec_of(first.inst).typed.decl_type(first.decl);
         if first.elem.is_none() && !ty.unpacked.is_empty() {
@@ -696,6 +711,7 @@ fn protos(elab: &ElabDesign, j: &Judged, out: &mut Sink<'_>) -> Option<Vec<Proto
                     taps: Vec::new(),
                     delay,
                     decay,
+                    switched,
                 });
             }
         } else if let Some(p) = v.last_mut()
@@ -718,6 +734,7 @@ fn protos(elab: &ElabDesign, j: &Judged, out: &mut Sink<'_>) -> Option<Vec<Proto
             p.taps
                 .extend(taps.into_iter().map(|t| ProtoTap { unit_lo, ..t }));
             p.width += c.width;
+            p.switched |= switched;
         } else {
             v.push(Proto {
                 class: Some(k as u32),
@@ -726,6 +743,7 @@ fn protos(elab: &ElabDesign, j: &Judged, out: &mut Sink<'_>) -> Option<Vec<Proto
                 taps,
                 delay,
                 decay,
+                switched,
             });
         }
         if v.len() as u64 > MAX_UNITS {
@@ -757,6 +775,7 @@ fn protos(elab: &ElabDesign, j: &Judged, out: &mut Sink<'_>) -> Option<Vec<Proto
                 }],
                 delay: None,
                 decay: None,
+                switched: false,
             });
         }
     }
@@ -789,6 +808,7 @@ fn res_mode(elab: &ElabDesign, j: &Judged, kind: ResKind, p: &Proto) -> ResMode 
         .map_or(Strength::Strong, |d| d.strength.s0);
     let same = ds.all(|d| !strength_format(elab, d) && d.strength == DriveStrength::uniform(s));
     if always
+        || p.switched // 網の単位は強度の面を持つ (§4.9)
         || !same
         || (pulled && s < Strength::Strong)
         // 予約中の値と今の値の強度を 4 値から求められない (M2-T10 のレビューの決定 (2))。

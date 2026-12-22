@@ -1,0 +1,9 @@
+1 B e=1 on=0 t1=1 t2=0 w=0 u1=1 u2=0
+1 V e=1 on=0 t1=St1 t2=St0 w=Pu0 u1=St1 u2=St0
+2 B e=0 on=0 t1=1 t2=0 w=0 u1=1 u2=0
+2 V e=0 on=0 t1=Me1 t2=Sm0 w=Sm0 u1=Me1 u2=Me0
+3 B e=0 on=1 t1=1 t2=1 w=1 u1=x u2=x
+3 V e=0 on=1 t1=Me1 t2=Me1 w=Sm1 u1=MeX u2=MeX
+4 B e=0 on=0 t1=1 t2=1 w=1 u1=x u2=x
+4 V e=0 on=0 t1=Me1 t2=Sm1 w=Sm1 u1=MeX u2=MeX
+$finish called at 5 (top.v:31)

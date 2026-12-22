@@ -1,7 +1,8 @@
 # M2-T11b-icarus。インバータの 3 段の鎖 (plan §4.9.7 の B-1e、V-128)。旧定義では xxx に固着する。
+# expected.svsim.txt は実装前の予想 (T11b-icarus) と一致を確かめた。
 # 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
 top = "top"
 description = "three-stage chain of tranif CMOS inverters sharing the rails: starts from x, must resolve to known values once the input is known"
 covers = ["m2a-req-8", "tranif0", "tranif1", "supply0", "supply1", "format-v"]
-# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
-svsim_pending = "M2a"
+known_diff = ["ICARUS:SWITCH_STALE_CTL", "V-128"]
+known_diff_reason = "Icarus 12 は、スイッチの制御が同じ網のスカラの節点のとき 1 段前の値を使うと見られる (T11b-icarus。この仮説で 10 値が説明できる)。sv-sim は計画 §4.9.1 の定義どおり各段が反転する"

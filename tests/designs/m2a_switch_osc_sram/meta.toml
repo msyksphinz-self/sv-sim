@@ -1,8 +1,9 @@
 # M2-T11b-icarus。SRAM セルの両側に 0 を書いて閉じる (等化トランジスタつき。plan-review の R9-1、E-5)。0 遅延で発振して止まらない可能性がある。
+# expected.svsim.txt は実装前の予想 (T11b-icarus) と一致を確かめた。
 # 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
 top = "top"
 description = "6T SRAM cell with an equalizer between the bit lines: both sides are written 0 and the word line is closed; only whether the cell settles to opposite values is shown; may oscillate in zero time"
 covers = ["m2a-req-8", "tranif0", "tranif1", "rtranif0", "rtranif1", "sram", "zero-delay-feedback"]
 timeout_sec = 5
-# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
-svsim_pending = "M2a"
+known_diff = ["ICARUS:SWITCH_STALE_CTL"]
+known_diff_reason = "Icarus 12 は、スイッチの制御が同じ網のスカラの節点のとき 1 段前の値を使うと見られる (T11b-icarus。原因は推定)。sv-sim のセルは反対の値に落ち着く"

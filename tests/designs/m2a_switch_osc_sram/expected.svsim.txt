@@ -1,0 +1,5 @@
+1 both 0 q0=0 qb0=0
+2 closed differ=1
+4 written q0=1 qb0=0
+5 hold q0=1 qb0=0
+$finish called at 5 (top.v:31)

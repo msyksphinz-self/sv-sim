@@ -1,0 +1,23 @@
+1 B we=0 d=1 wl=0 bl=1 q=x qb=x
+1 V we=0 d=1 wl=0 bl=1 q=StX qb=StX
+2 B we=1 d=1 wl=0 bl=1 q=1 qb=0
+2 V we=1 d=1 wl=0 bl=1 q=Su1 qb=St0
+3 B we=0 d=1 wl=0 bl=1 q=1 qb=0
+3 V we=0 d=1 wl=0 bl=1 q=St1 qb=St0
+4 B we=0 d=0 wl=0 bl=1 q=1 qb=0
+4 V we=0 d=0 wl=0 bl=1 q=St1 qb=St0
+5 B we=1 d=0 wl=0 bl=1 q=0 qb=1
+5 V we=1 d=0 wl=0 bl=1 q=Su0 qb=St1
+6 B we=0 d=0 wl=0 bl=1 q=0 qb=1
+6 V we=0 d=0 wl=0 bl=1 q=St0 qb=St1
+7 B we=0 d=1 wl=0 bl=1 q=0 qb=1
+7 V we=0 d=1 wl=0 bl=1 q=St0 qb=St1
+8 B we=0 d=1 wl=1 bl=1 q=x qb=x
+8 V we=0 d=1 wl=1 bl=1 q=StX qb=StX
+9 B we=0 d=1 wl=0 bl=1 q=x qb=x
+9 V we=0 d=1 wl=0 bl=1 q=StX qb=StX
+10 B we=1 d=1 wl=0 bl=1 q=1 qb=0
+10 V we=1 d=1 wl=0 bl=1 q=Su1 qb=St0
+11 B we=0 d=1 wl=0 bl=1 q=1 qb=0
+11 V we=0 d=1 wl=0 bl=1 q=St1 qb=St0
+$finish called at 12 (top.v:42)

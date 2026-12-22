@@ -1,7 +1,8 @@
 # M2-T11b-icarus。tranif で組んだ NAND の SR ラッチ。両方を同時に戻す形は m2a_switch_osc_nand_* に分けた。旧定義では x が残る行がある。
+# expected.svsim.txt は実装前の予想 (T11b-icarus) と一致を確かめた。
 # 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
 top = "top"
 description = "SR latch built from two transistor-level (tranif) NAND gates with floating series nodes: set, hold, reset, hold, both active, then released one at a time"
 covers = ["m2a-req-8", "tranif0", "tranif1", "supply0", "supply1", "latch", "format-v"]
-# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
-svsim_pending = "M2a"
+known_diff = ["ICARUS:SWITCH_STALE_CTL"]
+known_diff_reason = "Icarus 12 は、スイッチの制御が同じ網のスカラの節点のとき 1 段前の値を使うと見られる (T11b-icarus。原因は推定)。sv-sim は計画 §4.9.1 の定義で書き込みと保持をする"

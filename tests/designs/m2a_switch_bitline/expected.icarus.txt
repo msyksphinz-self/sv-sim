@@ -1,0 +1,23 @@
+1 B pcb=1 wl=0 data=0 bl=z blb=z n=z
+1 V pcb=1 wl=0 data=0 bl=HiZ blb=HiZ n=HiZ
+2 B pcb=0 wl=0 data=0 bl=z blb=z n=z
+2 V pcb=0 wl=0 data=0 bl=HiZ blb=HiZ n=HiZ
+3 B pcb=1 wl=0 data=0 bl=z blb=z n=z
+3 V pcb=1 wl=0 data=0 bl=HiZ blb=HiZ n=HiZ
+4 B pcb=1 wl=1 data=0 bl=z blb=z n=z
+4 V pcb=1 wl=1 data=0 bl=HiZ blb=HiZ n=HiZ
+5 B pcb=1 wl=0 data=0 bl=z blb=z n=z
+5 V pcb=1 wl=0 data=0 bl=HiZ blb=HiZ n=HiZ
+6 B pcb=1 wl=0 data=1 bl=z blb=z n=0
+6 V pcb=1 wl=0 data=1 bl=HiZ blb=HiZ n=St0
+7 B pcb=1 wl=1 data=1 bl=z blb=z n=0
+7 V pcb=1 wl=1 data=1 bl=HiZ blb=HiZ n=St0
+8 B pcb=1 wl=0 data=1 bl=z blb=z n=0
+8 V pcb=1 wl=0 data=1 bl=HiZ blb=HiZ n=St0
+9 B pcb=1 wl=0 data=0 bl=z blb=z n=z
+9 V pcb=1 wl=0 data=0 bl=HiZ blb=HiZ n=HiZ
+10 B pcb=0 wl=0 data=0 bl=z blb=z n=z
+10 V pcb=0 wl=0 data=0 bl=HiZ blb=HiZ n=HiZ
+11 B pcb=1 wl=0 data=0 bl=z blb=z n=z
+11 V pcb=1 wl=0 data=0 bl=HiZ blb=HiZ n=HiZ
+top.v:37: $finish called at 12 (1ns)

@@ -1,0 +1,16 @@
+1 B c=0 1=10 2=1z0 3=000 4=111 5=11 6=1z
+1 V123 c=0 1=St1 Pu0 2=St1 HiZ We0 3=St0 St0 Pu0
+1 V456 c=0 4=St1 St1 St1 5=Pu1 Pu1 6=St1 HiZ
+2 B c=1 1=11 2=111 3=000 4=111 5=00 6=11
+2 V123 c=1 1=St1 St1 2=St1 St1 St1 3=St0 St0 St0
+2 V456 c=1 4=St1 St1 St1 5=St0 St0 6=St1 Pu1
+3 B c=x 1=1x 2=1xx 3=000 4=11x 5=xx 6=1x
+3 V123 c=x 1=St1 56X 2=St1 36X 36X 3=St0 St0 650
+3 V456 c=x 4=St1 St1 StH 5=65X 65X 6=St1 PuH
+4 B c=z 1=1x 2=1xx 3=000 4=11x 5=xx 6=1x
+4 V123 c=z 1=St1 56X 2=St1 36X 36X 3=St0 St0 650
+4 V456 c=z 4=St1 St1 StH 5=65X 65X 6=St1 PuH
+5 B c=0 1=10 2=1z0 3=000 4=111 5=11 6=1z
+5 V123 c=0 1=St1 Pu0 2=St1 HiZ We0 3=St0 St0 Pu0
+5 V456 c=0 4=St1 St1 St1 5=Pu1 Pu1 6=St1 HiZ
+$finish called at 6 (top.v:41)

@@ -1,0 +1,5 @@
+1 both on q=1 qb=1
+2 released differ=0
+3 reset q=1 qb=1
+4 hold q=0 qb=0
+top.v:32: $finish called at 4 (1ns)

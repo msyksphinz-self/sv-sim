@@ -637,6 +637,7 @@ dependencies = [
  "svsim-elab",
  "svsim-interp",
  "svsim-logic",
+ "svsim-logic-ref",
  "svsim-mir",
  "svsim-preproc",
  "svsim-runtime",

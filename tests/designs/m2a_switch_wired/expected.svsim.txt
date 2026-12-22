@@ -1,0 +1,15 @@
+1 B1 wand a=x m=0 b=0 c=0
+1 V1 wand a=StX m=St0 b=St0 c=St0
+1 B2 wor a=1 m=1 b=x c=1
+1 V2 wor a=St1 m=St1 b=StX c=St1
+1 B3 0-wand-wor-1 0011
+1 V3 0-wand-wor-1 St0 St0 St1 St1
+1 B4 1-wand-wor-0 xxxx
+1 V4 1-wand-wor-0 StX StX StX StX
+1 B5 a=x m=x b=x wand=0 x=x wand=x
+1 V5 a=StX m=StX b=StX wand=St0 x=StX wand=StX
+1 B6 a=x b=x wand=0
+1 V6 a=PuX b=PuX wand=We0
+1 B7 a=0 b=0 ref=0
+1 V7 a=St0 b=St0 ref=St0
+$finish called at 2 (top.v:59)

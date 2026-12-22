@@ -9,7 +9,8 @@
 //! - **入力** ([`PinSrc`]): 信号のビット (定数の選択、広い式の最下位ビット) は直接読む。定数は値ごとに 1 つの
 //!   隠れたネット、それ以外の式は端子ごとの隠れたネット ([`SignalKind::Hidden`]) と、それに書く連続代入
 //!   ([`crate::design::ProcSource::GateInput`]、局所番号の規則 (6)) にする。
-//! - `pullup`/`pulldown` は定数のドライバ (`nets.rs`)、`tran` 系は `switches.rs`。
+//! - `pullup`/`pulldown` は定数のドライバ (`nets.rs`)、`tran` 系は `switches.rs` (制御の端子は、ここの入力と同じ
+//!   [`pin_table`] に載せる)。
 //!
 //! [`SignalKind::Hidden`]: svsim_mir::SignalKind::Hidden
 
@@ -29,6 +30,7 @@ use svsim_sema::types::DeclType;
 use crate::layout::array_layout_of;
 use crate::nets::{Built, static_ticks};
 use crate::slots::ReadLeaf;
+use crate::switches::switch_kind;
 
 /// 表に載せる種類。`pullup`/`pulldown` と双方向のスイッチは `None`。
 pub fn gate_kind(k: GateType) -> Option<GateKind> {
@@ -302,8 +304,11 @@ pub fn build_sens(b: &mut Built, n_sigs: usize) {
     b.table.gate_strength_sens = csr(strong, n_sigs);
 }
 
-/// (鍵, 値) の組から CSR の表を作る。
-fn csr(mut v: Vec<(SignalId, GateId)>, n: usize) -> CsrTable<SignalId, GateId> {
+/// (信号, 値) の組から CSR の表を作る (`n` は全信号の数)。
+pub(crate) fn csr<V: Copy + Ord + Idx>(
+    mut v: Vec<(SignalId, V)>,
+    n: usize,
+) -> CsrTable<SignalId, V> {
     v.sort_unstable();
     v.dedup();
     let mut starts = Vec::with_capacity(n + 1);
@@ -316,7 +321,7 @@ fn csr(mut v: Vec<(SignalId, GateId)>, n: usize) -> CsrTable<SignalId, GateId> {
     CsrTable::from_raw(starts, v.into_iter().map(|x| x.1).collect())
 }
 
-/// 入力の端子のつなぎ方の表: `[gate][terminal]` (出力の端子は `None`)。
+/// 入力の端子 (双方向のスイッチの制御を含む) のつなぎ方の表: `[gate][terminal]` (それ以外の端子は `None`)。
 pub type PinTable = Vec<Vec<Option<PinSrc>>>;
 
 /// 特殊化の全ゲートの入力の端子を調べる。
@@ -325,7 +330,7 @@ pub fn pin_table(elab: &ElabDesign, sp: &Specialization) -> PinTable {
     m.gates
         .iter()
         .map(|g| {
-            let table = gate_kind(g.kind).is_some();
+            let table = gate_kind(g.kind).is_some() || switch_kind(g.kind).is_some();
             (0..g.terminals.len())
                 .map(|i| {
                     (table && is_input(g, i)).then(|| match sp.typed.root(g.terminals[i]) {

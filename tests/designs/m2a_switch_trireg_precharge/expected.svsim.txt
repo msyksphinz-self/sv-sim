@@ -1,0 +1,19 @@
+1 B pcb=0 wl=0 data=1 bl=1 n=0
+1 V pcb=0 wl=0 data=1 bl=St1 n=St0
+2 B pcb=1 wl=0 data=0 bl=1 n=0
+2 V pcb=1 wl=0 data=0 bl=Me1 n=Sm0
+3 B pcb=1 wl=1 data=0 bl=1 n=1
+3 V pcb=1 wl=1 data=0 bl=Me1 n=Me1
+4 B pcb=1 wl=0 data=0 bl=1 n=1
+4 V pcb=1 wl=0 data=0 bl=Me1 n=Sm1
+5 B pcb=1 wl=0 data=1 bl=1 n=0
+5 V pcb=1 wl=0 data=1 bl=Me1 n=St0
+6 B pcb=1 wl=1 data=1 bl=0 n=0
+6 V pcb=1 wl=1 data=1 bl=St0 n=St0
+7 B pcb=1 wl=1 data=0 bl=0 n=0
+7 V pcb=1 wl=1 data=0 bl=Me0 n=Me0
+8 B pcb=1 wl=0 data=0 bl=0 n=0
+8 V pcb=1 wl=0 data=0 bl=Me0 n=Sm0
+9 B pcb=0 wl=0 data=0 bl=1 n=0
+9 V pcb=0 wl=0 data=0 bl=St1 n=Sm0
+$finish called at 10 (top.v:34)

@@ -1,7 +1,7 @@
 # M2-T11b-icarus。Me1 -tranif1- Sm0 (trireg) -rtran- w (plan §4.9.7 の B-1f、V-129、V-85)。旧定義 (電荷の収束なし) ではオンのとき w が x。収束を入れた旧定義では新定義と同じになる。Icarus 12 は trireg に未対応 (m2a_trireg_hold) なので、コンパイルエラーになる見込み。その場合は m2a_trireg_hold と同じ扱い (known_diff = ICARUS:TRIREG) にする。
-# 期待出力 (expected.icarus.txt) は CI の icarus-designs の結果から取り込む (手で作らない)。
+# Icarus の期待出力は無い (known_diff_reason)。expected.svsim.txt は実装前の予想 (T11b-icarus) と一致を確かめた。
 top = "top"
 description = "charge sharing through switches: trireg (medium) holding 1 connected by tranif1 to trireg (small) holding 0, followed by an rtran to a wire; and two trireg of equal capacitance with opposite values"
 covers = ["m2a-req-8", "trireg", "charge-storage", "tranif1", "rtran", "format-v"]
-# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
-svsim_pending = "M2a"
+known_diff = ["ICARUS:TRIREG", "V-85", "V-129"]
+known_diff_reason = "Icarus 12 が trireg に未対応 (期待出力なし)。容量の違う trireg の電荷の共有と切った後の値は V-85、V-129 の暫定"

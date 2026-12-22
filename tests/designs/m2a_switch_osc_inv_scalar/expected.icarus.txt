@@ -1,0 +1,6 @@
+1 written q=1 qb=0
+2 both 0 q=0 qb=0
+3 released differ=0
+5 written q=0 qb=1
+6 hold q=0 qb=1
+top.v:32: $finish called at 6 (1ns)

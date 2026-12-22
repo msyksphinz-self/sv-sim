@@ -3,5 +3,3 @@
 top = "top"
 description = "cross-coupled tranif inverters sharing the rails, written with the two bits of one vector: start from x, write with a supply-strength driver, hold, then an equal-strength write that leaves x; plus a three-stage inverter chain on the bits of one vector"
 covers = ["m2a-req-8", "tranif0", "tranif1", "supply0", "supply1", "bufif1", "bit-select"]
-# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
-svsim_pending = "M2a"

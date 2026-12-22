@@ -1039,28 +1039,26 @@ pub fn generate_instances(
             }
         }
     }
-    gates::build(
-        elab,
-        &mut built,
-        |n| entry_of(&inst_slots, n).sig,
-        |iid, g, t| {
-            let sid = elab.insts[iid].spec;
-            let map = &maps[mir_spec(sid)];
-            let start = insts[iid].slots.start;
-            let sig = |s: LocalSigId| inst_slots[(start + s.as_u32()) as usize].sig;
-            match pin_tables[sid.index()][g as usize][t as usize] {
-                Some(PinSrc::Bit { leaf, elem, bit }) => {
-                    let s = leaf_slot(map, &elab.specs[sid], leaf)
-                        .expect("a signal read by a gate has a slot");
-                    (sig(s), elem, bit)
-                }
-                Some(PinSrc::Const(v)) => (const_nets[&(v as u8)].0, None, 0),
-                Some(PinSrc::Expr) => (sig(gate_slots[sid.index()][&(g, t)]), None, 0),
-                None => unreachable!("only input terminals are looked up"),
+    let input = |iid: InstId, g: u32, t: u32| {
+        let sid = elab.insts[iid].spec;
+        let map = &maps[mir_spec(sid)];
+        let start = insts[iid].slots.start;
+        let sig = |s: LocalSigId| inst_slots[(start + s.as_u32()) as usize].sig;
+        match pin_tables[sid.index()][g as usize][t as usize] {
+            Some(PinSrc::Bit { leaf, elem, bit }) => {
+                let s = leaf_slot(map, &elab.specs[sid], leaf)
+                    .expect("a signal read by a gate has a slot");
+                (sig(s), elem, bit)
             }
-        },
-    );
-    crate::switches::build(elab, &mut built);
+            Some(PinSrc::Const(v)) => (const_nets[&(v as u8)].0, None, 0),
+            Some(PinSrc::Expr) => (sig(gate_slots[sid.index()][&(g, t)]), None, 0),
+            None => unreachable!("only input terminals are looked up"),
+        }
+    };
+    let net_sig = |n: NetDecl| entry_of(&inst_slots, n).sig;
+    gates::build(elab, &mut built, net_sig, input);
+    // 上書きの対象の印 ([`overrides::mark`]) の後 (電源を網の境界にできるかの判定に使う)。
+    crate::switches::build(elab, &mut built, &signals, net_sig, input);
     gates::build_sens(&mut built, signals.len());
 
     // ---- 7. proc_insts (§6.5 規則 1) と static_sens ----
@@ -1168,7 +1166,7 @@ pub fn generate_instances(
             }
             svsim_elab::DriverKind::Subr(_) => (DriverKind::Proc, None),
             // 定数のドライバ (pull、`unconnected_drive`) は MIR の `DriverKind` に種類が無いので、枠だけに
-            // 現れる (由来は `None`)。ゲートも同じで、表 ([`gates`]) から引ける。スイッチはまだ来ない (UN0499)。
+            // 現れる (由来は `None`)。ゲートとスイッチも同じで、表 ([`gates`]、`switches.rs`) から引ける。
             svsim_elab::DriverKind::Gate { .. }
             | svsim_elab::DriverKind::Pull { .. }
             | svsim_elab::DriverKind::Switch { .. }
@@ -1526,30 +1524,9 @@ fn target_inst(t: HierTarget) -> Option<InstId> {
 }
 
 /// **一時的なガード** ([`codes::UN0499`]): M2a の構文で、まだ実行しないものがあれば `UN0499` を出して `false`。
-/// 対象は設計で使われる (特殊化のある) モジュールだけ。残りは双方向のスイッチと、幅の違うネット
-/// どうしの接続で両方向に値が伝わるもの。`%v` は本体を下ろすときに止める (`subr.rs`)。
+/// 残りは、幅の違うネットどうしの接続で両方向に値が伝わるもの。`%v` は本体を下ろすときに止める (`subr.rs`)。
 fn m2a_not_wired_guard(elab: &ElabDesign, judged: &nets::Judged, diags: &mut DiagSink) -> bool {
-    let hir = &*elab.hir;
     let mut ok = true;
-    let mut seen = std::collections::BTreeSet::new();
-    for sp in elab.specs.iter() {
-        if !seen.insert(sp.module.index()) {
-            continue;
-        }
-        let m: &ModuleDef = &hir.modules[sp.module];
-        let mut bad = |span, what: &str| {
-            err(
-                diags,
-                codes::UN0499,
-                span,
-                format!("{what} is not executed yet (M2a work in progress)"),
-            );
-        };
-        for span in crate::switches::guard(m) {
-            bad(span, "a bidirectional switch (`tran` and its variants)");
-            ok = false;
-        }
-    }
     for span in one_way_conflicts(elab, judged) {
         err(
             diags,

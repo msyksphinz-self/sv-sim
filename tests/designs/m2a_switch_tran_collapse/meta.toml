@@ -3,5 +3,3 @@
 top = "top"
 description = "tran-only networks (a ring and a line, no supply) compared against a single net with the same three drivers, for all 64 combinations of 0/1/x/z driver values"
 covers = ["m2a-req-8", "tran", "tranif1", "drive-strength", "format-v"]
-# スイッチ網の実装 (M2-T11b と T14b) が入るまで sv-sim では実行できない (UN0499)。
-svsim_pending = "M2a"

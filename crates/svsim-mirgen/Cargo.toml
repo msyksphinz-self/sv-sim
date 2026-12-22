@@ -22,3 +22,5 @@ svsim-syntax.workspace = true
 svsim-runtime.workspace = true
 svsim-interp.workspace = true
 svsim-difftest.workspace = true
+# スイッチ網の乱数の照合 (tests/switch_random.rs。M2-T14b) の期待値を作る、別個体の参照モデル
+svsim-logic-ref.workspace = true
