@@ -21,8 +21,8 @@
 //! パルスは通る (消えるのは「遅延より短いパルス」だけ。[要VCS確認 V-99])。
 //!
 //! # ネットの遅延
-//! 単位の予約は単位の全ビットの値を持つ。書いたビットの範囲だけを解き、残りのビットは「最後に評価した値」
-//! (予約中ならその値、無ければ今の値) を使う。
+//! 単位の予約は単位の全ビットに 1 つ。書いたビットの範囲だけを解き、残りのビットは「最後に評価した値」
+//! (予約中ならその値、無ければ今の値) を使う。中身は `net::unit_delay` にある (M2-T11e)。
 //!
 //! 遅延の選択 (rise/fall/turnoff) と予約は**単位ごと**。スカラの規則 (Table 28-9) かベクタの規則 (§10.3.3) か
 //! は、単位の幅ではなくメンバの信号の宣言の幅 (1 ならスカラ) で決める。`inout` の部分接続や `tran` のために
@@ -30,15 +30,16 @@
 //! (例: `wire #(2, 5) [7:0] w` が 4 ビットずつの単位に分かれ、下半分だけ全部 0 になると、下半分は fall、
 //! 全体で選べば rise) [要VCS確認 V-99]。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use svsim_common::{IndexVec, define_index};
 use svsim_logic::strength::SVal;
 use svsim_logic::{L64, Logic, words_for};
-use svsim_mir::{DelaySpec, GateId, NetUnit, ResKind, ResMode, SignalId, UnitId, VType};
+use svsim_mir::{DelaySpec, GateId, NetUnit, ResKind, SignalId, UnitId, VType};
 
-use super::resolve::{self, charge_of, patch_planar};
-use super::{gate, planar_of, plane_get, plane_set, plane_words, read_bits, switch};
+use super::resolve::{self, charge_of};
+use super::unit_delay::{self, UnitWait};
+use super::{gate, switch};
 use crate::ctx::{CtxMode, ResolvedPlace, RtCtx, RuntimeError, ValueRef, get_bits};
 use crate::sched::{ActiveItem, SimTime, wake_time};
 
@@ -84,9 +85,14 @@ pub fn select_delay_vector(d: &DelaySpec, old: ValueRef<'_>, new: ValueRef<'_>) 
             get_bits(a, i, n) == 0 && get_bits(b, i, n) == L64::filled(Logic::Z, n).b
         })
     });
-    if zero(new) && !zero(old) {
+    vector_delay(d, zero(old), zero(new), all_z)
+}
+
+/// [`select_delay_vector`] の規則: 旧値が全ビット 0 か、新しい値が全ビット 0 か、新しい値が全ビット z か。
+pub(crate) fn vector_delay(d: &DelaySpec, old_zero: bool, new_zero: bool, new_z: bool) -> u64 {
+    if new_zero && !old_zero {
         d.fall
-    } else if all_z {
+    } else if new_z {
         turnoff(d)
     } else {
         d.rise
@@ -131,9 +137,23 @@ pub struct Pending {
     /// 値の型 (`Place` の書き込みに使う)。
     pub ty: VType,
     /// 値のワード列 (予約が無ければ空)。形は鍵による: `Place` は `ty` の値、`Gate` は `SVal` の 1 バイト、
-    /// `Unit` は `Res4` ならプレーン分離の 4 値・`Strength` なら強度の面、`Decay` はビットごとの期限
+    /// `Unit` は空 (値は `extra`)、`Decay` はビットごとの期限
     /// (`u64::MAX` = 駆動されている、0 = 減衰済み、ほかは時刻。予約が無くても持つ)。
     pub words: Vec<u64>,
+    /// 単位の予約の状態。
+    extra: Extra,
+}
+
+/// 単位の予約 ([`PendingKey::Unit`]、[`PendingKey::Decay`]) の状態。予約が無い間も持つ。
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+enum Extra {
+    /// 単位の予約でないか、まだ使っていない。
+    #[default]
+    None,
+    /// ネットの遅延。
+    Unit(Box<UnitWait>),
+    /// 減衰: `Pending::words` の期限のうち、これから来るもの (期限, ビット)。
+    Decay(BTreeSet<(SimTime, u32)>),
 }
 
 /// 減衰の期限: 駆動されている (保持の状態でない)。
@@ -168,7 +188,7 @@ impl PendingTable {
     }
 
     /// 鍵の枠 (無ければ作る)。
-    fn slot_for(&mut self, key: PendingKey) -> PendingId {
+    pub(crate) fn slot_for(&mut self, key: PendingKey) -> PendingId {
         *self.by_key.entry(key).or_insert_with(|| {
             self.slots.push(Pending {
                 key,
@@ -176,8 +196,44 @@ impl PendingTable {
                 time: None,
                 ty: VType::LOGIC1,
                 words: Vec::new(),
+                extra: Extra::None,
             })
         })
+    }
+
+    /// 単位 `u` のネットの遅延の状態 (まだ使っていなければ `None`)。
+    pub(crate) fn unit_wait(&mut self, u: UnitId) -> Option<&mut UnitWait> {
+        let id = *self.by_key.get(&PendingKey::Unit(u))?;
+        match &mut self.slots[id].extra {
+            Extra::Unit(w) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// [`unit_wait`](Self::unit_wait) の共有の参照。
+    pub(crate) fn unit_wait_ref(&self, u: UnitId) -> Option<&UnitWait> {
+        match &self.get(PendingKey::Unit(u))?.extra {
+            Extra::Unit(w) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// ネットの遅延の枠 `id` の状態を入れ替え、前の状態を返す。
+    pub(crate) fn set_unit_wait(
+        &mut self,
+        id: PendingId,
+        wait: Option<Box<UnitWait>>,
+    ) -> Option<Box<UnitWait>> {
+        let new = wait.map_or(Extra::None, Extra::Unit);
+        match std::mem::replace(&mut self.slots[id].extra, new) {
+            Extra::Unit(w) => Some(w),
+            _ => None,
+        }
+    }
+
+    /// 鍵の予約があるか。
+    pub(crate) fn is_waiting(&self, key: PendingKey) -> bool {
+        self.get(key).is_some_and(|p| p.time.is_some())
     }
 
     /// 予約中の値。
@@ -218,6 +274,9 @@ impl PendingTable {
             out.push(p.time.unwrap_or(0));
             out.push(p.words.len() as u64);
             out.extend(&p.words);
+            if let Extra::Unit(w) = &p.extra {
+                w.digest(out);
+            }
         }
     }
 }
@@ -227,7 +286,7 @@ impl PendingTable {
 // ---------------------------------------------------------------------------------------------
 
 /// 鍵 `key` の予約を取り消す。
-fn cancel(cx: &mut RtCtx<'_>, key: PendingKey) {
+pub(crate) fn cancel(cx: &mut RtCtx<'_>, key: PendingKey) {
     if let Some(t) = cx.sched.pending.cancel(key) {
         cx.sched.note_stale_pending(t);
     }
@@ -282,16 +341,7 @@ pub(crate) fn flush_net_unit(cx: &mut RtCtx<'_>, u: UnitId) -> Result<Vec<u32>, 
     {
         fired = settle_decay(cx, id);
         // 同じ時刻のネットの遅延の予約は、減衰したビットを書かない (今の値のままにする)。
-        let table = &mut cx.sched.pending;
-        if let Some(&pid) = table.by_key.get(&PendingKey::Unit(u))
-            && let Some(off) = unit.strength_off
-            && table.slots[pid].time.is_some()
-        {
-            let plane = cx.arena.slice(off, plane_words(unit.width));
-            for &b in &fired {
-                plane_set(&mut table.slots[pid].words, b, plane_get(plane, b));
-            }
-        }
+        unit_delay::follow_current(cx, u, fired.iter().copied());
     }
     if unit.delay.is_some() {
         flush_due(cx, PendingKey::Unit(u))?;
@@ -323,12 +373,19 @@ pub(crate) fn schedule(
     if delay == 0 {
         return true;
     }
-    let at = wake_time(cx.sched.now, delay);
     let id = cx.sched.pending.slot_for(key);
     let p = &mut cx.sched.pending.slots[id];
     p.ty = ty;
     p.words.clear();
     p.words.extend_from_slice(new);
+    arm(cx, id, delay);
+    false
+}
+
+/// 予約の無い枠 `id` を、`now + delay` に反映するように予約する。
+pub(crate) fn arm(cx: &mut RtCtx<'_>, id: PendingId, delay: u64) {
+    let at = wake_time(cx.sched.now, delay);
+    let p = &mut cx.sched.pending.slots[id];
     p.time = Some(at.unwrap_or(SimTime::MAX));
     let generation = p.generation;
     match at {
@@ -338,7 +395,6 @@ pub(crate) fn schedule(
         // 時刻が溢れたら起きない (N-14)。「最後に評価した値」としては残す。
         None => cx.warn_time_overflow(delay),
     }
-    false
 }
 
 /// ゲート `g` の出力の新しい値 `new` (今の出力は `current`) を、遅延 `spec` で予約する (§28.16。M2-T11 が
@@ -451,128 +507,6 @@ fn take_bits(a: &[u64], b: &[u64], lo: u32, w: u32) -> Vec<u64> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// ネットの遅延
-// ---------------------------------------------------------------------------------------------
-
-/// 単位のネットの遅延を選ぶ (単位ごと。モジュールの doc)。メンバの信号の宣言の幅が 1 なら Table 28-9、
-/// 2 以上なら §10.3.3 の規則を単位の値 (プレーン分離の 4 値) に当てはめる。
-fn select_unit_delay(cx: &RtCtx<'_>, u: UnitId, old: &[u64], new: &[u64]) -> u64 {
-    let design = cx.design;
-    let unit = &design.nets.units[u];
-    let Some(d) = unit.delay else { return 0 };
-    let net = design.nets.unit_members(u)[0].sig;
-    if design.signals[net].ty.width() == Some(1) {
-        return select_delay_scalar(&d, L64::new(new[0], new[1]).bit(0));
-    }
-    let ty = VType::int(unit.width, false, true);
-    select_delay_vector(&d, ValueRef::new(ty, old), ValueRef::new(ty, new))
-}
-
-/// `Res4` の単位の今の値 (最初のメンバの 4 値)。
-fn current4(cx: &RtCtx<'_>, u: UnitId) -> Vec<u64> {
-    let design = cx.design;
-    let w = design.nets.units[u].width;
-    let m = &design.nets.unit_members(u)[0];
-    let nw = words_for(w);
-    let mut out = vec![0u64; 2 * nw];
-    for i in 0..nw {
-        let at = 64 * i as u32;
-        let n = (w - at).min(64);
-        let v = read_bits(design, cx.arena, m.sig, m.elem, m.bit_lo + at, n);
-        out[i] = v.a;
-        out[nw + i] = v.b;
-    }
-    out
-}
-
-/// 強度の面 (幅 `w`) を値の列にする。
-fn unpack(plane: &[u64], w: u32) -> Vec<SVal> {
-    (0..w).map(|i| plane_get(plane, i)).collect()
-}
-
-/// 強度の面 (幅 `w`) の 4 値。
-fn plane_planar(plane: &[u64], w: u32) -> Vec<u64> {
-    let mut out = Vec::new();
-    planar_of(&unpack(plane, w), &mut out);
-    out
-}
-
-/// `Res4` の単位のビット `[lo, lo + w)` の新しい解決の値をネットの遅延で予約する (§4.11)。
-pub(crate) fn schedule_unit4(
-    cx: &mut RtCtx<'_>,
-    u: UnitId,
-    lo: u32,
-    w: u32,
-    words: &[u64],
-) -> Result<(), RuntimeError> {
-    let width = cx.design.nets.units[u].width;
-    let key = PendingKey::Unit(u);
-    let cur = current4(cx, u);
-    let mut full = match cx.sched.pending.active_words(key) {
-        Some(p) => p.to_vec(),
-        None => cur.clone(),
-    };
-    patch_planar(&mut full, width, lo, w, words);
-    let delay = select_unit_delay(cx, u, &cur, &full);
-    if schedule(cx, key, VType::LOGIC1, &full, full == cur, delay) {
-        return resolve::commit4(cx, u, 0, width, &full);
-    }
-    Ok(())
-}
-
-/// 強度の単位のビット `[lo, lo + vals.len())` の新しい解決の値をネットの遅延で予約する (§4.11)。
-/// 強度だけの変化も遅延する。
-pub(crate) fn schedule_unit_strength(
-    cx: &mut RtCtx<'_>,
-    u: UnitId,
-    lo: u32,
-    vals: &[SVal],
-) -> Result<(), RuntimeError> {
-    let unit = &cx.design.nets.units[u];
-    let width = unit.width;
-    let off = unit
-        .strength_off
-        .expect("a Strength unit has a strength plane (verified MIR)");
-    let key = PendingKey::Unit(u);
-    let cur = cx.arena.slice(off, plane_words(width)).to_vec();
-    let mut full = match cx.sched.pending.active_words(key) {
-        Some(p) => p.to_vec(),
-        None => cur.clone(),
-    };
-    for (i, &v) in (lo..).zip(vals) {
-        plane_set(&mut full, i, v);
-    }
-    let old4 = plane_planar(&cur, width);
-    let new4 = plane_planar(&full, width);
-    let delay = select_unit_delay(cx, u, &old4, &new4);
-    if schedule(cx, key, VType::LOGIC1, &full, full == cur, delay) {
-        return resolve::commit_strength(cx, u, 0, &unpack(&full, width));
-    }
-    Ok(())
-}
-
-/// 強度の単位 `u` のビット `[lo, lo + vals.len())` に、遅延を使わずに `vals` を書いた (`release`。plan M2 §4.9.6)。
-/// 予約中の値があれば、そのビットを同じ値に直す (古い値に戻らないように)。書くことが無くなった予約は取り消す。
-pub(crate) fn amend_unit(cx: &mut RtCtx<'_>, u: UnitId, lo: u32, vals: &[SVal]) {
-    let unit = &cx.design.nets.units[u];
-    let key = PendingKey::Unit(u);
-    let table = &mut cx.sched.pending;
-    let Some(&id) = table.by_key.get(&key) else {
-        return;
-    };
-    let p = &mut table.slots[id];
-    let (Some(_), Some(off)) = (p.time, unit.strength_off) else {
-        return;
-    };
-    for (i, &v) in (lo..).zip(vals) {
-        plane_set(&mut p.words, i, v);
-    }
-    if p.words == cx.arena.slice(off, plane_words(unit.width)) {
-        cancel(cx, key);
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
 // trireg の減衰 (§28.16.2 (記憶)、plan §4.7。[要VCS確認 V-84])
 // ---------------------------------------------------------------------------------------------
 
@@ -601,16 +535,26 @@ pub(crate) fn note_hold(cx: &mut RtCtx<'_>, u: UnitId, lo: u32, held: &[bool]) {
         }
     };
     let id = cx.sched.pending.slot_for(PendingKey::Decay(u));
-    let words = &mut cx.sched.pending.slots[id].words;
-    words.resize(unit.width as usize, DRIVEN);
+    let p = &mut cx.sched.pending.slots[id];
+    p.words.resize(unit.width as usize, DRIVEN);
+    let due = decay_queue(&mut p.extra);
     let mut changed = false;
-    for (w, &h) in words[lo as usize..].iter_mut().zip(held) {
+    for ((w, &h), i) in p.words[lo as usize..].iter_mut().zip(held).zip(lo..) {
         let new = match (h, *w) {
             (true, DRIVEN) => start,
             (true, t) => t,
             (false, _) => DRIVEN,
         };
-        changed |= *w != new;
+        if *w == new {
+            continue;
+        }
+        changed = true;
+        if *w != DRIVEN && *w != SETTLED {
+            due.remove(&(*w, i));
+        }
+        if new != DRIVEN && new != SETTLED {
+            due.insert((new, i));
+        }
         *w = new;
     }
     if changed {
@@ -618,15 +562,21 @@ pub(crate) fn note_hold(cx: &mut RtCtx<'_>, u: UnitId, lo: u32, held: &[bool]) {
     }
 }
 
+/// 減衰の枠の、これから来る期限の集合。
+fn decay_queue(extra: &mut Extra) -> &mut BTreeSet<(SimTime, u32)> {
+    if !matches!(extra, Extra::Decay(_)) {
+        *extra = Extra::Decay(BTreeSet::new());
+    }
+    match extra {
+        Extra::Decay(due) => due,
+        _ => unreachable!("set above"),
+    }
+}
+
 /// 減衰の予約を一番早い期限に合わせる。
 fn rearm_decay(cx: &mut RtCtx<'_>, id: PendingId) {
     let p = &mut cx.sched.pending.slots[id];
-    let next = p
-        .words
-        .iter()
-        .copied()
-        .filter(|&t| t != DRIVEN && t != SETTLED)
-        .min();
+    let next = decay_queue(&mut p.extra).first().map(|d| d.0);
     if p.time == next {
         return;
     }
@@ -646,12 +596,14 @@ fn rearm_decay(cx: &mut RtCtx<'_>, id: PendingId) {
 fn settle_decay(cx: &mut RtCtx<'_>, id: PendingId) -> Vec<u32> {
     let now = cx.sched.now;
     let mut fired: Vec<u32> = Vec::new();
-    for (i, w) in cx.sched.pending.slots[id].words.iter_mut().enumerate() {
-        if *w != SETTLED && *w <= now {
-            *w = SETTLED;
-            fired.push(i as u32);
-        }
+    let p = &mut cx.sched.pending.slots[id];
+    let due = decay_queue(&mut p.extra);
+    while let Some(&(t, i)) = due.first().filter(|d| d.0 <= now) {
+        due.remove(&(t, i));
+        p.words[i as usize] = SETTLED;
+        fired.push(i);
     }
+    fired.sort_unstable();
     rearm_decay(cx, id);
     fired
 }
@@ -666,16 +618,8 @@ fn fire_decay(cx: &mut RtCtx<'_>, id: PendingId, u: UnitId) -> Result<(), Runtim
     };
     // trireg の単位は常に `Strength` (強度の面を持つ)。
     let x = charge_of(Logic::X, charge);
-    // ネットの遅延の予約が残っていれば、その値の電荷も x にする (減衰の後で前の電荷に戻らないように)。
-    let table = &mut cx.sched.pending;
-    if let Some(&pid) = table.by_key.get(&PendingKey::Unit(u)) {
-        let q = &mut table.slots[pid];
-        if q.time.is_some() {
-            for &b in &fired {
-                plane_set(&mut q.words, b, x);
-            }
-        }
-    }
+    // ネットの遅延の予約が残っていれば、そのビットは書かせない (減衰の後で前の電荷に戻らないように)。
+    unit_delay::follow_current(cx, u, fired.iter().copied());
     // 連続するビットをまとめて書く。
     for run in fired.chunk_by(|a, b| a + 1 == *b) {
         resolve::commit_strength(cx, u, run[0], &vec![x; run.len()])?;
@@ -742,15 +686,7 @@ fn fire_slot(cx: &mut RtCtx<'_>, id: PendingId) -> Result<(), RuntimeError> {
         PendingKey::Gate(g) => {
             gate::commit(cx, g, SVal::from_raw(words[0] as u8).unwrap_or(SVal::HIZ))
         }
-        PendingKey::Unit(u) => {
-            let unit = &cx.design.nets.units[u];
-            match unit.mode {
-                ResMode::Res4 { .. } => resolve::commit4(cx, u, 0, unit.width, &words),
-                ResMode::Strength => {
-                    resolve::commit_strength(cx, u, 0, &unpack(&words, unit.width))
-                }
-            }
-        }
+        PendingKey::Unit(u) => unit_delay::commit(cx, u),
         PendingKey::Decay(_) => Ok(()),
     };
     // 容量を使い回す (反映の間に同じ鍵が予約し直されていなければ)。

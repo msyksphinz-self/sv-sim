@@ -13,12 +13,12 @@ use svsim_logic::words_for;
 use svsim_mir::net::sens_pos;
 use svsim_mir::{BitSens, PartReaders, ProcInstId, SignalInfo, VType};
 
-use crate::ctx::{ResolvedPlace, get_bits};
+use crate::ctx::ResolvedPlace;
 
 /// 1 回の書き込みで変わったビット (作業領域。中身は呼び出しの間で空)。
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(crate) struct ChangedBits {
-    /// 書いた範囲 (か、それを含む値の全体) の先頭のビットの位置 ([`sens_pos`])。
+    /// 書いた範囲を含むワード (1 ビットだけを書いたなら、そのビット) の先頭のビットの位置 ([`sens_pos`])。
     pos: u64,
     /// `pos` からのビットごとに、変わったなら 1。[`after`](Self::after) の前は、古い aval と bval を並べたもの。
     words: Vec<u64>,
@@ -32,7 +32,7 @@ fn window(ty: VType, dst: &ResolvedPlace) -> u32 {
         .map_or(0, |fw| dst.width.min(fw.saturating_sub(dst.bit_lo)))
 }
 
-/// 範囲の読み手がこの数以下なら、区間の木を使わず全部を調べる。
+/// 読み手がこの数以下なら、変わったビットから検索せずに、読み手の全部を調べる。
 const FEW_READERS: usize = 8;
 
 /// 値の 1 プレーンが 1 ワードに収まる整数なら、格納のワード数。
@@ -42,19 +42,10 @@ fn one_word(ty: VType) -> Option<u32> {
     (1..=64).contains(&w).then(|| ty.storage_words())
 }
 
-/// `dst` の書く範囲の今の値を 64 ビットずつ (プレーンごと、範囲の先頭のビットから)。
-fn chunks(arena: &WordArena, ty: VType, dst: &ResolvedPlace, w: u32) -> impl Iterator<Item = u64> {
-    let fw = ty.width().unwrap_or(0);
-    let nw = words_for(fw);
-    let lo = dst.bit_lo;
-    arena
-        .slice(dst.off, ty.storage_words())
-        .chunks(nw.max(1))
-        .flat_map(move |plane| {
-            (0..w)
-                .step_by(64)
-                .map(move |i| get_bits(plane, lo + i, (w - i).min(64)))
-        })
+/// `dst` の書く範囲 (幅 `w`、1 以上) に掛かるワードの、格納の中の位置 (aval の面の中)。ワードの中の書かないビットは変わら
+/// ないので、ワードごとに写して比べてよい。
+fn span(dst: &ResolvedPlace, w: u32) -> Range<usize> {
+    (dst.bit_lo / 64) as usize..words_for(dst.bit_lo + w)
 }
 
 impl ChangedBits {
@@ -74,11 +65,17 @@ impl ChangedBits {
             self.old = [old[0], if w > 1 { old[1] } else { 0 }];
             return;
         }
-        self.pos = sens_pos(elem, dst.bit_lo);
         let w = window(info.ty, dst);
         // 1 ビットなら、変化したかどうかだけで決まる。
-        if w > 1 {
-            self.words.extend(chunks(arena, info.ty, dst, w));
+        if w <= 1 {
+            self.pos = sens_pos(elem, dst.bit_lo);
+            return;
+        }
+        self.pos = sens_pos(elem, dst.bit_lo / 64 * 64);
+        let r = span(dst, w);
+        let value = arena.slice(dst.off, info.ty.storage_words());
+        for plane in value.chunks_exact(words_for(info.ty.width().unwrap_or(0))) {
+            self.words.extend_from_slice(&plane[r.clone()]);
         }
     }
 
@@ -96,13 +93,20 @@ impl ChangedBits {
             self.words.push(1);
             return;
         }
-        let n = words_for(w);
-        for (i, v) in chunks(arena, info.ty, dst, w).enumerate() {
-            let d = self.words[i] ^ v;
-            if i < n {
-                self.words[i] = d;
-            } else {
-                self.words[i - n] |= d;
+        let r = span(dst, w);
+        let n = r.len();
+        let value = arena.slice(dst.off, info.ty.storage_words());
+        let mut planes = value.chunks_exact(words_for(info.ty.width().unwrap_or(0)));
+        let (d, old_b) = self.words.split_at_mut(n);
+        for (d, v) in d
+            .iter_mut()
+            .zip(planes.next().map_or(&[][..], |p| &p[r.clone()]))
+        {
+            *d ^= v;
+        }
+        if let Some(b) = planes.next() {
+            for ((d, old), v) in d.iter_mut().zip(old_b).zip(&b[r]) {
+                *d |= *old ^ v;
             }
         }
         self.words.truncate(n);
@@ -118,6 +122,9 @@ impl ChangedBits {
     /// 変わったビットを読む連続代入・ポート接続 (ビットの範囲を読むもの) を、昇順で `out` に足す (同じ実体が重なることが
     /// ある)。
     pub(crate) fn part_readers(&self, sens: PartReaders<'_>, out: &mut Vec<ProcInstId>) {
+        if sens.procs.is_empty() {
+            return;
+        }
         for (base, &word) in (self.pos..).step_by(64).zip(&self.words) {
             if word == 0 {
                 continue;
@@ -148,6 +155,20 @@ impl ChangedBits {
 
     /// 変わったビットの読み手を、昇順で `out` に足す (同じ読み手が重なることがある)。
     pub(crate) fn readers<V: Copy + Ord>(&self, sens: BitSens<'_, V>, out: &mut Vec<V>) {
+        if sens.at.len() <= FEW_READERS {
+            for (&p, &v) in sens.at.iter().zip(sens.items) {
+                let word = p
+                    .checked_sub(self.pos)
+                    .and_then(|d| self.words.get((d / 64) as usize).map(|w| w >> (d % 64)));
+                if word.is_some_and(|w| w & 1 == 1) {
+                    out.push(v);
+                }
+            }
+            if !out.is_sorted() {
+                out.sort_unstable();
+            }
+            return;
+        }
         let mut rest = sens;
         let mut lists = 0;
         for (base, &word) in (self.pos..).step_by(64).zip(&self.words) {

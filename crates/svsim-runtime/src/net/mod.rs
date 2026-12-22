@@ -17,7 +17,9 @@
 //!
 //! - [`resolve`] — 単位の解決 (`Res4`/`Strength`)、trireg の電荷、メンバへの書き込みと通知
 //! - `changed` — 変化したビットの読み手の検索 (M2-T11c)
+//! - `taps` — 単位のタップの検索 (M2-T11e)
 //! - [`delay`] — 遅延の選択 (Table 28-9、§10.3.3)、予約と慣性、trireg の減衰
+//! - `unit_delay` — ネットの遅延の予約 (変わったビットだけを持つ。M2-T11e)
 //! - [`gate`]、[`switch`] — ゲートとスイッチ網 (M2-T11、M2-T11b)
 
 pub(crate) mod changed;
@@ -25,6 +27,8 @@ pub mod delay;
 pub mod gate;
 pub mod resolve;
 pub mod switch;
+pub(crate) mod taps;
+pub(crate) mod unit_delay;
 
 use svsim_common::WordOffset;
 use svsim_logic::strength::{DriveStrength, SVal, Strength};
@@ -433,9 +437,10 @@ pub(crate) fn strength_of(cx: &RtCtx<'_>, sig: SignalId, elem: Option<u64>, bit:
         (ResMode::Res4 { s }, None) => {
             // 「4 値 + s」。ただしtri0/tri1 で全ドライバが z のビットは暗黙の pull。
             // (trireg の単位は常に `Strength` なので、上の強度の面から読む。)
-            let z = || resolve::drivers4(design, cx.arena, g.unit, ub, 1).bit(0) == Logic::Z;
+            let taps = &cx.sched.tap_index;
+            let drivers = || resolve::drivers4(design, cx.arena, taps, g.unit, ub, 1).bit(0);
             let s = match unit.kind {
-                ResKind::Tri0 | ResKind::Tri1 if z() => Strength::Pull,
+                ResKind::Tri0 | ResKind::Tri1 if drivers() == Logic::Z => Strength::Pull,
                 _ => s,
             };
             SVal::from_logic(v, DriveStrength::uniform(s))

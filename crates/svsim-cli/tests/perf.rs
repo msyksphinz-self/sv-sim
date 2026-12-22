@@ -14,6 +14,7 @@
 //!   起動とコンパイルの時間は、変化 0 回の実行との差で除く。比だけを調べる。
 //! - `assign_chain_on_one_vector_is_linear`、`one_bit_changes_wake_only_the_assigns_that_read_it`: 上の 2 つと同じ形を
 //!   連続代入で (M2-T11d)。
+//! - `delayed_nets_cost_only_the_changed_bits`: 遅延・減衰のあるベクタを 1 ビットずつのドライバで駆動する形 (M2-T11e)。
 //! - `perf2_*`: M2-TC53 (PERF-2。ネットの解決)、`perf3_1_*`: M2-TC11 (PERF-3 (1)。解く範囲が書いたビットに
 //!   限られること)。どちらも 100 万回の変化で、上限は 5 秒か 10 秒 (3 回の中央値)。
 //!
@@ -249,6 +250,46 @@ fn one_bit_changes_do_not_scale_with_the_vector() {
             top(n, decl, items, "y[100], y[101] === 1'bx ? 1'bz : 1'b0")
         },
     );
+}
+
+// M2-T11e: 遅延・減衰のあるネット (ビットごとの単位に分けない) を N 個の 1 ビットのドライバで駆動し、全ビットを 1 度に
+// 変える。N を 4 倍にして 8 倍以内 (比例なら 4、二次なら 16)。最後の 2 つは鎖で、変化は 1 刻みに 1 ビット。
+#[test]
+#[ignore = "performance measurement; run with --release -- --ignored"]
+fn delayed_nets_cost_only_the_changed_bits() {
+    let top = |n: u32, net: &str, drivers: String| {
+        format!(
+            "module top; reg [{0}:0] a; integer i; {net} y;\n{drivers}\
+             initial begin a = 0; #{n}; for (i = 0; i < {{k}}; i = i + 1) begin a = ~a; #{n}; end\n\
+             a = 0; #{n} $display(\"%b\", y[{0}]); $finish; end\nendmodule\n",
+            n - 1
+        )
+    };
+    let is = |v: &'static str| move |_: u32| v.to_owned();
+    let vector = |n: u32, kind: &str, d: &str| format!("{kind} [{}:0] {d}", n - 1);
+    check_ratio("strength gates", 20, 8.0, is("1"), |n| {
+        let g = |i| format!("not (weak0, pull1) (y[{i}], a[{i}]);\n");
+        top(n, &vector(n, "wire", "#1"), lines(n, g))
+    });
+    check_ratio("4-value gates", 20, 8.0, is("1"), |n| {
+        let g = |i| format!("not (y[{i}], a[{i}]);\n");
+        top(n, &vector(n, "wire", "#1"), lines(n, g))
+    });
+    check_ratio("trireg decay", 20, 8.0, is("x"), |n| {
+        let g = |i| format!("bufif1 (y[{i}], 1'b1, a[{i}]);\n");
+        top(n, &vector(n, "trireg", "#(1, 1, 50)"), lines(n, g))
+    });
+    for (name, strength) in [("strength chain", "(weak0, pull1) "), ("4-value chain", "")] {
+        // 段数は奇数なので、最後のビットは入力の反転。
+        check_ratio(name, 20, 8.0, is("1"), |n| {
+            let g = |i| match i {
+                0 => format!("not {strength}(y[0], a[0]);\n"),
+                i if i < n - 1 => format!("not {strength}(y[{i}], y[{}]);\n", i - 1),
+                i => format!("buf {strength}(y[{i}], y[{}]);\n", i - 1),
+            };
+            top(n, &vector(n, "wire", "#1"), lines(n, g))
+        });
+    }
 }
 
 // M2-T11d (M2-TC79 の形を連続代入で): ベクタ 1 本の上の `assign` の鎖は、段数を 4 倍にして時間が 8 倍以内

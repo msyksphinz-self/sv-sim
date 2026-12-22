@@ -593,6 +593,61 @@ endmodule
     );
 }
 
+/// §10.3.3、plan §4.11 (M2-T11e): ベクタのネットの遅延は、1 ビットずつ駆動しても、旧値と新値の**全体**で選ぶ
+/// (全ビット 0 へは fall、全ビット z へは turnoff、ほかは rise)。4 値の単位 (`Res4`) と強度の単位 (`Strength`) の両方。
+#[test]
+fn net_delay_looks_at_the_whole_vector() {
+    for gate in ["", "(weak0,pull1) "] {
+        let bits: String = (0..70)
+            .map(|i| format!("bufif1 {gate}(y[{i}], a[{i}], en[{i}]);\n"))
+            .collect();
+        let l = run(&format!(
+            "module top; reg [69:0] a, en; wire [69:0] #(2, 5, 9) y;\n{bits}\
+             always @(y) $display(\"%0t %h\", $time, y);\n\
+             initial begin a = 0; en = ~70'b0;\n\
+               #100 a = 70'h3;\n\
+               #100 a[0] = 0;\n\
+               #100 a[1] = 0;\n\
+               #100 a[69] = 1; #1 a[0] = 1;\n\
+               #100 en[69:1] = 0;\n\
+               #100 en[0] = 0;\n\
+               #100 a[69] = 0; en[69] = 1;\n\
+             end endmodule\n"
+        ));
+        assert_eq!(
+            l,
+            [
+                "5 000000000000000000", // 全ビット x から全ビット 0 へ
+                "102 000000000000000003",
+                "202 000000000000000002",
+                "305 000000000000000000",
+                "403 200000000000000001",
+                "503 zzzzzzzzzzzzzzzzzZ",
+                "610 zzzzzzzzzzzzzzzzzz",
+                "703 Zzzzzzzzzzzzzzzzzz",
+            ],
+            "{gate}"
+        );
+    }
+}
+
+/// §4.4.2、§6.6.4、§28.15.2: `trireg` の電荷は、駆動が切れる直前の値。ブロッキング代入で変わったデータは、同じ時刻の
+/// NBA で制御が切れる前に伝わる (M2-T11e で、乱数の設計の食い違いを追って確かめた形)。別の時刻に一瞬だけ駆動した値と、
+/// `force` の最後の値 (V-125) も残る。
+#[test]
+fn trireg_keeps_the_last_drive_between_samples() {
+    let l = run(r#"
+module top; reg d, off; trireg t; pmos (t, d, off);
+  initial begin
+    d = 0; off = 0; #1 $display("%b %v", t, t);
+    d = 1; off <= 1; #1 $display("%b %v", t, t);
+    off = 0; d = 0; #1 off = 1; #1 d = 1; #1 $display("%b %v", t, t);
+    force t = 1; #1 release t; #1 $display("%b %v", t, t);
+  end endmodule
+"#);
+    assert_eq!(l, ["0 St0", "1 Me1", "0 Me0", "1 Me1"]);
+}
+
 /// 2 入力ゲートの表 (Table 28-3) と、`buf`/`not` (Table 28-4)、3 状態のゲート・MOS (Table 28-5・28-7。L/H は x)。
 #[test]
 fn gate_truth_tables() {

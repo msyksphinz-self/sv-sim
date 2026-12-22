@@ -17,7 +17,11 @@ use svsim_mir::{
     MirDesign, NetUnit, ResKind, ResMode, SignalId, SlotFormat, StoreKind, UnitId, VType,
 };
 
-use super::{bit_place, delay, planar_of, plane_get, plane_set, plane_words, read_bits, switch};
+use super::delay::PendingKey;
+use super::taps::TapIndex;
+use super::{
+    bit_place, delay, planar_of, plane_get, plane_set, plane_words, read_bits, switch, unit_delay,
+};
 use crate::ctx::{CtxMode, RtCtx, RuntimeError, ValueRef, get_bits};
 use crate::r#override::forced_unit_bits;
 use crate::sched::NetWatch;
@@ -40,15 +44,19 @@ pub(crate) enum How {
 
 /// 単位 `u` のビット `[lo, lo + n)` (n ≤ 64) の、枠だけの 4 値の解決 (Table 6-2〜6-4)。暗黙の pull は
 /// 入れない (全ドライバが z のビットは z)。`ResMode::Res4` の単位用。
-pub(crate) fn drivers4(design: &MirDesign, arena: &WordArena, u: UnitId, lo: u32, n: u32) -> L64 {
+pub(crate) fn drivers4(
+    design: &MirDesign,
+    arena: &WordArena,
+    taps: &TapIndex,
+    u: UnitId,
+    lo: u32,
+    n: u32,
+) -> L64 {
     let k = design.nets.units[u].kind.wired();
     // z はどの配線の種類でも単位元。
     let mut acc = L64::filled(Logic::Z, n);
-    for t in design.nets.unit_taps(u) {
-        // 遅延のある単位では、範囲に寄与しない枠もある (そのビットは z)。
-        let Some((at, slo, m)) = t.overlap(lo, n) else {
-            continue;
-        };
+    // 遅延のある単位では、範囲に寄与しない枠もある (そのビットは z)。
+    taps.overlapping(design, u, lo, n, |t, at, slo, m| {
         let slot = &design.nets.slots[t.slot];
         let mut d = read_bits(design, arena, slot.sig, None, slo, m);
         if m < n {
@@ -56,7 +64,7 @@ pub(crate) fn drivers4(design: &MirDesign, arena: &WordArena, u: UnitId, lo: u32
             d = L64::new(d.a << at, d.b << at | z);
         }
         acc = wired_l64(k, acc, d);
-    }
+    });
     acc
 }
 
@@ -77,6 +85,7 @@ const fn implicit_driver(kind: ResKind) -> SVal {
 pub(crate) fn own_strength(
     design: &MirDesign,
     arena: &WordArena,
+    taps: &TapIndex,
     u: UnitId,
     lo: u32,
     out: &mut [SVal],
@@ -92,10 +101,8 @@ pub(crate) fn own_strength(
         }
     };
     out.fill(implicit_driver(unit.kind));
-    for t in design.nets.unit_taps(u) {
-        let Some((at, base, m)) = t.overlap(lo, out.len() as u32) else {
-            continue;
-        };
+    let n = out.len() as u32;
+    taps.overlapping(design, u, lo, n, |t, at, base, m| {
         let slot = &design.nets.slots[t.slot];
         let out = &mut out[at as usize..(at + m) as usize];
         match (slot.format, slot.strength_off) {
@@ -119,7 +126,7 @@ pub(crate) fn own_strength(
                 }
             }
         }
-    }
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -182,7 +189,7 @@ pub(crate) fn settle_ambiguous(r: SVal, charge: Strength) -> SVal {
 /// 上書き中のビットの強度の面に、上書きの値を持つ単位か: 網の単位 (隣に伝える値) と `trireg` (`release` の後の電荷)。
 /// 上書き中のビットの面は [`override_unit_bits`] だけが書き、[`commit_strength`] は書かない。ほかの単位の面は、
 /// 上書き中もドライバの解決の値のまま。
-fn keeps_override(unit: &NetUnit) -> bool {
+pub(crate) fn keeps_override(unit: &NetUnit) -> bool {
     unit.comp.is_some() || matches!(unit.kind, ResKind::Trireg { .. })
 }
 
@@ -208,7 +215,15 @@ pub(crate) fn override_unit_bits(
         for i in 0..e - s {
             let v = read_bits(design, cx.arena, sig, elem, s + i, 1).bit(0);
             let v = SVal::from_logic(v, DriveStrength::STRONG);
-            plane_set(cx.arena.slice_mut(off, plane_words(unit.width)), ulo + i, v);
+            let plane = cx.arena.slice_mut(off, plane_words(unit.width));
+            let old = plane_get(plane, ulo + i);
+            plane_set(plane, ulo + i, v);
+            if unit.delay.is_some() {
+                let live = cx.sched.pending.is_waiting(PendingKey::Unit(g.unit));
+                if let Some(wait) = cx.sched.pending.unit_wait(g.unit) {
+                    wait.note_forced(ulo + i, old, v, live);
+                }
+            }
         }
         if unit.decay.is_some() {
             delay::note_hold(cx, g.unit, ulo, &vec![false; (e - s) as usize]);
@@ -286,7 +301,7 @@ pub(crate) fn resolve_unit_range(
         ResMode::Strength => {
             let mut sv = std::mem::take(&mut cx.sched.scratch.sv);
             sv.resize(w as usize, SVal::HIZ);
-            own_strength(design, cx.arena, u, lo, &mut sv);
+            own_strength(design, cx.arena, &cx.sched.tap_index, u, lo, &mut sv);
             if let (ResKind::Trireg { charge }, Some(off)) = (unit.kind, unit.strength_off) {
                 let forced = forced_unit_bits(cx, u, lo, lo + w);
                 if unit.decay.is_some() {
@@ -344,7 +359,7 @@ fn solve4(cx: &RtCtx<'_>, u: UnitId, lo: u32, w: u32, buf: &mut Vec<u64>) {
     for i in 0..nw {
         let at = lo + 64 * i as u32;
         let n = (lo + w - at).min(64);
-        let d = drivers4(cx.design, cx.arena, u, at, n);
+        let d = drivers4(cx.design, cx.arena, &cx.sched.tap_index, u, at, n);
         let v = match kind {
             ResKind::Tri0 => pull_z_l64(d, false),
             ResKind::Tri1 => pull_z_l64(d, true),
@@ -370,7 +385,7 @@ fn publish4(
 ) -> Result<(), RuntimeError> {
     let unit = &cx.design.nets.units[u];
     if how == How::Event && unit.delay.is_some_and(|d| !d.is_zero()) {
-        return delay::schedule_unit4(cx, u, lo, w, words);
+        return unit_delay::schedule4(cx, u, lo, w, words);
     }
     commit4(cx, u, lo, w, words)
 }
@@ -386,11 +401,11 @@ pub(crate) fn publish_strength(
 ) -> Result<(), RuntimeError> {
     let unit = &cx.design.nets.units[u];
     if how == How::Event && unit.delay.is_some_and(|d| !d.is_zero()) {
-        return delay::schedule_unit_strength(cx, u, lo, vals);
+        return unit_delay::schedule_strength(cx, u, lo, vals);
     }
     commit_strength(cx, u, lo, vals)?;
     if how == How::Release && unit.delay.is_some() {
-        delay::amend_unit(cx, u, lo, vals);
+        unit_delay::amend(cx, u, lo, vals.len() as u32);
     }
     Ok(())
 }
@@ -438,11 +453,19 @@ pub(crate) fn commit_strength(
         forced.get(next).is_some_and(|r| r.0 <= at)
     };
     let plane = cx.arena.slice_mut(off, plane_words(unit.width));
+    let mut wait = match unit.delay {
+        Some(_) => cx.sched.pending.unit_wait(u),
+        None => None,
+    };
     let mut range: Option<(usize, usize)> = None;
     for (i, &v) in vals.iter().enumerate() {
         let at = lo + i as u32;
-        if plane_get(plane, at) != v && !is_forced(at) {
+        let old = plane_get(plane, at);
+        if old != v && !is_forced(at) {
             plane_set(plane, at, v);
+            if let Some(wait) = &mut wait {
+                wait.note_written(at, old, v);
+            }
             range = Some((range.map_or(i, |r| r.0), i + 1));
         }
     }
@@ -487,17 +510,17 @@ pub(crate) fn write_members(
     Ok(())
 }
 
-/// 単位のビット `[lo, lo + w)` の強度の面の変化を、メンバを強度付きで読むゲートに知らせる (R-2)。網の単位の書き込みは網を解いた結果
-/// なので、その網は起こさない。
-fn notify_strength(cx: &mut RtCtx<'_>, u: UnitId, lo: u32, w: u32) {
+/// 単位のビット `[lo, lo + w)` の強度の面の変化を、メンバを強度付きで読むゲートに知らせる (R-2)。網の単位の書き込みは
+/// 網を解いた結果なので、その網は起こさない。
+pub(crate) fn notify_strength(cx: &mut RtCtx<'_>, u: UnitId, lo: u32, w: u32) {
     for m in cx.design.nets.unit_members(u) {
         wake_strength_gates(cx, m.sig, m.elem, m.bit_lo + lo, w);
     }
 }
 
 /// 信号 `sig` (の要素 `elem`) のビット `[lo, lo + w)` を強度付きで読むゲート (`gate_strength_sens`) を、`GateId` 順に
-/// 起こす (R-2)。強度だけの変化の通知はここだけ
-/// (単位の解決と、上書きの開始・終了)。変化事象を起こさないモードでは何もしない。
+/// 起こす (R-2)。強度だけの変化の通知はここだけ (単位の解決と、上書きの開始・終了)。変化事象を起こさないモードでは
+/// 何もしない。
 pub(crate) fn wake_strength_gates(
     cx: &mut RtCtx<'_>,
     sig: SignalId,

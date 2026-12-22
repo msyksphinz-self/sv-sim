@@ -437,7 +437,13 @@ impl Case {
         let same = r.percent(40).then(|| r.pick(&DRIVE[1..]));
         let mut slots = vec![];
         for (s, &w) in widths.iter().enumerate() {
-            for _ in 0..if shape.edges { 1 } else { 1 + r.below(3) } {
+            // 枠が多い単位は、ビットの位置からタップを引く (`TapIndex`)。
+            let count = match r.below(8) {
+                _ if shape.edges => 1,
+                0 => 9 + r.below(6),
+                _ => 1 + r.below(3),
+            };
+            for _ in 0..count {
                 let strength = loop {
                     let d = same.map_or_else(|| (r.pick(&DRIVE), r.pick(&DRIVE)), |s| (s, s));
                     if d != (Strength::HighZ, Strength::HighZ) {

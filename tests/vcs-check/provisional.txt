@@ -233,7 +233,7 @@ c71a | V-71 | COMPILE | ce71   | error
 e72a | V-72 | CHK     | ce72   | (compile error)
 c72a | V-72 | COMPILE | ce72   | error
 e73a | V-73 | CHK     | ce73   | 21
-e74a | V-74 | CHK     | ce74   | 1 00000000
+e74a | V-74 | CHK     | ce74   | 1 00000xff
 e77a | V-77 | CHK     | ce77a  | 7
 e77b | V-77 | CHK     | ce77b  | 9
 e77c | V-77 | CHK     | ce77c  | 3

@@ -448,6 +448,57 @@ fn plusargs_binary_and_octal() {
     assert_eq!(out(&o), "1 00001010\n1 00001111\n");
 }
 
+// §21.6 (マネージャ決定 2026-12-22、M2-T11e): x・z の桁、符号、`_`、使えない文字 (`'bx`)、空の文字列。どれも 1 を返す。
+#[test]
+fn plusargs_unknown_digits_and_illegal_characters() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(
+        p,
+        "pu.v",
+        r#"module top; reg [15:0] v; real r;
+         initial begin
+           $display("%0d %h", $value$plusargs("hex=%h", v), v);
+           $display("%0d %b", $value$plusargs("bin=%b", v), v);
+           $display("%0d %h", $value$plusargs("neg=%d", v), v);
+           $display("%0d %b", $value$plusargs("dz=%d", v), v);
+           $display("%0d %b", $value$plusargs("bad=%d", v), v);
+           $display("%0d %b", $value$plusargs("bad=%h", v), v);
+           $display("%0d %h", $value$plusargs("none=%d", v), v);
+           $display("%0d %0.3f", $value$plusargs("units=%f", r), r);
+         end endmodule
+"#,
+    );
+    let o = svsim(
+        p,
+        &[
+            "run",
+            "pu.v",
+            "+hex=1_xZ",
+            "+bin=1x0z",
+            "+neg=-1_0",
+            "+dz=z",
+            "+bad=12g",
+            "+none=",
+            "+units=9.825V",
+        ],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(
+        out(&o).lines().collect::<Vec<_>>(),
+        [
+            "1 01xz",
+            "1 0000000000001x0z",
+            "1 fff6",
+            "1 zzzzzzzzzzzzzzzz",
+            "1 xxxxxxxxxxxxxxxx",
+            "1 xxxxxxxxxxxxxxxx",
+            "1 0000",
+            "1 9.825",
+        ]
+    );
+}
+
 // m-2: 実行時の診断も --diag-format json に従う。m-3: ログの誤りは DR0011・終了コード 2 (どのコマンドでも)
 #[test]
 fn json_runtime_diags_and_log_errors() {

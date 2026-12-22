@@ -841,7 +841,14 @@ impl Solver<'_> {
         for run in by_unit(nodes) {
             let u = run[0].unit;
             let end = at + run.len();
-            own_strength(design, cx.arena, u, 0, &mut w.own[at..end]);
+            own_strength(
+                design,
+                cx.arena,
+                &cx.sched.tap_index,
+                u,
+                0,
+                &mut w.own[at..end],
+            );
             for (lo, hi) in forced_unit_bits(cx, u, 0, run.len() as u32) {
                 let m = &design.nets.unit_members(u)[0];
                 for b in lo..hi {

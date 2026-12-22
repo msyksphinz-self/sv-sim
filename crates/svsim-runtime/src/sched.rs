@@ -43,6 +43,7 @@ use crate::net::NetScratch;
 use crate::net::changed::ChangedBits;
 use crate::net::delay::{PendingId, PendingTable};
 use crate::net::switch::SwitchTables;
+use crate::net::taps::TapIndex;
 use crate::r#override::OverrideTable;
 use crate::systask::SysState;
 use crate::thread::{Thread, ThreadId};
@@ -340,6 +341,8 @@ pub struct SchedState {
     comp_work: IndexVec<CompId, (u64, u64)>,
     /// スイッチ網の辺の表 (設計から決まり、変わらない)。
     pub(crate) switch_tables: Arc<SwitchTables>,
+    /// 単位のタップの表 (設計から決まり、変わらない)。
+    pub(crate) tap_index: Arc<TapIndex>,
     /// 残りの燃料。
     pub(crate) fuel: u64,
     /// 実行中のスレッド (無ければ [`ThreadId::NONE`])。
@@ -366,6 +369,10 @@ pub struct SchedState {
 /// - **なぜ最初からでないか**: ふつうの設計の実行順 (挿入順) を変えないため。落ち着く設計の再実行は、ふつう
 ///   数回で済む。64 は、それより十分に大きく、既定の上限 (`max_delta`) より十分に小さい値として選んだ。
 /// - **なぜ倍数のときは末尾か**: 自分を起こし続ける網が先頭を占めると、その発振を止めるはずの他の要素が動けない。
+///
+/// 「先頭・末尾」と公平さ (ほかの要素もいつかは動ける) の説明は `Fifo` だけの話。`Reverse` は末尾から、`Shuffle` は乱数で
+/// 選んだ位置から取り出すので、入れる位置で順番を決められず、いつも末尾に入れる。`Reverse` (LIFO) では、自分を起こし続ける
+/// 要素より前に入った要素は、もともと動けない。
 const COMP_FRONT_AFTER: u64 = 64;
 
 /// [`comp_work_unit`] の定数: 1 時刻に、大きさ N の網の作業量を少なくとも `4·N²` まで許す。
@@ -429,6 +436,7 @@ impl SchedState {
                 .map(|c| (0, (c.nodes.len() + c.switches.len()) as u64))
                 .collect(),
             switch_tables: Arc::new(SwitchTables::new(design)),
+            tap_index: Arc::new(TapIndex::new(design)),
             fuel,
             current: ThreadId::NONE,
             doomed: ThreadId::NONE,

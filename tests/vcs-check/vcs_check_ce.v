@@ -839,8 +839,8 @@ module vcs_check_ce;
   // ==================================================================
   // V-74 $value$plusargs with %h and a 0x prefix (+v74=0xff)  21.6 /
   //      M1 (plusargs.rs).  The plusarg is given at run time (README).
-  //      Provisional: 0x is not accepted; the conversion stops at x and
-  //      gives 0 (found = 1).
+  //      Provisional: 0x is not a prefix.  x is a hex digit (one unknown
+  //      digit), so the value is 32'h0xff (found = 1).
   // ==================================================================
   reg [31:0] ce74_v;
   integer ce74_ok;
@@ -850,7 +850,7 @@ module vcs_check_ce;
       ce74_v = 32'h1234;
       ce74_ok = $value$plusargs("v74=%h", ce74_v);
       $sformat(got, "%0d %h", ce74_ok, ce74_v);
-      vc_check("e74a", "V-74", got, "1 00000000");
+      vc_check("e74a", "V-74", got, "1 00000xff");
     end
   endtask
 `endif
