@@ -1002,6 +1002,11 @@ pub fn generate_instances(
                 (DriverKind::Proc, ww.behav_proc.get(i as usize).copied())
             }
             svsim_elab::DriverKind::Subr(_) => (DriverKind::Proc, None),
+            // M2-T8: ガード (UN0499) と UN0401 が先に止めるので、ここには来ない。M2-T14a/T14b で配線する。
+            svsim_elab::DriverKind::Gate { .. }
+            | svsim_elab::DriverKind::Pull { .. }
+            | svsim_elab::DriverKind::Switch { .. }
+            | svsim_elab::DriverKind::Unconnected { .. } => continue,
         };
         let pi = proc.and_then(|p| proc_inst_of(d.writer, p));
         let key = (target, kind as u8, pi);
@@ -1134,6 +1139,15 @@ fn m2a_not_wired_guard(elab: &ElabDesign, diags: &mut DiagSink) -> bool {
     use svsim_sema::hir::{DeclKind, NetKind};
     let hir = &*elab.hir;
     let mut ok = true;
+    for span in unresolved_nets(elab) {
+        err(
+            diags,
+            codes::UN0499,
+            span,
+            "a net with more than one driver is not executed yet (M2a work in progress)",
+        );
+        ok = false;
+    }
     let mut seen = std::collections::BTreeSet::new();
     for sp in elab.specs.iter() {
         if !seen.insert(sp.module.index()) {
@@ -1206,6 +1220,61 @@ fn m2a_not_wired_guard(elab: &ElabDesign, diags: &mut DiagSink) -> bool {
         }
     }
     ok
+}
+
+/// 解決しないと正しく実行できないネットのドライバの位置 (ガード用。M2-T14a で単位を作ったら外す)。
+/// 組 (`NetClass`) の多重ドライバと、別名の候補をまだ `PortConn` で実行するために重なるもの。
+fn unresolved_nets(elab: &ElabDesign) -> Vec<svsim_common::source::Span> {
+    use svsim_elab::PortLinkKind as L;
+    let t = &elab.drivers;
+    let mut out = Vec::new();
+    for c in &t.classes {
+        if let [_, second, ..] = t.drivers_of_class(c) {
+            out.push(t.drivers[second.driver as usize].span);
+        }
+    }
+    for ds in t
+        .drivers
+        .chunk_by(|a, b| (a.inst, a.decl) == (b.inst, b.decl))
+    {
+        let m = &elab.hir.modules[elab.spec_of(ds[0].inst).module];
+        if !matches!(m.decls[ds[0].decl].kind, hir::DeclKind::Net(_)) {
+            continue;
+        }
+        let collapsed = |l: u32| {
+            matches!(
+                t.links[l as usize].kind,
+                L::Collapse {
+                    with_var: false,
+                    ..
+                }
+            )
+        };
+        let mut v: Vec<_> = ds
+            .iter()
+            .filter(|d| !d.link.is_some_and(collapsed))
+            .map(|d| {
+                let (lo, w) = d.bits.unwrap_or((0, u32::MAX));
+                (d.elem, lo, lo.saturating_add(w), d.span)
+            })
+            .filter(|d| d.1 < d.2)
+            .collect();
+        v.sort_by_key(|d| (d.0, d.1));
+        // 要素の無いドライバは全要素に掛かる。
+        let whole = v.first().is_some_and(|d| d.0.is_none()) && v.iter().any(|d| d.0.is_some());
+        let mut reach = 0;
+        for w in 0..v.len() {
+            if w > 0 && v[w].0 != v[w - 1].0 {
+                reach = 0;
+            }
+            if whole || v[w].1 < reach {
+                out.push(v[w].3);
+                break;
+            }
+            reach = reach.max(v[w].2);
+        }
+    }
+    out
 }
 
 /// システムタスクの書式 (文字列リテラルの書式だけ。§21.2.1) に `%v` があるか (ガード用)。

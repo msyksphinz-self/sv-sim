@@ -7,9 +7,10 @@ use std::collections::HashMap;
 use svsim_common::source::Span;
 use svsim_mir::{ArgKind, Support, SysTaskId};
 use svsim_sema::hir::{
-    Callee, DeclKind, DeclRole, ExprId, ExprKind, HierPath, MODULE_SCOPE, ModuleDef, PortDir,
-    ScopeId, StmtId, StmtKind, SubrId, SubrKind, Timing,
+    Callee, DeclKind, DeclRole, ExprId, ExprKind, HierPath, HirDelay, MODULE_SCOPE, ModuleDef,
+    PortDir, ProcContKind, ScopeId, StmtId, StmtKind, SubrId, SubrKind, Timing,
 };
+use svsim_sema::typeck::DelaySelect;
 
 use crate::{HierSite, SiteKey, SiteKind};
 
@@ -32,6 +33,19 @@ pub(crate) struct Write {
     pub memory: bool,
 }
 
+/// 手続き的連続代入の対象 1 個 (§10.6)。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Override {
+    /// 文。
+    pub stmt: StmtId,
+    /// `assign`/`deassign` か `force`/`release` か。
+    pub kind: ProcContKind,
+    /// `deassign`/`release`。
+    pub end: bool,
+    /// 対象の式。
+    pub expr: ExprId,
+}
+
 /// モジュール 1 個の解析結果。
 #[derive(Debug, Default)]
 pub(crate) struct ModInfo {
@@ -47,6 +61,8 @@ pub(crate) struct ModInfo {
     pub cont_lhs: Vec<ExprId>,
     /// 手続きの書き込み (変数のドライバ。plan.md §5.6)。
     pub writes: Vec<Write>,
+    /// 手続き的連続代入の対象 (`writes` には入れない。§10.6)。
+    pub overrides: Vec<Override>,
     /// 階層名のタスク呼び出しの文と、それを含む構文 (output/inout の書き込みは解決後に分かる)。
     pub hier_task_calls: Vec<(StmtId, Writer)>,
 }
@@ -76,13 +92,16 @@ impl ModInfo {
 
 struct Walker<'m> {
     m: &'m ModuleDef,
+    delays: DelaySelect,
     info: ModInfo,
 }
 
-/// モジュール `m` を解析する。
-pub(crate) fn analyze(m: &ModuleDef) -> ModInfo {
+/// モジュール `m` を解析する。`delays` は min:typ:max (§11.11) で選ぶ枝 (型検査と同じもの。型検査は
+/// 選ばない枝を型付けしないので、ここでも選んだ枝だけをたどる)。
+pub(crate) fn analyze(m: &ModuleDef, delays: DelaySelect) -> ModInfo {
     let mut w = Walker {
         m,
+        delays,
         info: ModInfo::default(),
     };
     // 宣言の初期値 (ネット宣言の代入、変数の初期値)。パラメータの値は定数なので見ない。
@@ -97,6 +116,17 @@ pub(crate) fn analyze(m: &ModuleDef) -> ModInfo {
         w.info.cont_lhs.push(ca.lhs);
         w.expr(ca.lhs, MODULE_SCOPE, None);
         w.expr(ca.rhs, MODULE_SCOPE, None);
+        w.delay(ca.delay.as_ref()); // §10.3.3
+    }
+    // ネットの遅延 (§6.7)、ゲートの端子と遅延 (§28.3、§28.16)。
+    for a in &m.net_attrs {
+        w.delay(a.delay.as_ref());
+    }
+    for g in &m.gates {
+        for &t in &g.terminals {
+            w.expr(t, MODULE_SCOPE, None);
+        }
+        w.delay(g.delay.as_ref());
     }
     for (i, p) in m.procs.iter().enumerate() {
         w.stmts(p.body, MODULE_SCOPE, Writer::Proc(i as u32), false);
@@ -147,6 +177,13 @@ impl Walker<'_> {
         });
     }
 
+    /// 遅延の値 (1〜3 個) をたどる。
+    fn delay(&mut self, d: Option<&HirDelay>) {
+        for e in d.iter().flat_map(|d| d.values()) {
+            self.expr(e, MODULE_SCOPE, None);
+        }
+    }
+
     /// 式をたどる (値の文脈)。`writer` は書き込みを記録する構文 (システム関数の出力の引数)。
     fn expr(&mut self, root: ExprId, scope: ScopeId, writer: Option<Writer>) {
         let m = self.m;
@@ -178,7 +215,9 @@ impl Walker<'_> {
                 ExprKind::Slice {
                     base, left, right, ..
                 } => work.extend([*right, *left, *base]),
-                ExprKind::MinTypMax { min, typ, max } => work.extend([*max, *typ, *min]),
+                ExprKind::MinTypMax { min, typ, max } => {
+                    work.push(self.delays.pick(*min, *typ, *max));
+                }
                 ExprKind::Call { callee, args } => {
                     if let Callee::Hier(_) = callee {
                         self.site(SiteKey::Expr(e), SiteKind::Call, scope, x.span);
@@ -354,12 +393,26 @@ impl Walker<'_> {
                 }
                 StmtKind::SysTask { task, args } => self.sys_task(*task, args, scope, writer),
                 StmtKind::ExprStmt(e) => self.expr(*e, scope, wr),
-                // M2-T5: 手続き的連続代入。書き込み (writes) には数えず、階層名の位置だけ集める (M2-T8 で見直す)。
-                StmtKind::ProcCont { lhs, rhs, .. } => {
+                // 手続き的連続代入 (§10.6)。普通の書き込み (writes) ではなく overrides に入れる。
+                StmtKind::ProcCont { kind, lhs, rhs } => {
+                    self.info.overrides.push(Override {
+                        stmt: s,
+                        kind: *kind,
+                        end: false,
+                        expr: *lhs,
+                    });
                     self.expr(*lhs, scope, wr);
                     self.expr(*rhs, scope, wr);
                 }
-                StmtKind::ProcContEnd { target, .. } => self.expr(*target, scope, wr),
+                StmtKind::ProcContEnd { kind, target } => {
+                    self.info.overrides.push(Override {
+                        stmt: s,
+                        kind: *kind,
+                        end: true,
+                        expr: *target,
+                    });
+                    self.expr(*target, scope, wr);
+                }
             }
         }
     }

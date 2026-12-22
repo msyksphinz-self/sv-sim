@@ -266,7 +266,7 @@ impl<'h> Elab<'h, '_> {
             return i.clone();
         }
         let hir = self.hir;
-        let i = Rc::new(analyze(&hir.modules[m]));
+        let i = Rc::new(analyze(&hir.modules[m], self.opts.ty.delays));
         self.mods[m.index()] = Some(i.clone());
         i
     }

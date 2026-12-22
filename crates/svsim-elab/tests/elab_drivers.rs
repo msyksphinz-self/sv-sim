@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use svsim_elab::{DriverKind, ElabOptions};
+use svsim_elab::{DriverKind, ElabOptions, NetClass};
 use svsim_mir::{TimeExp, Timescale};
 
 /// 連続代入・ネット宣言の代入・ポートの接続・手続きの書き込みが表に載る。
@@ -43,15 +43,27 @@ fn driver_table_contents() {
     );
 }
 
-/// 同じネットに `assign` 2 つは `UN0302` (M2。TC44)。
+/// 多重ドライバの組の (幅, ドライバの数) (M2 plan.md §4.2 の 1)。
+fn multi(e: &Elab) -> Vec<(u32, usize)> {
+    let d = e.assert_clean();
+    let n = |c: &NetClass| (c.width, d.drivers.drivers_of_class(c).len());
+    d.drivers
+        .classes
+        .iter()
+        .map(n)
+        .filter(|x| x.1 > 1)
+        .collect()
+}
+
+/// §6.6、§28.12: 同じネットに `assign` 2 つは診断なしで、2 ドライバの組になる (M1 の `UN0302` は出ない。
+/// M2-TC38 の 8)。
 #[test]
-fn two_assigns_are_un0302() {
+fn two_assigns_are_one_class() {
     let e = elab("module top; wire w; assign w = 1'b0; assign w = 1'b1; endmodule\n");
-    e.assert_has("UN0302");
-    assert!(e.design.is_none());
+    assert_eq!(multi(&e), [(1, 2)]);
     // ネット宣言の代入 + assign も。
     let e = elab("module top; wire w = 1'b0; assign w = 1'b1; endmodule\n");
-    e.assert_has("UN0302");
+    assert_eq!(multi(&e), [(1, 2)]);
 }
 
 /// ビットの範囲が重ならない部分選択・ビット選択のドライバは多重ドライバではない。
@@ -60,51 +72,54 @@ fn disjoint_parts_are_fine() {
     let e = elab(
         "module top; wire [7:0] b; assign b[0] = 1'b0; assign b[1] = 1'b1; assign b[7:2] = 6'h0; endmodule\n",
     );
-    e.assert_clean();
-    let e = elab("module top; wire [7:0] b; assign b[3:0] = 0; assign b[4:3] = 0; endmodule\n");
-    e.assert_has("UN0302");
+    assert_eq!(multi(&e), []);
+    // 重なる 1 ビットだけが多重。
+    let e =
+        elab("module top; wire [7:0] b; assign b[3:0] = 4'h0; assign b[4:3] = 2'h0; endmodule\n");
+    assert_eq!(multi(&e), [(1, 2)]);
     // 連結の左辺。
     let e = elab(
         "module top; wire [3:0] a; wire [3:0] c; assign {a[1:0], c} = 0; assign a[3:2] = 0; endmodule\n",
     );
-    e.assert_clean();
+    assert_eq!(multi(&e), []);
     // ネットの配列の定数の要素。
     let e = elab("module top; wire [7:0] m [0:1]; assign m[0] = 0; assign m[1] = 1; endmodule\n");
-    e.assert_clean();
+    assert_eq!(multi(&e), []);
 }
 
-/// 子の出力 2 つを別々の部分につなぐのは良く、同じネットにつなぐと `UN0302`。
+/// 子の出力 2 つを別々の部分につなぐのは単独、同じネットにつなぐと 2 ドライバ (§23.3.3)。
 #[test]
 fn port_outputs() {
     let m = "module m (output [3:0] y); assign y = 4'h5; endmodule\n";
     let e = elab(&format!(
         "{m}module top; wire [7:0] b; m u1 (.y(b[3:0])); m u2 (.y(b[7:4])); endmodule\n"
     ));
-    e.assert_clean();
+    assert_eq!(multi(&e), []);
     let e = elab(&format!(
         "{m}module top; wire [3:0] b; m u1 (.y(b)); m u2 (.y(b)); endmodule\n"
     ));
-    e.assert_has("UN0302");
+    assert_eq!(multi(&e), [(4, 2)]);
     // 子の出力 + 親の assign。
     let e = elab(&format!(
         "{m}module top; wire [3:0] b; m u1 (.y(b)); assign b = 0; endmodule\n"
     ));
-    e.assert_has("UN0302");
+    assert_eq!(multi(&e), [(4, 2)]);
 }
 
-/// 入力ポート: 親の変数 (手続きで書く) をつなぐのは 1 ドライバ。子が自分の入力ポートにも assign すると 2 つ。
+/// 入力ポート: 親の変数 (手続きで書く) をつなぐのは 1 ドライバ。子が自分の入力ポートにも assign すると、
+/// 子のネットが 2 ドライバ (変数の接続は 1 つの連続のドライバ。R-4)。変数はエラーにならない。
 #[test]
 fn port_inputs() {
     let e = elab(
         "module m (input a); endmodule\n\
          module top; reg r; m u (.a(r)); initial r = 0; always #1 r = ~r; endmodule\n",
     );
-    e.assert_clean();
+    assert_eq!(multi(&e), []);
     let e = elab(
         "module m (input a); assign a = 1'b0; endmodule\n\
          module top; reg r; m u (.a(r)); initial r = 0; endmodule\n",
     );
-    e.assert_has("UN0302");
+    assert_eq!(multi(&e), [(1, 2)]);
 }
 
 /// 変数を複数の手続きで書くのは多重ドライバではない (§6.5 の変数)。
@@ -194,29 +209,32 @@ fn const_expr_index_elements_are_distinct() {
     );
     let d = e.assert_clean();
     let top = e.inst("top");
-    let elems: Vec<Option<i64>> = d
+    let elems: Vec<Option<u64>> = d
         .drivers
         .of(top, e.decl(top, "m"))
         .iter()
         .map(|x| x.elem)
         .collect();
     assert_eq!(elems, [Some(0), Some(1)]);
-    // 同じ要素なら UN0302。
+    // 同じ要素なら 2 ドライバ。
     let e = elab(
         "module top; localparam I = 1; wire [7:0] m [0:1];\n\
            assign m[I-1] = 8'h0; assign m[0] = 8'h1;\n\
          endmodule\n",
     );
-    e.assert_has("UN0302");
+    assert_eq!(multi(&e), [(8, 2)]);
 }
 
-/// m-1: 幅の違う名前全体同士のポート接続は接続先全体を駆動する連続代入とみなす (§23.3.3) ので、
-/// 親の側の部分への代入と重なって `UN0302` になる (現状の規則を固定する。[要VCS確認 V-55])。
+/// 幅の違うネット同士のポート接続は、下位の揃うビットだけをつなぐ (M2 plan.md §4.5、U-5 の案 a)。
+/// 親の余りのビットへの代入とは重ならない (M1 の規則 (V-55) からの変更。[要VCS確認 V-88])。
 #[test]
 fn width_mismatched_whole_port_and_partial_assign() {
     let e = elab(
         "module m (output [3:0] y); assign y = 4'h5; endmodule\n\
          module top; wire [7:0] b; m u (.y(b)); assign b[7:4] = 4'h0; endmodule\n",
     );
-    e.assert_has("UN0302");
+    assert_eq!(e.codes(), ["SM0123"], "{}", e.dump());
+    let t = &e.d().drivers;
+    assert!(t.classes.iter().all(|c| c.drivers.len() == 1));
+    assert_eq!(t.links[0].widths, (8, 4));
 }

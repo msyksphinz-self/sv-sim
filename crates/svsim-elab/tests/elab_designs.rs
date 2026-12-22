@@ -1,5 +1,5 @@
 //! 設計集 (`tests/designs/*`) の全設計をエラボし、エラーが 0 件であることを確かめる
-//! (M1-T12 の完了条件。`meta.toml` の `files` (無ければ `top.v`) を順に読み、`top` をトップにする)。
+//! (M1-T12 の完了条件。sv-sim がまだ実行できない設計 (`svsim_pending`、M2a) もエラボは通る (M2-T8)。`meta.toml` の `files` (無ければ `top.v`) を順に読み、`top` をトップにする)。
 
 mod common;
 
@@ -37,16 +37,9 @@ fn designs_elaborate_without_errors() {
         .unwrap()
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.join("meta.toml").is_file())
-        // sv-sim の対応待ちの設計 (meta.toml の `svsim_pending`、tests/designs/README.md) は飛ばす
-        .filter(|p| {
-            !std::fs::read_to_string(p.join("meta.toml"))
-                .unwrap_or_default()
-                .lines()
-                .any(|l| l.trim_start().starts_with("svsim_pending"))
-        })
         .collect();
     dirs.sort();
-    assert!(dirs.len() >= 40, "designs: {}", dirs.len());
+    assert!(dirs.len() >= 61, "designs: {}", dirs.len());
     let mut bad = Vec::new();
     let mut n_insts = 0;
     for d in &dirs {

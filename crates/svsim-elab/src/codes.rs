@@ -37,10 +37,21 @@ pub const EL0010: DiagCode = DiagCode("EL0010");
 pub const EL0011: DiagCode = DiagCode("EL0011");
 /// 警告: 空のポート (`module m(a, , b)` の 2 番目) に式をつないだ (式は使わない。§23.2.2.1)。
 pub const EL0012: DiagCode = DiagCode("EL0012");
+/// 警告: ポートでつないだネットの型が違い、支配する型が無い (外側のネットの型を使う。§23.3.3.7 推定、
+/// M2 plan.md §4.5 の D-3。[要VCS確認 V-88])。
+pub const EL0013: DiagCode = DiagCode("EL0013");
+/// `uwire` の同じビットに 2 つ以上のドライバがある、または `uwire` を双方向スイッチの端子につないだ
+/// (§6.6.2 推定。[要VCS確認 V-112])。ポートでつないだネットをまとめた後で数える。
+pub const EL0014: DiagCode = DiagCode("EL0014");
+/// 変数の同じビットに連続のドライバ (連続代入、出力ポートの接続) が 2 つ以上ある (§6.5)。
+pub const EL0015: DiagCode = DiagCode("EL0015");
+/// 変数の同じビットに連続のドライバと手続きの書き込みの両方がある (§6.5)。
+pub const EL0016: DiagCode = DiagCode("EL0016");
 /// 上向きの階層参照、または別のトップから始まる階層参照 (§23.8。M2)。1 つ目の名前が自分・祖先の
 /// インスタンスのモジュール名か、トップのモジュール名のときだけ (それ以外は `EL0008`)。
 pub const UN0301: DiagCode = DiagCode("UN0301");
-/// ネットのドライバが 2 つ以上ある (多重ドライバの解決は M2。plan.md §5.6)。
+/// 欠番 (M1: ネットの多重ドライバ)。M2-T8 から出さない: ネットは解決し (§28.12)、`uwire` は `EL0014`、
+/// 変数は `EL0015`/`EL0016`。定義は番号の再利用を防ぐために残す。
 pub const UN0302: DiagCode = DiagCode("UN0302");
 /// パラメータを階層名で参照した (§23.6。M2)。
 pub const UN0303: DiagCode = DiagCode("UN0303");
@@ -50,7 +61,7 @@ pub const UN0303: DiagCode = DiagCode("UN0303");
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
     EL0001, EL0002, EL0003, EL0004, EL0005, EL0006, EL0007, EL0008, EL0009, EL0010, EL0011, EL0012,
-    UN0301, UN0302, UN0303,
+    EL0013, EL0014, EL0015, EL0016, UN0301, UN0302, UN0303,
 ];
 
 #[cfg(test)]

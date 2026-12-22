@@ -15,7 +15,10 @@
 //! 2. **段階 2 (本体)** (R-23): 全特殊化の本体を型検査する。下向きの階層名はインスタンス木から解決して
 //!    ([`HierTarget`])、その型を [`HierTypes`](svsim_sema::typeck::HierTypes) で型検査に渡す。親の側の
 //!    ポートの接続の式とパラメータの上書きの式も親の文脈で型付けする。
-//! 3. **ドライバ表** ([`DriverTable`]、plan.md §5.6) と、ネットの多重ドライバの検出 (`UN0302`)。
+//! 3. **ドライバ表 v2** ([`DriverTable`]、M2 plan.md §4.1〜§4.8): ドライバ (強度・遅延、ゲート・pull・
+//!    スイッチの端子を含む)、ポートのつなぎ方の候補 ([`PortLink`])、手続き的連続代入の対象
+//!    ([`OverrideTarget`])、つないだネットのビット範囲ごとの組 ([`NetClass`])。`uwire` と変数の多重
+//!    ドライバはここでエラー (`EL0014`〜`EL0016`)。
 //! 4. **timescale** (§3.14、§22.7): モジュールごとの単位・精度と、設計全体の精度 (最小)。
 //!
 //! # 規格で決まらず暫定で決めたこと (報告事項)
@@ -28,14 +31,19 @@
 //!   インスタンス)、(2) 自分のモジュールの名前なら自分のインスタンス、(3) それ以外で、祖先の
 //!   インスタンスのモジュールの名前か、トップのモジュールの名前なら上向き・別のトップの参照として
 //!   `UN0301` (M2)、(4) どれでもなければ `EL0008`。
-//! - 多重ドライバの判定 (plan.md §5.6): ポートで「名前全体」同士をつないだ宣言を 1 つの組にまとめ
-//!   (ポートコラプスの候補)、組の中のドライバ (連続代入、ネット宣言の代入、式でつないだポート、
-//!   手続きで書かれる変数は 1 つと数える) のビットの範囲が重なれば `UN0302`。範囲は LSB をそろえた
-//!   位置で比べ、定数の部分選択・ビット選択と定数の添字の配列要素だけを区別する (それ以外は全体)。
-//!   定数式の添字 (`m[I-1]`) は型検査が定数に畳み込むので要素として区別される。
-//!   幅の違う名前全体同士のポート接続も 1 つの組にまとめ、ポートの接続は接続先の全体を駆動する
-//!   連続代入とみなす (§23.3.3)。したがって、子の出力 `[3:0]` を親の `[7:0] b` に名前全体で
-//!   つなぎ、親で `assign b[7:4] = ...` とすると `UN0302` になる [要VCS確認 V-55]。
+//! - 多重ドライバの判定 (M2 plan.md §4.5、§4.8): 両側がネットのポート接続 (方向は問わない。U-5 の案 a) で
+//!   つながるビットを 1 つの組 ([`NetClass`]) にまとめ、組ごとにドライバを数える。ネットは診断しない
+//!   (解決する)。範囲は LSB を 0 とする位置で比べ、定数の選択と定数の添字の配列要素を区別する
+//!   (それ以外は全体)。変数は §6.5 に従い、同じビットの連続のドライバが 2 つ以上、または連続の
+//!   ドライバと手続きの書き込み (手続き的な `assign` を含む。`force` は含まない) の両方なら誤り。
+//! - 幅の違うネット同士のポート接続は下位の揃うビットだけをつなぐ (余りのビットは未接続。
+//!   [要VCS確認 V-88])。M1 の「接続先の全体を駆動する」規則 (V-55) は、両側がネットのときは使わない。
+//! - ネット型の違う接続の型は [`dominating_net_kind`] の表 (§23.3.3.7 推定)。3 つ以上つながるときは
+//!   インスタンスの前順 (外側が先) に畳み込む。
+//! - ゲートの出力・スイッチ・`pullup`/`pulldown` の端子が 2 ビット以上なら、最下位の 1 ビットだけを
+//!   駆動する [要VCS確認 V-120]。
+//! - `` `unconnected_drive`` は、その指令の下で定義したモジュールのインスタンスの、未接続の入力ポート
+//!   だけに効く (トップのポートは対象外) [要VCS確認 V-109]。
 //! - パラメータの上書きの式は、子のパラメータに型・範囲があればその型への代入として親の文脈で
 //!   評価する (§6.20.2、§10.8)。[要VCS確認 V-56]
 //! - `$fsdbDumpvars` 等の no-op のシステムタスクの引数は解決しない (no-op なので使わない。型検査も
@@ -56,22 +64,29 @@ mod drivers;
 mod elab;
 mod hier;
 mod modres;
+mod nets;
 mod walk;
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use svsim_common::IndexVec;
 use svsim_common::intern::Symbol;
 use svsim_common::source::Span;
+use svsim_logic::strength::DriveStrength;
 use svsim_mir::{TimeExp, Timescale};
 use svsim_sema::consteval::ConstValue;
-use svsim_sema::hir::{DeclId, ExprId, Hir, ModuleId, PortDir, ScopeId, StmtId, SubrId};
+use svsim_sema::hir::{
+    DeclId, ExprId, Hir, HirDelay, ModuleId, NetKind, PortDir, ProcContKind, ScopeId, StmtId,
+    SubrId,
+};
 use svsim_sema::typeck::{ConstId, SubrSig, TExpr, TExprId, TyOptions};
 use svsim_sema::types::DeclType;
 
 pub use elab::{elaborate, elaborate_with};
 pub use modres::{ModuleResolver, NoResolver, resolve_modules};
+pub use nets::dominating_net_kind;
 pub use svsim_mir::InstId;
 
 svsim_common::define_index! {
@@ -384,19 +399,52 @@ pub enum DriverKind {
     /// どのプロセスの書き込みかは呼び出し方で決まるので、ここでは結び付けない。プロセスへの
     /// 結び付けは mirgen/M2 が呼び出しのグラフから求める前提 (plan.md §5.6)。
     Subr(SubrId),
+    /// ゲートの出力端子 (`writer` のモジュールの `gates[gate].terminals[term]`。§28.3)。
+    Gate {
+        /// ゲートの番号。
+        gate: u32,
+        /// 端子の番号。
+        term: u32,
+    },
+    /// `pullup` (`value: true`) / `pulldown` (`value: false`) の定数のドライバ (§28.10)。
+    Pull {
+        /// ゲートの番号。
+        gate: u32,
+        /// 駆動する値。
+        value: bool,
+    },
+    /// 双方向スイッチ (`tran` 系) の端子 (§28.8)。ネットの値を伝えるだけで、ドライバの枠は要らない
+    /// (スイッチ網の節点になる。M2 plan.md §4.9)。
+    Switch {
+        /// ゲートの番号。
+        gate: u32,
+        /// 端子の番号 (0 か 1)。
+        term: u32,
+    },
+    /// `` `unconnected_drive`` による未接続の入力ポートの定数のドライバ (§22.9)。`writer` は親。
+    Unconnected {
+        /// 子のインスタンス。
+        child: InstId,
+        /// 子のポートの番号。
+        port: u32,
+        /// 駆動する値 (`pull1` なら真)。
+        value: bool,
+    },
 }
 
-/// ドライバ 1 個。
+/// ドライバ 1 個 (左辺値の葉ごと。`assign {a, b} = e;` は 2 個)。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Driver {
     /// 駆動される宣言のインスタンス。
     pub inst: InstId,
     /// 駆動される宣言。
     pub decl: DeclId,
-    /// 駆動するビットの範囲 (LSB を 0 とする位置、幅)。`None` は全体。
+    /// 駆動するビットの範囲 (LSB を 0 とする位置、幅。宣言の幅で切ってある)。`None` は全体 (定数でない
+    /// 選択を含む)。範囲外の選択などで 1 ビットも駆動しなければ幅 0。
     pub bits: Option<(u32, u32)>,
-    /// 駆動する配列の要素 (宣言の添字の値)。`None` は全体 (配列でない、または添字が定数でない)。
-    pub elem: Option<i64>,
+    /// 駆動する配列の要素の通し番号 ([`svsim_mir::ArrayLayout::linear_index`] と同じ行優先)。`None` は
+    /// 全体 (配列でない、または添字が定数でない)。
+    pub elem: Option<u64>,
     /// 種類。
     pub kind: DriverKind,
     /// 駆動する構文のあるインスタンス。
@@ -405,13 +453,180 @@ pub struct Driver {
     pub whole_port: bool,
     /// 位置。
     pub span: Span,
+    /// 左辺値の葉の番号 (書いた順、0 から。局所番号の規則 (5)、M2 plan.md §4.3)。
+    pub leaf: u32,
+    /// 左辺値の全体 (連結) の中で、この葉の駆動する先頭のビットの位置 (LSB = 0)。
+    pub src_lo: u32,
+    /// 駆動強度 (§28.11。既定は補ってある: `pullup` 等は pull、他は strong)。強度を持たない種類
+    /// (手続き・MOS・スイッチ) では意味を持たない。
+    pub strength: DriveStrength,
+    /// 遅延 (連続代入 §10.3.3、ゲート §28.16)。式は `writer` のモジュールのもの。ネットの遅延は
+    /// ドライバではなく宣言の側 (`ModuleDef::net_attrs`)。ゲートの値は [`SpecDelays`] にもある。
+    pub delay: Option<HirDelay>,
+    /// ポートの接続 (`PortIn`/`PortOut`) なら [`DriverTable::links`] の添字。
+    pub link: Option<u32>,
 }
 
-/// ドライバ表 (plan.md §5.6)。(インスタンス, 宣言) の順に並べてある。
+/// ネットのビット範囲の先頭 (インスタンスの宣言の、要素とビット)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct NetBits {
+    /// インスタンス。
+    pub inst: InstId,
+    /// 宣言。
+    pub decl: DeclId,
+    /// 配列のネットの要素の通し番号。`None` は、配列でなければ全体、配列なら他の組に出てこない
+    /// 残りの全要素 ([`NetClass`])。
+    pub elem: Option<u64>,
+    /// 先頭のビット (LSB = 0)。
+    pub bit_lo: u32,
+}
+
+/// ポートの接続のつなぎ方の候補 (M2 plan.md §4.5)。
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum PortLinkKind {
+    /// ポートコラプス (格納の共有) の候補: 両側が宣言の全体で、形 (幅・2/4 値・配列) が同じ。
+    Collapse {
+        /// 親の宣言。
+        parent_decl: DeclId,
+        /// 子の宣言。
+        child_decl: DeclId,
+        /// 片側が変数 (入力ポートの親、または出力ポートの子)。まとめるのは、まとめた実体が解決単位に
+        /// ならないときだけ (R-4)。組 ([`NetClass`]) ではまとめず、接続を 1 つのドライバとして数える。
+        with_var: bool,
+    },
+    /// 静的な別名の候補: 両側ともネットの左辺値 (名前・定数の選択・連結)。`inout` と、U-5 の案 (a) の
+    /// 入力・出力ポート。揃うビットだけが [`DriverTable::alias_segs`] の範囲にある。
+    Alias {
+        /// [`DriverTable::alias_segs`] の範囲。
+        segs: Range<u32>,
+    },
+    /// 連続代入 (`PortConn`)。親の側が式・変数、または片側が変数。
+    Conn,
+}
+
+/// ポートの接続 1 個 (インスタンスごと。未接続と空のポートは無い)。
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct PortLink {
+    /// 親。
+    pub parent: InstId,
+    /// 子。
+    pub child: InstId,
+    /// 子のポートの番号。
+    pub port: u32,
+    /// 方向。
+    pub dir: PortDir,
+    /// 親の側の式の幅とポートの幅 (違えば余りのビットがある。整数でなければ 0)。
+    pub widths: (u32, u32),
+    /// 親の側がネットの左辺値 (階層名を含む) (U-5 の材料)。
+    pub parent_net_lvalue: bool,
+    /// つなぎ方。
+    pub kind: PortLinkKind,
+    /// 位置。
+    pub span: Span,
+}
+
+/// 静的な別名の 1 区間: 親の側の `[parent.bit_lo, +width)` と子の側の `[child.bit_lo, +width)` が同じ。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct AliasSeg {
+    /// 親の側。
+    pub parent: NetBits,
+    /// 子の側。
+    pub child: NetBits,
+    /// 幅 (1 以上)。
+    pub width: u32,
+}
+
+/// 手続き的連続代入の対象 1 個 (対象の式の葉ごと。§10.6)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct OverrideTarget {
+    /// 対象のインスタンス。
+    pub inst: InstId,
+    /// 対象の宣言。
+    pub decl: DeclId,
+    /// ビットの範囲 ([`Driver::bits`] と同じ)。
+    pub bits: Option<(u32, u32)>,
+    /// 要素 ([`Driver::elem`] と同じ)。
+    pub elem: Option<u64>,
+    /// `assign`/`deassign` か `force`/`release` か。
+    pub kind: ProcContKind,
+    /// `deassign`/`release` なら真 (これだけなら解決単位は要らない)。
+    pub end: bool,
+    /// 文のあるインスタンス。
+    pub writer: InstId,
+    /// 文。
+    pub stmt: StmtId,
+    /// 対象の式の葉の番号。
+    pub leaf: u32,
+    /// 位置 (対象の式)。
+    pub span: Span,
+}
+
+/// 組に寄与するドライバ (`svsim_mir::UnitTap` に対応)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct ClassDriver {
+    /// [`DriverTable::drivers`] の添字。
+    pub driver: u32,
+    /// ドライバの対象の宣言の中の、組のビット 0 に当たるビット。
+    pub bit_lo: u32,
+}
+
+/// つながったネットのビット範囲の組 (解決単位の候補。M2 plan.md §4.2)。
+///
+/// 両側がネットのポートの接続 ([`PortLinkKind::Collapse`] (`with_var` でない) と
+/// [`PortLinkKind::Alias`]) をまとめた後の、メンバもドライバも同じ最大の連続したビット範囲。設計の全
+/// ネットの全ビットが、ちょうど 1 つの組に入る (ドライバの無いビットも)。変数は入らない。
+/// 配列のネットは、定数の添字で駆動・接続した要素ごとの組と、残りの全要素の組 (`elem: None`)。
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct NetClass {
+    /// 組の種別 (§23.3.3.7 推定。[`dominating_net_kind`])。
+    pub kind: NetKind,
+    /// `kind` を決めた宣言。電荷強度とネットの遅延もこの宣言のものを使う (§23.3.3.7 記憶)。
+    pub kind_from: (InstId, DeclId),
+    /// ビット数。
+    pub width: u32,
+    /// [`DriverTable::class_members`] の範囲。格納ごとに 1 個 (コラプスする宣言は、最も外側の 1 個で
+    /// 代表する)。同じネットのビットが 2 つ以上入ることもある (`{a, a}` につないだ場合)。
+    pub members: Range<u32>,
+    /// [`DriverTable::class_drivers`] の範囲。2 個以上なら多重ドライバ (§4.2 の条件 1)。スイッチの端子を
+    /// 含み、まとめた接続 (両側がネット) の `PortIn`/`PortOut` は含まない。
+    pub drivers: Range<u32>,
+}
+
+/// 静的な遅延の値 (§28.16、§6.7)。min:typ:max は選択済み、単位はモジュールの時間単位 (刻みへの変換前)。
+#[derive(Clone, Debug, PartialEq)]
+pub struct StaticDelay {
+    /// 書いた値 (1〜3 個。rise、fall、turnoff (`trireg` の宣言では減衰時間) の順)。
+    pub values: Vec<ConstValue>,
+}
+
+/// 特殊化 1 個の静的な遅延。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpecDelays {
+    /// ネットの宣言の遅延 (宣言の順)。
+    pub nets: Vec<(DeclId, StaticDelay)>,
+    /// ゲートの遅延 (`gates` の添字の順)。
+    pub gates: Vec<(u32, StaticDelay)>,
+}
+
+/// ドライバ表 v2 (M2 plan.md §4.1〜§4.8)。
 #[derive(Clone, Debug, Default)]
 pub struct DriverTable {
-    /// ドライバ。
+    /// ドライバ ((インスタンス, 宣言) の順)。
     pub drivers: Vec<Driver>,
+    /// ポートの接続 (親のインスタンス、子、ポートの順)。
+    pub links: Vec<PortLink>,
+    /// 静的な別名の区間。
+    pub alias_segs: Vec<AliasSeg>,
+    /// 手続き的連続代入の対象 ((インスタンス, 宣言) の順)。
+    pub overrides: Vec<OverrideTarget>,
+    /// ネットの組 (別名の無いネットが宣言の順、その後に別名のあるもの)。
+    pub classes: Vec<NetClass>,
+    /// 組のメンバ。
+    pub class_members: Vec<NetBits>,
+    /// 組のドライバ。
+    pub class_drivers: Vec<ClassDriver>,
+    /// 特殊化ごとの静的な遅延。
+    pub delays: IndexVec<SpecId, SpecDelays>,
 }
 
 impl DriverTable {
@@ -424,5 +639,33 @@ impl DriverTable {
             .drivers
             .partition_point(|d| (d.inst, d.decl) <= (inst, decl));
         &self.drivers[lo..hi]
+    }
+
+    /// インスタンス `inst` の宣言 `decl` への手続き的連続代入。
+    pub fn overrides_of(&self, inst: InstId, decl: DeclId) -> &[OverrideTarget] {
+        let key = |d: &OverrideTarget| (d.inst, d.decl);
+        let lo = self.overrides.partition_point(|d| key(d) < (inst, decl));
+        let hi = self.overrides.partition_point(|d| key(d) <= (inst, decl));
+        &self.overrides[lo..hi]
+    }
+
+    /// 組のメンバ。
+    pub fn members(&self, c: &NetClass) -> &[NetBits] {
+        &self.class_members[c.members.start as usize..c.members.end as usize]
+    }
+
+    /// 組のドライバ。
+    pub fn drivers_of_class(&self, c: &NetClass) -> &[ClassDriver] {
+        &self.class_drivers[c.drivers.start as usize..c.drivers.end as usize]
+    }
+
+    /// 接続の別名の区間 (別名でなければ空)。
+    pub fn segs(&self, l: &PortLink) -> &[AliasSeg] {
+        match &l.kind {
+            PortLinkKind::Alias { segs } => {
+                &self.alias_segs[segs.start as usize..segs.end as usize]
+            }
+            _ => &[],
+        }
     }
 }
