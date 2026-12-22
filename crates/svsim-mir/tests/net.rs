@@ -1711,8 +1711,7 @@ fn force_target_net_bits_are_unit_managed() {
         }
         let n = fx.d.nets.comp_sens.items.len() as u32;
         fx.d.nets.comp_sens.starts.push(n);
-        let n = fx.d.static_sens.procs.len() as u32;
-        fx.d.static_sens.starts.push(n);
+        fx.d.static_sens = StaticSensTable::build(&fx.d);
         let (a, b) = if swap { (bad, good) } else { (good, bad) };
         two_insts(&mut fx.d, a, b);
         assert_ok(&fx.d);
@@ -1739,8 +1738,7 @@ fn force_target_aliases_are_overridable() {
     }
     let n = fx.d.nets.comp_sens.items.len() as u32;
     fx.d.nets.comp_sens.starts.push(n);
-    let n = fx.d.static_sens.procs.len() as u32;
-    fx.d.static_sens.starts.push(n);
+    fx.d.static_sens = StaticSensTable::build(&fx.d);
     let m = &mut fx.d.nets.members;
     m.insert(
         1,
@@ -2346,6 +2344,7 @@ fn direct_drive_part() {
             proc: ProcId::new(3),
             inst: InstId::new(1),
         });
+        d.static_sens = StaticSensTable::build(d);
         fx.d
     };
     assert_ok(&two(2));

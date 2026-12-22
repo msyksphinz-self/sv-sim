@@ -652,8 +652,8 @@ impl RtCtx<'_> {
         }
     }
 
-    /// ゲートかスイッチ網がビット単位で読む信号 ([`NetWatch::BITS`]) への [`write_tracked`](Self::write_tracked)
-    /// (`wake` = 真)。変わったビットを求めて、その読み手だけを起こす (M2-T11c)。
+    /// 連続代入・ゲート・スイッチ網がビット単位で読む信号 ([`NetWatch::BITS`]) への [`write_tracked`](Self::write_tracked)
+    /// (`wake` = 真)。変わったビットを求めて、その読み手だけを起こす (M2-T11c、T11d)。
     #[inline(never)] // 普通の信号の経路 (`store`) を小さく保つ
     fn write_sensed(&mut self, dst: ResolvedPlace, src: ValueRef<'_>) {
         let info = &self.design.signals[dst.sig];

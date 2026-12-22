@@ -202,6 +202,21 @@ pub fn print_design(d: &MirDesign, names: Option<&Interner>) -> String {
             pi.inst.as_u32()
         );
     }
+    // 静的な感度のうち、ビットの範囲だけを読むもの (全体を読むものは感度リストから分かる)。
+    for (sig, info) in d.signals.iter_enumerated() {
+        for (r, pi) in d.static_sens.parts(sig).iter() {
+            let elem = info.storage.array.as_ref().map(|_| r.start >> 32);
+            let lo = r.start as u32;
+            let _ = writeln!(
+                p.out,
+                "static_sens sig{}{}[{lo} +: {}] procinst{}",
+                sig.as_u32(),
+                elem_text(elem),
+                r.end - r.start,
+                pi.as_u32()
+            );
+        }
+    }
     for (i, proc_) in d.procs.iter_enumerated() {
         print_proc(&mut p, i.as_u32(), proc_);
     }

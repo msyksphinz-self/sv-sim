@@ -12,6 +12,8 @@
 //! - `design_set`: 設計集の全設計を fifo で 1 回ずつ流した時間 (記録用。上限なし)。
 //! - `chains_on_one_vector_are_linear`、`one_bit_changes_do_not_scale_with_the_vector`: M2-TC79 の 3・4 (M2-T11c)。
 //!   起動とコンパイルの時間は、変化 0 回の実行との差で除く。比だけを調べる。
+//! - `assign_chain_on_one_vector_is_linear`、`one_bit_changes_wake_only_the_assigns_that_read_it`: 上の 2 つと同じ形を
+//!   連続代入で (M2-T11d)。
 //!
 //! 他の重い処理と同時に流すと値が揺れるので、測るときは単独で流す。
 
@@ -245,4 +247,51 @@ fn one_bit_changes_do_not_scale_with_the_vector() {
             top(n, decl, items, "y[100], y[101] === 1'bx ? 1'bz : 1'b0")
         },
     );
+}
+
+// M2-T11d (M2-TC79 の形を連続代入で): ベクタ 1 本の上の `assign` の鎖は、段数を 4 倍にして時間が 8 倍以内
+// (比例なら 4、二次なら 16)。
+#[test]
+#[ignore = "performance measurement; run with --release -- --ignored"]
+fn assign_chain_on_one_vector_is_linear() {
+    check_ratio(
+        "assign chain",
+        25,
+        8.0,
+        |k| (k % 2).to_string(),
+        |n| {
+            let stages = lines(n, |i| format!("assign v[{}] = ~v[{i}];\n", i + 1));
+            format!(
+                "module top; reg a; integer i; wire [{n}:0] v; assign v[0] = a;\n{stages}\
+                 initial begin a = 0; #1; for (i = 0; i < {{k}}; i = i + 1) begin a = ~a; #1; end\n\
+                 $display(\"%b\", v[{n}]); $finish; end\nendmodule\n"
+            )
+        },
+    );
+}
+
+// M2-T11d: 独立な連続代入が N 個あるとき、1 ビット (1 要素) の変化の時間は大きさに依らない (4 倍にして 2 倍以内)。
+// `mixed` は 64 個に 1 個が 2,001 ビットを読む形 (広い範囲と狭い範囲が混ざる。広い範囲の読み手は約 31 個で一定)。
+#[test]
+#[ignore = "performance measurement; run with --release -- --ignored"]
+fn one_bit_changes_wake_only_the_assigns_that_read_it() {
+    let top = |n: u32, items: String| {
+        format!(
+            "module top; reg [{0}:0] c; reg [7:0] m [0:{0}]; integer i; wire [{0}:0] y;\n{items}\
+             initial begin c = 0; #1;\n\
+             for (i = 0; i < {{k}}; i = i + 1) begin c[2500] = ~c[2500]; m[2500] = i; #1; end\n\
+             c[2500] = 1; m[2500] = 1; #1; $display(\"%b\", y[2500]); $finish; end\nendmodule\n",
+            n - 1
+        )
+    };
+    let bit = |i| format!("assign y[{i}] = ~c[{i}];\n");
+    let zero = |_: u32| "0".to_owned();
+    check_ratio("assign bits", 200_000, 2.0, zero, |n| top(n, lines(n, bit)));
+    check_ratio("assign elements", 200_000, 2.0, zero, |n| {
+        top(n, lines(n, |i| format!("assign y[{i}] = m[{i}][1];\n")))
+    });
+    check_ratio("assign mixed", 20_000, 2.0, zero, |n| {
+        let wide = |i: u32| format!("assign y[{i}] = ^c[{}:{i}];\n", (i + 2000).min(n - 1));
+        top(n, lines(n, |i| if i % 64 == 0 { wide(i) } else { bit(i) }))
+    });
 }

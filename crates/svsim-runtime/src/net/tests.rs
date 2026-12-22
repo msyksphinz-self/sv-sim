@@ -594,7 +594,7 @@ fn a_strength_change_wakes_the_readers_of_the_bit() {
     };
     assert_eq!(drive(1, SVal::ST1), [gate(2)]); // 4 値の変化
     assert_eq!(drive(1, SVal::PU1), [gate(2)]); // 強度だけ
-    assert_eq!(drive(1, SVal::PU1), []);
+    assert_eq!(drive(1, SVal::PU1).len(), 0);
     assert_eq!(drive(3, SVal::PU0), [gate(0)]);
 }
 
@@ -621,4 +621,84 @@ fn one_bit_wakes_one_reader_in_a_wide_vector() {
             assert_eq!(woken, [gate(b as usize)]);
         }
     }
+}
+
+/// 静的な感度をビットの範囲で引く (§10.3.2、plan §4.4、M2-T11d): 変わったビットを読む実体だけを、全体を読む実体と
+/// 合わせて `ProcInstId` 順に起こす。起きた要素の数を数えるので、計測しなくても二次の費用に戻ったことが分かる。
+#[test]
+fn static_sensitivity_wakes_only_the_readers_of_changed_bits() {
+    const N: usize = 1000;
+    let v = VType::int(N as u32, false, true);
+    let mut spec = Spec::default()
+        .sig(SignalKind::Var, v)
+        .sig(SignalKind::Var, L8)
+        .sens(&[(0, EdgeFilter::Any), (1, EdgeFilter::Any)]);
+    for _ in 0..N {
+        spec = spec.proc(ProcKind::ContAssign {
+            sens: SensId::new(0),
+        });
+    }
+    spec = spec.initial();
+    let mut d = Nets::new(spec).build();
+    // 実体 i は v[i] だけを読む。例外は、3 = v 全体、7 = v[900:0]、11 = v[2] と v[500]、20.. = 信号 1 のビット。
+    let mut parts = Vec::new();
+    for i in 0..N {
+        let p = ProcInstId::new(i);
+        let r = |lo: u64, hi: u64| (sid(0), p, lo..hi);
+        match i {
+            3 => {}
+            7 => parts.push(r(0, 901)),
+            11 => parts.extend([r(2, 3), r(500, 501)]),
+            _ => parts.push(r(i as u64, i as u64 + 1)),
+        }
+        if (20..24).contains(&i) {
+            parts.push((sid(1), p, i as u64 - 20..i as u64 - 18));
+        }
+    }
+    d.static_sens =
+        StaticSensTable::from_entries(d.signals.len(), vec![(sid(0), ProcInstId::new(3))], parts);
+    let mut s = Simulation::new(
+        std::sync::Arc::new(d),
+        StepBackend {
+            progs: vec![vec![]; N + 1],
+        },
+        crate::SimOptions::default(),
+        Box::new(crate::MemorySink::new()),
+    );
+    s.test_init();
+    let mut cx = s.test_cx();
+    let mut woken = |f: &dyn Fn(&mut RtCtx<'_>)| {
+        f(&mut cx);
+        std::iter::from_fn(|| cx.sched.pop_active())
+            .map(|i| match i {
+                ActiveItem::Thread { th, .. } => th.index(),
+                i => panic!("{i:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let all = VType::int(N as u32, false, true).storage_words() as usize;
+    let whole = |a: u64| {
+        move |cx: &mut RtCtx<'_>| {
+            let mut w = vec![0; all];
+            w[0] = a;
+            let p = ResolvedPlace::whole(cx.design, sid(0));
+            cx.store(p, ValueRef::new(v, &w)).unwrap();
+        }
+    };
+    assert_eq!(woken(&whole(0)).len(), N); // X → 0
+    assert_eq!(woken(&whole(0)).len(), 0);
+    assert_eq!(woken(&|cx| put(cx, 0, 100, 1, 1, 0)), [3, 7, 100]);
+    assert_eq!(woken(&|cx| put(cx, 0, 100, 1, 1, 0)).len(), 0);
+    // 範囲の書き込みでも、変わったビットだけ。値の全体の書き込みも同じ。
+    assert_eq!(
+        woken(&|cx| put(cx, 0, 490, 20, 1 << 10, 0)),
+        [3, 7, 11, 500]
+    );
+    assert_eq!(woken(&|cx| put(cx, 0, 950, 1, 0, 1)), [3, 950]); // 0 → z
+    assert_eq!(woken(&whole(0b10_0100)), [2, 3, 5, 7, 11, 100, 500, 950]);
+    // 1 ワードに収まる信号。
+    assert_eq!(woken(&|cx| put(cx, 1, 0, 8, 0, 0)), [20, 21, 22, 23]);
+    assert_eq!(woken(&|cx| put(cx, 1, 0, 8, 0b1000_0100, 0)), [21, 22]);
+    assert_eq!(woken(&|cx| put(cx, 1, 0, 1, 0, 1)), [20]);
+    assert_eq!(woken(&|cx| put(cx, 1, 5, 3, 0, 0)).len(), 0);
 }

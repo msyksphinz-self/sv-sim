@@ -30,8 +30,8 @@ use svsim_common::WordOffset;
 use svsim_logic::strength::{DriveStrength, SVal, Strength};
 use svsim_logic::{L64, Logic, words_for};
 use svsim_mir::{
-    CompId, DrvSlotId, GateId, MirDesign, ResKind, ResMode, SigSeg, SignalId, SlotFormat,
-    StoreKind, VType,
+    CompId, DrvSlotId, GateId, MirDesign, ProcInstId, ResKind, ResMode, SigSeg, SignalId,
+    SlotFormat, StoreKind, VType,
 };
 
 use crate::ctx::{CtxMode, ResolvedPlace, RtCtx, RuntimeError, ValueRef, get_bits, write_value};
@@ -49,6 +49,8 @@ pub(crate) struct NetScratch {
     pub(crate) switch: switch::SwitchScratch,
     /// 書き込みで変わったビット。
     pub(crate) changed: changed::ChangedBits,
+    /// 起こす連続代入・ポート接続。
+    pub(crate) procs: Vec<ProcInstId>,
     /// 起こすゲート。
     pub(crate) gates: Vec<GateId>,
     /// 起こすスイッチ網。

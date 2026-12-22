@@ -4,6 +4,8 @@
 //! - 表の整合: インスタンスの信号表 (`inst_slots`/`inst_refs`) の長さと範囲、`SlotEntry.off` の写し、
 //!   特殊化・スコープ・プロセスの実体・静的な感度・ドライバ・初期化の参照の範囲 ([`VerifyErrorKind::Structure`]、
 //!   [`VerifyErrorKind::OutOfRange`])。
+//! - 静的な感度の表が、感度リストと本体から作り直した表と同じ (欠け・余分・ビットの範囲)。連続代入・ポート接続の
+//!   本体が読む信号が感度リストにある (M2-T11d)。
 //! - 本体の中の参照の範囲: ブロック、一時値、automatic 変数、スロット、感度リスト、関数、書式、定数、
 //!   `Body::args` の範囲 ([`VerifyErrorKind::OutOfRange`])。
 //! - 命令の型と幅の整合 ([`VerifyErrorKind::TypeMismatch`])。型は符号を無視して比べる ([`VType::same_shape`])。
@@ -66,6 +68,7 @@ use crate::ir::{
     SigRef, SignalKind, StrRange, SysArg, SysArgSlot, Terminator, VarDecl, VcdVarType,
 };
 use crate::layout::{ArrayLayout, FRAME_HEADER_WORDS};
+use crate::sens::{BodyReads, StaticSensTable};
 use crate::systask::{ArgDir, ArgKind, ArgRule, Support, SysTaskId, TaskExec};
 use crate::vtype::VType;
 
@@ -173,6 +176,7 @@ pub fn verify(d: &MirDesign) -> Result<(), Vec<VerifyError>> {
         v.check_code(CodeRef::Func(f));
     }
     v.check_slot_writers();
+    v.check_static_sens();
     if v.errs.is_empty() {
         Ok(())
     } else {
@@ -954,34 +958,6 @@ impl<'a> Verifier<'a> {
                 _ => self.derr(R, format!("proc_insts[{}] out of range", i.as_u32())),
             }
         }
-        let ss = &d.static_sens;
-        if !ss.starts.is_empty() {
-            if ss.starts.len() != n_sig + 1
-                || ss.starts.last().copied() != Some(ss.procs.len() as u32)
-            {
-                self.derr(S, "static_sens.starts has wrong length");
-            } else {
-                for w in 0..n_sig {
-                    let (a, b) = (ss.starts[w] as usize, ss.starts[w + 1] as usize);
-                    if a > b {
-                        self.derr(S, "static_sens.starts not monotone");
-                        break;
-                    }
-                    let l = &ss.procs[a..b];
-                    if l.windows(2).any(|x| x[0] >= x[1]) {
-                        self.derr(
-                            S,
-                            format!("static_sens of signal{w} not sorted by ProcInstId"),
-                        );
-                    }
-                }
-            }
-        } else if !ss.procs.is_empty() {
-            self.derr(S, "static_sens.procs without starts");
-        }
-        if ss.procs.iter().any(|p| p.index() >= d.proc_insts.len()) {
-            self.derr(R, "static_sens proc out of range");
-        }
         for (i, dr) in d.drivers.iter_enumerated() {
             if dr.target.index() >= n_sig
                 || dr.proc.is_some_and(|p| p.index() >= d.proc_insts.len())
@@ -1032,6 +1008,118 @@ impl<'a> Verifier<'a> {
         self.build_net_index();
         self.check_nets();
         self.check_overrides();
+    }
+
+    /// 静的な感度の表 ([`StaticSensTable`]。M2-T11d)。形 (長さ、単調、並び順、区間の木) と、感度リストと本体から
+    /// 作り直した表との一致 (欠け・余分・範囲) を確かめる。
+    ///
+    /// 件が 1 つでも欠けるか範囲が狭いと、読む信号が変わっても起きず、黙って誤った結果になるので、必ず全部を比べる。
+    /// 本体が読むのに感度リストに無い信号も、同じ理由で誤りにする (遅延の式の読みは感度に入らないので、遅延を持つ
+    /// 本体は除く。§10.3.3)。
+    fn check_static_sens(&mut self) {
+        use VerifyErrorKind::{OutOfRange as R, Structure as S};
+        let d = self.d;
+        let t = &d.static_sens;
+        let n_sig = d.signals.len();
+        let n_parts = t.part_procs.len();
+        if [&t.part_lo, &t.part_hi, &t.part_max]
+            .iter()
+            .any(|v| v.len() != n_parts)
+        {
+            self.derr(S, "static_sens: part columns have different lengths");
+            return;
+        }
+        for (name, starts, n) in [
+            ("starts", &t.starts, t.procs.len()),
+            ("part_starts", &t.part_starts, n_parts),
+        ] {
+            if starts.is_empty() && n > 0 {
+                self.derr(S, format!("static_sens: entries without {name}"));
+                return;
+            }
+            let ok = starts.is_empty()
+                || starts.len() == n_sig + 1
+                    && starts[0] == 0
+                    && starts[n_sig] as usize == n
+                    && starts.is_sorted();
+            if !ok {
+                self.derr(
+                    S,
+                    format!("static_sens.{name} has wrong length or is not monotone"),
+                );
+                return;
+            }
+        }
+        if (t.procs.iter().chain(&t.part_procs)).any(|p| p.index() >= d.proc_insts.len()) {
+            self.derr(R, "static_sens proc out of range");
+            return;
+        }
+        for (i, p) in d.procs.iter_enumerated() {
+            let (ProcKind::ContAssign { sens } | ProcKind::PortConn { sens }) = p.kind else {
+                continue;
+            };
+            let (Some(list), reads) = (d.sens.get(sens), BodyReads::of(&p.body)) else {
+                self.derr(R, format!("proc{}: sens out of range", i.as_u32()));
+                continue;
+            };
+            let mut listed: Vec<LocalSigId> = list.items.iter().map(|it| it.slot).collect();
+            listed.sort_unstable();
+            let missing = (reads.places.iter()).find(|r| listed.binary_search(&r.0).is_err());
+            if let (Some((s, _)), false) = (missing, reads.delayed) {
+                self.derr(
+                    S,
+                    format!(
+                        "proc{}: the body reads s{}, which is not in its sens{}",
+                        i.as_u32(),
+                        s.as_u32(),
+                        sens.as_u32()
+                    ),
+                );
+            }
+        }
+        // 上の誤りがあると表を作り直せないことがある。
+        if !self.errs.is_empty() {
+            return;
+        }
+        let mut unread = Vec::new();
+        let want = StaticSensTable::build_with(d, &mut unread);
+        unread.sort_unstable();
+        for sig in d.signals.indices() {
+            let i = sig.as_u32();
+            let l = t.get(sig);
+            if l.windows(2).any(|x| x[0] >= x[1]) {
+                self.derr(
+                    S,
+                    format!("static_sens of signal{i} not sorted by ProcInstId"),
+                );
+            }
+            // 本体が読まない信号の件は、欠けていてもよい (本体を入れる前の設計)。
+            let optional =
+                |p| unread.binary_search(&(sig, p)).is_ok() && l.binary_search(&p).is_err();
+            let need = want.get(sig).iter().filter(|&&p| !optional(p));
+            if !l.iter().eq(need) {
+                self.derr(
+                    S,
+                    format!(
+                        "static_sens of signal{i}: readers of the whole signal differ from the bodies"
+                    ),
+                );
+            }
+            let (got, want) = (t.parts(sig), want.parts(sig));
+            if !got.iter().eq(want.iter()) {
+                self.derr(
+                    S,
+                    format!(
+                        "static_sens of signal{i}: readers of bit ranges differ from the bodies"
+                    ),
+                );
+            } else if got.max != want.max {
+                self.derr(
+                    S,
+                    format!("static_sens of signal{i}: wrong range maximum (part_max)"),
+                );
+            }
+        }
     }
 
     // -----------------------------------------------------------------------------------------

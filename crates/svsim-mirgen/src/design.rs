@@ -15,8 +15,10 @@
 //!
 //! # T14c が守る約束
 //! - **本体の置き換え**: `design.procs[p].body` と `design.funcs[f].body` を作った本体で置き換える。
-//!   プロセスの種類・感度 (`ProcKind::ContAssign { sens }` 等)・スコープ・`proc_insts`・`static_sens` は
-//!   変えない (連続代入・ポート接続の感度はここで読み出しの信号から決めてある)。
+//!   プロセスの種類・感度 (`ProcKind::ContAssign { sens }` 等)・スコープ・`proc_insts` は変えない (連続代入・
+//!   ポート接続の感度の信号は、ここで読み出しの信号から決めてある)。
+//! - **`static_sens`**: 本体を全部置き換えた後に [`StaticSensTable::build`] で作り直す (感度の信号の中で本体が読む
+//!   ビットの範囲を、本体から決める。M2-T11d)。
 //! - **automatic のサブルーチンの引数・戻り値**: `Func.params[i].place` は `ParamPlace::Auto(AutoId(i))`、
 //!   戻り値は `AutoId(n_args)`。本体の `autos` の先頭にこの順で置くこと (枠の本体に置いてある型と
 //!   オフセットはそのまま使ってよい)。局所変数はその後ろに足す。
@@ -1061,7 +1063,7 @@ pub fn generate_instances(
     crate::switches::build(elab, &mut built, &signals, net_sig, input);
     gates::build_sens(&mut built, signals.len());
 
-    // ---- 7. proc_insts (§6.5 規則 1) と static_sens ----
+    // ---- 7. proc_insts (§6.5 規則 1) ----
     let mut proc_insts: IndexVec<ProcInstId, ProcInst> = IndexVec::new();
     let mut base_cont = vec![0u32; n_insts];
     let mut base_behav = vec![0u32; n_insts];
@@ -1090,40 +1092,6 @@ pub fn generate_instances(
         } else {
             None
         }
-    };
-    // 静的な感度: (信号, 実体) の組を 1 本の列に集めて並べ替え、CSR にする。
-    let mut pairs: Vec<(SignalId, ProcInstId)> = Vec::new();
-    for (pi, x) in proc_insts.iter_enumerated() {
-        let (ProcKind::ContAssign { sens: s } | ProcKind::PortConn { sens: s }) =
-            procs[x.proc].kind
-        else {
-            continue;
-        };
-        let start = insts[x.inst].slots.start;
-        for it in &sens[s].items {
-            let e = inst_slots[(start + it.slot.as_u32()) as usize];
-            pairs.push((e.sig, pi));
-        }
-    }
-    pairs.sort_unstable();
-    pairs.dedup();
-    let mut ss_starts = Vec::with_capacity(signals.len() + 1);
-    let mut ss_procs = Vec::with_capacity(pairs.len());
-    let mut it = pairs.into_iter().peekable();
-    ss_starts.push(0u32);
-    for (sg, _) in signals.iter_enumerated() {
-        while let Some(&(s2, pi)) = it.peek() {
-            if s2 != sg {
-                break;
-            }
-            ss_procs.push(pi);
-            it.next();
-        }
-        ss_starts.push(ss_procs.len() as u32);
-    }
-    let static_sens = StaticSensTable {
-        starts: ss_starts,
-        procs: ss_procs,
     };
 
     // ---- 8. ドライバ (plan.md §5.6) ----
@@ -1250,7 +1218,7 @@ pub fn generate_instances(
         });
     }
 
-    let design = MirDesign {
+    let mut design = MirDesign {
         layout: builder.finish(),
         signals,
         specs,
@@ -1261,7 +1229,7 @@ pub fn generate_instances(
         proc_insts,
         funcs,
         sens,
-        static_sens,
+        static_sens: StaticSensTable::default(),
         consts,
         formats: IndexVec::new(),
         scopes,
@@ -1271,6 +1239,8 @@ pub fn generate_instances(
         debug: DebugInfo::default(),
         nets: built.table,
     };
+    // 枠の本体は何も読まないので、感度の信号は全体になる。本体を作った後に作り直す (`generate_bodies`)。
+    design.static_sens = StaticSensTable::build(&design);
     Some(Generated {
         design,
         maps,

@@ -30,7 +30,9 @@ use crate::ids::{
     MirScopeId, MirSpecId, OverrideSiteId, ProcId, ProcInstId, SensId, SignalId, TempId,
 };
 use crate::layout::{ArrayLayout, ConstPool, FrameLayout};
+
 use crate::net::{NetSigInfo, NetTable, StoreKind};
+use crate::sens::StaticSensTable;
 use crate::systask::{SysFuncId, SysTaskId};
 use crate::vtype::VType;
 
@@ -111,7 +113,8 @@ pub struct MirDesign {
     pub funcs: IndexVec<FuncId, Func>,
     /// 感度リスト ([`LocalSigId`] で書く。使う本体の特殊化の番号)。
     pub sens: IndexVec<SensId, SensList>,
-    /// 信号 → 静的な感度で起こすプロセスの実体 (連続代入・ポート接続)。`ProcInstId` 順。
+    /// 信号 (のビットの範囲) → 静的な感度で起こすプロセスの実体 (連続代入・ポート接続)。`sens` と本体から
+    /// [`StaticSensTable::build`] で作る (検証器が作り直して比べる)。
     pub static_sens: StaticSensTable,
     /// 定数。
     pub consts: ConstPool,
@@ -423,41 +426,6 @@ pub struct Storage {
     pub off: WordOffset,
     /// unpacked 配列なら配置。
     pub array: Option<ArrayLayout>,
-}
-
-/// 静的な感度の表: [`SignalId`] → [`ProcInstId`] の列 (CSR 形式。各列は `ProcInstId` 順)。
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct StaticSensTable {
-    /// `starts[s]..starts[s+1]` が信号 `s` の範囲 (長さ = 信号の数 + 1。空の表は長さ 0 でもよい)。
-    pub starts: Vec<u32>,
-    /// プロセスの実体。
-    pub procs: Vec<ProcInstId>,
-}
-
-impl StaticSensTable {
-    /// 信号ごとのリストから作る (各リストは並べ替えて重複を除く)。
-    pub fn from_lists(lists: &IndexVec<SignalId, Vec<ProcInstId>>) -> Self {
-        let mut starts = Vec::with_capacity(lists.len() + 1);
-        let mut procs = Vec::new();
-        starts.push(0);
-        for l in lists.iter() {
-            let mut l = l.clone();
-            l.sort_unstable();
-            l.dedup();
-            procs.extend_from_slice(&l);
-            starts.push(procs.len() as u32);
-        }
-        StaticSensTable { starts, procs }
-    }
-
-    /// 信号 `s` で起こすプロセスの実体 (`ProcInstId` 順)。表に無ければ空。
-    pub fn get(&self, s: SignalId) -> &[ProcInstId] {
-        let i = s.as_u32() as usize;
-        if i + 1 >= self.starts.len() {
-            return &[];
-        }
-        &self.procs[self.starts[i] as usize..self.starts[i + 1] as usize]
-    }
 }
 
 /// スコープの種類。
@@ -1589,24 +1557,6 @@ mod tests {
         assert_eq!(TimeExp(-10).to_unit_string(), "100ps");
         assert_eq!(TimeExp(2).to_unit_string(), "100s");
         assert_eq!(TimeExp::FS.to_unit_string(), "1fs");
-    }
-
-    #[test]
-    fn static_sens_csr() {
-        let mut l: IndexVec<SignalId, Vec<ProcInstId>> = IndexVec::new();
-        l.push(vec![
-            ProcInstId::new(3),
-            ProcInstId::new(1),
-            ProcInstId::new(3),
-        ]);
-        l.push(vec![]);
-        let t = StaticSensTable::from_lists(&l);
-        assert_eq!(
-            t.get(SignalId::new(0)),
-            &[ProcInstId::new(1), ProcInstId::new(3)]
-        );
-        assert!(t.get(SignalId::new(1)).is_empty());
-        assert!(t.get(SignalId::new(7)).is_empty());
     }
 
     #[test]

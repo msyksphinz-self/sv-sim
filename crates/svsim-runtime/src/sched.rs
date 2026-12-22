@@ -189,8 +189,9 @@ impl NetWatch {
     pub(crate) const NET: NetWatch = NetWatch(2);
     /// 強度を読むゲートがある (強度だけの変化で起こす。R-2)。
     pub(crate) const STRENGTH: NetWatch = NetWatch(4);
-    /// `NET` で、信号が 2 ビット以上か配列: 変わったビットの読み手だけを起こす (M2-T11c)。スカラの信号には
-    /// 付けない (感度の表の列の全部が読み手なので、探さない)。
+    /// 信号の一部のビットの読み手がある: 変わったビットの読み手だけを起こす。2 ビット以上か配列の信号で、`NET` がある
+    /// (M2-T11c) か、ビットの範囲だけを読む連続代入・ポート接続がある (M2-T11d) とき。スカラの信号や、全体を読む
+    /// プロセスだけの信号には付けない (列の全部が読み手なので、変わったビットを求めない)。
     pub(crate) const BITS: NetWatch = NetWatch(8);
 
     /// 旗 `f` を含むか。
@@ -207,6 +208,10 @@ impl NetWatch {
             .iter_enumerated()
             .map(|(s, info)| {
                 let mut f = 0;
+                let parts = !design.static_sens.parts(s).is_empty();
+                if parts {
+                    f |= Self::PROC.0 | Self::BITS.0;
+                }
                 if !design.static_sens.get(s).is_empty() {
                     f |= Self::PROC.0;
                 }
@@ -815,7 +820,7 @@ impl SchedState {
     /// スイッチ網 (`CompId` 順) → 動的な待ち合わせ (登録順) の順に Active の末尾へ入れる (規則 2、R-21、
     /// M2 plan §4.4 の 5)。
     ///
-    /// ゲートとスイッチ網は、変わったビット `bits` を読むものだけを起こす。`None` は全ビットで、旗
+    /// 静的な感度・ゲート・スイッチ網は、変わったビット `bits` を読むものだけを起こす。`None` は全ビットで、旗
     /// [`NetWatch::BITS`] の無い信号に使う。
     pub(crate) fn notify_change(
         &mut self,
@@ -826,9 +831,15 @@ impl SchedState {
     ) {
         let watch = self.net_watch[sig];
         if watch.contains(NetWatch::PROC) {
-            for &pi in design.static_sens.get(sig) {
-                if let Some(th) = self.proc_threads[pi] {
-                    self.enqueue(th);
+            if let Some(bits) = bits {
+                self.wake_procs(design, sig, bits);
+            } else {
+                debug_assert!(
+                    !watch.contains(NetWatch::BITS),
+                    "{sig:?} needs the changed bits"
+                );
+                for &pi in design.static_sens.get(sig) {
+                    self.enqueue_proc(pi);
                 }
             }
         }
@@ -881,6 +892,32 @@ impl SchedState {
         self.waits[sig].maybe_compact(&self.gens);
         woken.clear();
         self.wake_buf = woken;
+    }
+
+    /// プロセスの実体のスレッドを [`enqueue`](Self::enqueue) する (終わっていれば何もしない)。
+    #[inline]
+    fn enqueue_proc(&mut self, pi: ProcInstId) {
+        if let Some(th) = self.proc_threads[pi] {
+            self.enqueue(th);
+        }
+    }
+
+    /// 信号 `sig` の変わったビット `bits` を読む連続代入・ポート接続を `ProcInstId` 順に起こす。
+    #[inline(never)] // 範囲の読み手の無い信号の経路 (`notify_change`) を小さく保つ
+    fn wake_procs(&mut self, design: &MirDesign, sig: SignalId, bits: &ChangedBits) {
+        let mut parts = std::mem::take(&mut self.scratch.procs);
+        bits.part_readers(design.static_sens.parts(sig), &mut parts);
+        // 全体を読むものと併せる (どちらも昇順)。
+        let mut whole = design.static_sens.get(sig).iter().peekable();
+        for &pi in &parts {
+            while let Some(&w) = whole.next_if(|&&w| w <= pi) {
+                self.enqueue_proc(w);
+            }
+            self.enqueue_proc(pi);
+        }
+        whole.for_each(|&w| self.enqueue_proc(w));
+        parts.clear();
+        self.scratch.procs = parts;
     }
 
     /// 変わったビット `bits` を読むゲート (`GateId` 順)、スイッチ網 (`CompId` 順) を起こす。

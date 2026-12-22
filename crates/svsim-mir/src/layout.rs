@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use svsim_common::{Idx, IndexVec, WordOffset};
+use svsim_logic::ops::select::{Index, index_value, index_value2};
 use svsim_logic::{BitRef, LogicRef, top_mask, words_for};
 
 use crate::ids::ConstRef;
@@ -468,6 +469,19 @@ impl ConstPool {
         match self.entries[c].ty {
             VType::Real => Some(f64::from_bits(self.words(c)[0])),
             _ => None,
+        }
+    }
+
+    /// 添字としての値 (interp と同じ読み方。§11.5.1)。X/Z、整数でない定数、表に無い番号なら `Unknown`。
+    pub fn index(&self, c: ConstRef) -> Index {
+        if !self.contains(c) {
+            return Index::Unknown;
+        }
+        let signed = matches!(self.ty(c), VType::Int { signed: true, .. });
+        match (self.logic(c), self.bits(c)) {
+            (Some(v), _) => index_value(v, signed),
+            (_, Some(v)) => index_value2(v, signed),
+            _ => Index::Unknown,
         }
     }
 

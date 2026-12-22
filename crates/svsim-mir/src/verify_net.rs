@@ -76,7 +76,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use svsim_common::Idx;
-use svsim_logic::ops::select::{Index, index_value, index_value2};
+use svsim_logic::ops::select::Index;
 use svsim_logic::strength::{DriveStrength, Strength};
 
 use super::{BodyCx, BodyRole, Verifier, VerifyErrorKind};
@@ -361,20 +361,6 @@ impl Verifier<'_> {
             .is_some_and(|c| c.0 == k.as_u32() && c.1 <= u64::from(lo) && u64::from(hi) <= c.2)
     }
 
-    /// 定数の添字の値 (interp と同じ読み方。§11.5.1)。X/Z なら `Unknown`。
-    fn const_index(&self, c: crate::ids::ConstRef) -> Index {
-        let k = &self.d.consts;
-        if !k.contains(c) {
-            return Index::Unknown;
-        }
-        let signed = matches!(k.ty(c), VType::Int { signed: true, .. });
-        match (k.logic(c), k.bits(c)) {
-            (Some(v), _) => index_value(v, signed),
-            (_, Some(v)) => index_value2(v, signed),
-            _ => Index::Unknown,
-        }
-    }
-
     /// 実体 `e` に場所 `p` を当てはめたときの要素とビット範囲 `[lo, hi)`。何も書かない (添字が範囲外・X。
     /// §11.5.1) か、形の誤り (別の検査が報告する) なら `None`。`args` は `p.sel.elem` が指す列。
     fn touched(
@@ -394,7 +380,7 @@ impl Verifier<'_> {
                 let mut known = true;
                 for op in r.get(args)? {
                     match op {
-                        Operand::Const(c) => match self.const_index(*c) {
+                        Operand::Const(c) => match self.d.consts.index(*c) {
                             Index::Value(v) => idx.push(v),
                             Index::Unknown => return None,
                         },
@@ -813,8 +799,9 @@ impl Verifier<'_> {
         }
         for i in 0..n_sig {
             let sg = SignalId::new(i);
-            let st = &d.static_sens.starts;
-            if self.sig_flags(sg) & DRV != 0 && st.get(i) != st.get(i + 1) {
+            let ss = &d.static_sens;
+            let read = !ss.get(sg).is_empty() || !ss.parts(sg).is_empty();
+            if self.sig_flags(sg) & DRV != 0 && read {
                 self.derr(N, format!("signal{i}: driver slot has static sensitivity"));
             }
         }

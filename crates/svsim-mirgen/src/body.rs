@@ -32,8 +32,8 @@ use svsim_elab::{ElabDesign, SiteKey, Specialization, TypedModule};
 use svsim_mir::{
     ArgRange, AutoId, AutoInfo, Block, BlockId, Body, CodeRef, FRAME_HEADER_WORDS, FrameBuilder,
     FrameClasses, FuncId, FuncKind, InstLoc, Lifetime, LocalSigId, MirDesign, MirScopeId,
-    MirSpecId, Operand, OverrideSiteId, ProcId, ProcKind, SmallArgs, TempId, TempInfo, Terminator,
-    VType,
+    MirSpecId, Operand, OverrideSiteId, ProcId, ProcKind, SmallArgs, StaticSensTable, TempId,
+    TempInfo, Terminator, VType,
 };
 use svsim_sema::hir::{DeclId, DeclKind, ExprId, ModuleDef, StmtId, StmtKind, SubrId};
 
@@ -671,6 +671,9 @@ pub fn generate_bodies(g: &mut Generated, elab: &ElabDesign, diags: &mut DiagSin
         };
         install_proc(lw, job.proc, default);
     }
+
+    // 感度の信号のうち、本体が読むビットの範囲 (M2-T11d)。
+    design.static_sens = StaticSensTable::build(design);
 }
 
 /// デバッグ情報を写す。
