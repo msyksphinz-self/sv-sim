@@ -262,7 +262,7 @@ n80c  | V-80  | CHK   | net,net_sv | HiZ
 n80d  | V-80  | CHK   | net,net_sv | StL StH PuH
 n80e  | V-80  | CHK   | net,net_sv | 65X
 n80f  | V-80  | CHK   | net,net_sv | 650
-n80g  | V-80  | CHK   | net,net_sv | 361
+n80g  | V-80  | CHK   | net,net_sv | 631
 n80h  | V-80  | CHK   | net,net_sv | St1 St0 StX HiZ
 n80i  | V-80  | CHK   | net,net_sv | St1 St0
 n80j  | V-80  | RAW   | net,net_sv | Pu1 65X / St1 St0 StX HiZ

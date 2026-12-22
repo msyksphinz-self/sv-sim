@@ -1,7 +1,6 @@
 //! M2-T5-fix (m-5): 一時的なガード `UN0499` (`design.rs` の `m2a_not_wired_guard`)。
 //! sema が通す M2a の構文のうち、まだ実行しないものを mirgen が止めること。`%v` (強度の表示、
-//! IEEE 1800-2023 §21.2.1.5) は sema では診断なしで、mirgen で `UN0499` になる (本体を下ろすとき。M2-T16a で
-//! 書式化を実装したらこのテストの期待を変える)。
+//! IEEE 1800-2023 §21.2.1.5) は M2-T16a で動くようになったので止めない。
 
 mod design_util;
 
@@ -15,9 +14,9 @@ fn errors(ds: &[svsim_common::diag::Diagnostic]) -> Vec<&'static str> {
         .collect()
 }
 
-/// `%v` は sema・エラボを通り、mirgen のガードで UN0499 (§21.2.1.5)。
+/// `%v` は診断なしで本体まで下り、検証器を通る (§21.2.1.5)。
 #[test]
-fn percent_v_is_guarded() {
+fn percent_v_is_not_guarded() {
     for src in [
         "module top; wire w; initial $display(\"%v\", w); endmodule\n",
         "module top; wire [1:0] w; initial $strobe(\"x=%b %v\", w, w); endmodule\n",
@@ -27,7 +26,7 @@ fn percent_v_is_guarded() {
         assert!(errors(&g.front_diags).is_empty(), "{src}\n{}", g.dump());
         assert!(errors(&g.gen_diags).is_empty(), "{src}\n{}", g.dump());
         let ds = g.gen_bodies().unwrap();
-        assert_eq!(errors(&ds), vec!["UN0499"], "{src}\n{}", g.dump());
+        assert!(errors(&ds).is_empty(), "{src}\n{}", g.dump());
         g.assert_verified();
     }
 }

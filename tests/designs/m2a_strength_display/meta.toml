@@ -8,5 +8,3 @@ description = "%v strength display of unambiguous scalar values: variables, undr
 known_diff = ["ICARUS:NOTIF_STRENGTH"]
 known_diff_reason = "Icarus 12 shows StX for notif1 with control x/z and known data. Table 28-5 (IEEE 1800-2023 §28.6) gives H for data 0 and L for data 1, i.e. StH/StL (docs/milestones/M2/plan.md §3.6, §3.7), and Icarus itself shows StH/StL for bufif1 on the same lines. Only the n1 %v column at times 15, 16 and 17 differs; %b is x in both"
 covers = ["m2a-req-7", "format-v", "drive-strength-assign", "drive-strength-gate", "pullup", "pulldown", "bufif1", "notif1", "strength-resolution"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

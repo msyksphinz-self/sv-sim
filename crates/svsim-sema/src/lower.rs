@@ -380,6 +380,14 @@ impl Cx<'_> {
                 let ty = self.data_type(e.dt, e.port.dims());
                 self.m.decls[d].ty = ty;
                 if let Some(init) = e.port.init() {
+                    if e.dir == PortDir::Inout {
+                        let n = self.name_str(self.m.decls[d].name);
+                        self.error(
+                            codes::SM0035,
+                            self.span_of(init.syntax()),
+                            format!("the inout port `{n}` cannot have a default value (§23.2.2.4)"),
+                        );
+                    }
                     let i = self.expr(Some(init), NameCtx::Value);
                     self.m.decls[d].init = Some(i);
                 }

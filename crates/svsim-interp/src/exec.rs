@@ -39,6 +39,7 @@ use svsim_mir::{
     BlockId, CaseKind, CodeRef, FuncId, InstId, InstLoc, MirDesign, MirScopeId, Operand, Place,
     SigPlace, SignalId, StrRange, SysArg, SysArgRange, Terminator, VType,
 };
+use svsim_runtime::systask::strength_arg;
 use svsim_runtime::{
     Activation, Backend, FrameRef, FuncOutcome, ResolvedPlace, RtCtx, RuntimeError, Suspend,
     SysArgValue, SysOut, SysOutcome, ThreadId, ValueMut, ValueRef,
@@ -81,6 +82,17 @@ pub(crate) enum ArgDesc {
     Scope(InstId, MirScopeId),
     /// 信号そのもの (インスタンスと実体は解決済み。M1-T24)。
     Sig(InstId, SignalId),
+    /// `%v` の強度付きの場所 (解決済み。§21.2.1.5、M2-T16a)。
+    Strength {
+        /// 実体の信号。
+        sig: SignalId,
+        /// 配列の要素の通し番号。
+        elem: Option<u64>,
+        /// 先頭のビット位置。
+        bit_lo: i64,
+        /// 幅。
+        width: u32,
+    },
     /// 空の引数 (配列全体の値も)。
     Empty,
     /// 書き戻しの引数 (`souts` の番号)。
@@ -110,14 +122,6 @@ pub(crate) fn malformed(what: &str) -> RuntimeError {
     RuntimeError::Other {
         code: codes::RT1001,
         message: format!("interpreter: malformed MIR: {what}"),
-    }
-}
-
-/// まだ実行できない M2 の MIR の要素 (`%v` の強度付きの引数。M2-T16a で実装。`UN6001`)。
-fn not_yet(what: &str) -> RuntimeError {
-    RuntimeError::Other {
-        code: codes::UN6001,
-        message: format!("interpreter: {what} is not implemented yet"),
     }
 }
 
@@ -234,6 +238,17 @@ fn sys_arg<'a>(ins: &'a [u64], strs: &'a [u8], a: ArgDesc) -> SysArgValue<'a> {
         ArgDesc::Str(r) => SysArgValue::Str(r.get(strs).unwrap_or(&[])),
         ArgDesc::Scope(inst, scope) => SysArgValue::Scope { inst, scope },
         ArgDesc::Sig(inst, sig) => SysArgValue::Sig { inst, sig },
+        ArgDesc::Strength {
+            sig,
+            elem,
+            bit_lo,
+            width,
+        } => SysArgValue::Strength {
+            sig,
+            elem,
+            bit_lo,
+            width,
+        },
         ArgDesc::Empty => SysArgValue::Empty,
         ArgDesc::Out(k) => SysArgValue::Out(k),
         ArgDesc::Mem(sig) => SysArgValue::Mem(sig),
@@ -383,8 +398,21 @@ impl Interp {
                 }
                 SysArg::Empty => ArgDesc::Empty,
                 SysArg::Mem(slot) => ArgDesc::Mem(cx.slot(act.inst, *slot).sig),
-                SysArg::StrengthOf { .. } => {
-                    return Err(not_yet("%v with a strength argument (M2-T16a)"));
+                SysArg::StrengthOf { place } => {
+                    match strength_arg(d, act.inst, d.body(act.code), place) {
+                        SysArgValue::Strength {
+                            sig,
+                            elem,
+                            bit_lo,
+                            width,
+                        } => ArgDesc::Strength {
+                            sig,
+                            elem,
+                            bit_lo,
+                            width,
+                        },
+                        _ => ArgDesc::Empty,
+                    }
                 }
                 SysArg::Out(p) => {
                     self.souts.push((

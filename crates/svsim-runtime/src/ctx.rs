@@ -236,6 +236,19 @@ pub enum SysArgValue<'a> {
         /// 実体の信号 (`inst_slots` を `inst` で引いたもの)。
         sig: SignalId,
     },
+    /// 強度付きで読むビット列 (`%v` の引数。§21.2.1.5 推定、M2 plan §3.7、§7)。backend は MIR の
+    /// `StrengthOf` を [`crate::systask::strength_arg`] で解決して渡し、書式化のときに
+    /// [`RtCtx::strength_of`] で読む。
+    Strength {
+        /// 実体の信号。
+        sig: SignalId,
+        /// 配列の要素の通し番号。範囲外の添字は `Some(u64::MAX)` (無効な読み)。
+        elem: Option<u64>,
+        /// 先頭のビット位置 (負や幅以上もありうる。範囲外のビットは無効な読み。§11.5.1)。
+        bit_lo: i64,
+        /// 幅。
+        width: u32,
+    },
     /// 空の引数 (`$display(a,,b)`)。
     Empty,
     /// 書き戻しの引数 (`outs` の番号。値は `outs[k].value` にある。M1-T23)。

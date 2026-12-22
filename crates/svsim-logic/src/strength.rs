@@ -826,9 +826,9 @@ const fn digit(s: u8) -> u8 {
 /// | 点 | 略記 + `0`/`1` | `St0` `Pu1` |
 /// | 両端が同じ強さで 0 側と 1 側 | 略記 + `X` | `StX` |
 /// | HiZ と片側だけ (L/H) | HiZ でない端の略記 + `L`/`H` | `StL` `PuH` |
-/// | それ以外 | 数字 2 桁 (lo の端の強さ、hi の端の強さ) + `0`/`1`/`X` | `65X` `520` `361` |
+/// | それ以外 | 数字 2 桁 (`0`/`1` は強い方が先、`X` は 0 側・1 側の順) + `0`/`1`/`X` | `65X` `520` `631` |
 ///
-/// 数字 2 桁の順は「lo の端が先」(test-plan Q-8 の暫定。1 側だけの `[We1, St1]` は `361`)。
+/// 1 側だけの `[We1, St1]` は `631`: 0 側の `520` と同じく強い方が先 (test-plan Q-8 の暫定。Icarus 12 の出力とも合う)。
 pub const fn strength_code(v: SVal) -> [u8; 3] {
     let lo_s = pos_strength(v.lo());
     let hi_s = pos_strength(v.hi());
@@ -844,6 +844,8 @@ pub const fn strength_code(v: SVal) -> [u8; 3] {
             };
             if lo_s == hi_s {
                 abbrev_with(lo_s, c)
+            } else if matches!(kind, SValue::L1) {
+                [digit(hi_s), digit(lo_s), c]
             } else {
                 [digit(lo_s), digit(hi_s), c]
             }

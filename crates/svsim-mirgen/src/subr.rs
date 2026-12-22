@@ -429,20 +429,6 @@ fn strength_place(lw: &mut Lw<'_, '_>, src: Src<'_>, r: TExprId) -> Option<SigPl
     }
 }
 
-/// `%v` は書式化 (M2-T16a) がまだなので止める。MIR は作る (T16a でこの検査だけを外す)。
-fn guard_strength(lw: &mut Lw<'_, '_>, spec: &FormatSpec) {
-    let used =
-        |it: &FmtItem| matches!(it, FmtItem::Conv { spec, .. } if spec.conv == FmtConv::Strength);
-    if spec.items.iter().any(used) {
-        let span = lw.b.span;
-        lw.error(
-            codes::UN0499,
-            span,
-            "the `%v` (strength) format specification is not executed yet (M2a work in progress)",
-        );
-    }
-}
-
 /// システムタスクの文 (§20、§21)。
 pub(crate) fn sys_task(lw: &mut Lw<'_, '_>, task: SysTaskId, args: &[Option<ExprId>]) {
     let src = lw.src;
@@ -485,9 +471,6 @@ pub(crate) fn sys_task(lw: &mut Lw<'_, '_>, task: SysTaskId, args: &[Option<Expr
             let radix = radix.unwrap_or(svsim_logic::fmt::FmtRadix::Dec);
             build_format(&fmt_args(src, &args[s..]), radix)
         });
-    if let Some(s) = &spec {
-        guard_strength(lw, s);
-    }
     let strength = |i: usize| match (&spec, fmt_start) {
         (Some(s), Some(start)) => i >= start && is_strength_arg(s, i - start),
         _ => false,
@@ -577,7 +560,6 @@ fn sysargs_task(lw: &mut Lw<'_, '_>, task: SysTaskId, args: &[Option<ExprId>]) {
         info.default_radix
             .unwrap_or(svsim_logic::fmt::FmtRadix::Dec),
     );
-    guard_strength(lw, &spec);
     let strength: Vec<bool> = (0..args.len()).map(|i| is_strength_arg(&spec, i)).collect();
     let fmt = lw.d.formats.push(spec);
     let span = lw.b.span;

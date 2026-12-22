@@ -496,18 +496,40 @@ fn strobe_with_string_empty_and_scope_slots() {
     assert_eq!(r.stdout(), "v=7 lit| top\n");
 }
 
-/// M1 で実行しない変換指定 (`%v` 等) は実行時エラー (sema が先に `UN` にする)。
+/// `%v` (§21.2.1.5): 値の引数は「4 値 + strong」(z は `HiZ`)、ベクタは MSB から空白区切り (暫定 V-80)、文字列
+/// リテラルは §5.9 の整数。幅は空白を足す。
+#[test]
+fn strength_of_values() {
+    let mut tb = Tb::default();
+    let vals = vec![V::S("%v|%V|%4v|%-4v|"), u8v(5), u8v(0), V::S("A"), V::E];
+    let f = tb.format(spec_of(&vals, FmtRadix::Dec));
+    let (d, _) = tb.build();
+    let r = run(
+        d,
+        vec![step_task(SysTaskId::Display, Some(f), vals)],
+        vec![],
+        &[],
+    );
+    assert_eq!(r.result.exit_code, 0);
+    assert_eq!(
+        r.stdout(),
+        "St0 St0 St0 St0 St0 St1 St0 St1|St0 St0 St0 St0 St0 St0 St0 St0|\
+         St0 St1 St0 St0 St0 St0 St0 St1| |\n"
+    );
+}
+
+/// まだ実行しない変換指定 (`%u` 等) は実行時エラー (sema が先に `UN` にする)。
 #[test]
 fn unsupported_conversion_is_error() {
     let mut tb = Tb::default();
-    let f = tb.format(spec_of(&[V::S("%v"), u8v(1)], FmtRadix::Dec));
+    let f = tb.format(spec_of(&[V::S("%u"), u8v(1)], FmtRadix::Dec));
     let (d, _) = tb.build();
     let r = run(
         d,
         vec![step_task(
             SysTaskId::Display,
             Some(f),
-            vec![V::S("%v"), u8v(1)],
+            vec![V::S("%u"), u8v(1)],
         )],
         vec![],
         &[],

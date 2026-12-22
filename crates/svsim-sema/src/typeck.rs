@@ -3087,11 +3087,12 @@ pub fn check_stmt_tree(cx: &mut TyCx<'_>, root: StmtId) {
 // ------------------------------------------------------------------------------------------------
 
 /// 静的な遅延 (ゲート・ネット。§28.16、§6.7): 各値を自己決定で型付けし、定数でなければ `UN0222`
-/// (M2 の制限。plan.md §4.11: 遅延は静的な表に持つ)。
+/// (M2 の制限。plan.md §4.11: 遅延は静的な表に持つ)。実行時に評価しない位置なので、定数関数の呼び出し
+/// (§13.4.3) も定数とみなす (値はエラボが評価する)。
 fn check_static_delay(cx: &mut TyCx<'_>, d: &HirDelay, what: &str) {
     for v in d.values() {
         let id = typeck_expr(cx, v, Ctx::SelfDetermined);
-        if cx.probe(id) == Probe::NotConst {
+        if cx.probe_const(id) == Probe::NotConst {
             let sp = cx.espan(v);
             cx.error(
                 codes::UN0222,

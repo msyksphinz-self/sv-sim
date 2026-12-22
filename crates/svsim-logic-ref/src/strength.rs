@@ -524,7 +524,7 @@ fn abbrev(level: i8) -> &'static str {
 /// - HiZ → `HiZ`。点 → 略記 + `0`/`1`。
 /// - 両端が同じ強さで 0 側と 1 側 → 略記 + `X`。
 /// - HiZ と片側 (L/H) → HiZ でない端の略記 + `L`/`H`。
-/// - それ以外 → 数字 2 桁 (下端の強さ、上端の強さ) + `0`/`1`/`X` (test-plan Q-8 の暫定)。
+/// - それ以外 → 数字 2 桁 + `0`/`1`/`X`。`0`/`1` は強い方が先、`X` は 0 側・1 側の順 (test-plan Q-8 の暫定)。
 pub fn format_strength(v: RefSVal) -> String {
     let (lo, hi) = (v.lo(), v.hi());
     let kind = v.value_kind();
@@ -545,12 +545,17 @@ pub fn format_strength(v: RefSVal) -> String {
         RefSValue::X if lo.abs() == hi.abs() => return format!("{}X", abbrev(lo.abs())),
         _ => {}
     }
-    format!("{}{}{}", lo.abs(), hi.abs(), vch)
+    let (first, second) = if kind == RefSValue::One {
+        (hi, lo)
+    } else {
+        (lo, hi)
+    };
+    format!("{}{}{}", first.abs(), second.abs(), vch)
 }
 
 /// `%v` の書式の値 (`St1`、`HiZ`、`StL`、`65X` など) を [`RefSVal`] に戻す (テストの期待値を書くため)。
 ///
-/// `361` のような数字 2 桁の形は、値の文字と合わせて下端・上端を決める。
+/// `631` のような数字 2 桁の形は、値の文字と合わせて下端・上端を決める。
 ///
 /// # Panics
 /// 書式が正しくない場合。
@@ -573,7 +578,7 @@ pub fn parse_strength(s: &str) -> RefSVal {
         let h = i8::try_from(b[1] - b'0').expect("digit");
         return match last {
             b'0' => RefSVal::new(-l, -h),
-            b'1' => RefSVal::new(l, h),
+            b'1' => RefSVal::new(h, l),
             b'X' => RefSVal::new(-l, h),
             _ => panic!("bad value char in {s:?}"),
         };
@@ -619,7 +624,7 @@ mod tests {
         for v in RefSVal::all() {
             assert_eq!(parse_strength(&format_strength(v)), v, "{v:?}");
         }
-        assert_eq!(format_strength(RefSVal::new(3, 6)), "361");
+        assert_eq!(format_strength(RefSVal::new(3, 6)), "631");
         assert_eq!(format_strength(RefSVal::new(-6, -3)), "630");
         assert_eq!(format_strength(RefSVal::new(-7, 0)), "SuL");
         assert_eq!(format_strength(RefSVal::new(0, 1)), "SmH");

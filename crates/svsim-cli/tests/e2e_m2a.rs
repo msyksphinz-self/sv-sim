@@ -1,6 +1,6 @@
 //! M2a の解決 (多重ドライバ、ネットの型、強度、遅延、ポートの別名) を、Verilog のソースから `svsim run` で
 //! 確かめる (M2-T14a。M2-TC29・TC38・TC39・TC41・TC48 など)。期待値は規格の表と M2 plan.md から手で求めた。
-//! ゲート・`inout`・`force` は M2-T14b。`%v` を使う項目は M2-T16a。
+//! ゲート・`inout`・`force` は M2-T14b。`%v` を使う項目は M2-T16a (書式は暫定 V-80)。
 
 use std::process::Command;
 
@@ -470,7 +470,7 @@ fn drivers_of_parts_of_a_bus() {
     );
 }
 
-/// M2-TC45 (§23.3.3、§28.6): 2 段の `inout` のバスを `assign` と `bufif1` で駆動する (`%v` は M2-T16a)。
+/// M2-TC45 (§23.3.3、§28.6): 2 段の `inout` のバスを `assign` と `bufif1` で駆動する。
 #[test]
 fn tc45_bidirectional_bus() {
     let l = run(r#"// M2-TC45  §23.3.3, §28.6
@@ -496,11 +496,11 @@ module top;
     oeA = 1;
     #1 $display("%0t %b", $time, bus);
     oeA = 0; oeB = 0; oeC = 1;
-    #1 $display("%0t %b", $time, bus);
+    #1 $display("%0t %b %v", $time, bus, bus[0]);
     oeC = 1'bx;
-    #1 $display("%0t %b", $time, bus);
+    #1 $display("%0t %b %v", $time, bus, bus[0]);
     oeA = 1; dA = 8'h00;
-    #1 $display("%0t %b", $time, bus);
+    #1 $display("%0t %b %v", $time, bus, bus[0]);
   end
 endmodule
 "#);
@@ -511,9 +511,9 @@ endmodule
             "2 00001111 00001111 00001111",
             "3 11111111 11111111 11111111",
             "4 xxxx1111",
-            "5 zzzzzzz1",
-            "6 zzzzzzzx",
-            "7 0000000x",
+            "5 zzzzzzz1 St1",
+            "6 zzzzzzzx StH",
+            "7 0000000x StX",
         ]
     );
 }
@@ -758,4 +758,181 @@ fn tc35_followers() {
              fork t(1); #3 a = 0; join #1 $display("%b", w); a = 1; #1 $display("%b", w);
            end endmodule"#);
     assert_eq!(l, ["0", "1", "1", "0", "z z", "1", "0"]);
+}
+
+/// M2-TC44 (§28.11、§28.12、§28.10): open-drain のバスと pullup。行 5 は暫定 V-81。
+#[test]
+fn tc44_open_drain() {
+    let l = run(r#"module top;
+  wire sda; reg d0, d1, d2;
+  assign (strong0, highz1) sda = d0;
+  assign (strong0, highz1) sda = d1;
+  assign (strong0, highz1) sda = d2;
+  pullup (sda);
+  initial begin
+    d0 = 1; d1 = 1; d2 = 1;
+    #1 $display("%0t %b %v", $time, sda, sda);
+    d1 = 0;
+    #1 $display("%0t %b %v", $time, sda, sda);
+    d0 = 0;
+    #1 $display("%0t %b %v", $time, sda, sda);
+    d0 = 1; d1 = 1;
+    #1 $display("%0t %b %v", $time, sda, sda);
+    d2 = 1'bx;
+    #1 $display("%0t %b %v", $time, sda, sda);
+    d2 = 1'bz;
+    #1 $display("%0t %b %v", $time, sda, sda);
+  end
+endmodule
+"#);
+    let want = [
+        "1 1 Pu1", "2 0 St0", "3 0 St0", "4 1 Pu1", "5 x 65X", "6 1 Pu1",
+    ];
+    assert_eq!(l, want);
+}
+
+/// M2-TC46 の 2〜5 (§6.6、§28.12.4、§28.15。暫定 V-82〜V-84・V-111): 配線論理・tri0/tri1・supply・trireg の強度。
+#[test]
+fn tc46_net_type_strengths() {
+    let l = run(r#"module top; reg en, d;
+           wand wa; assign (weak0, weak1) wa = 1'b0; assign wa = 1'b1;
+           wor wo; assign (weak0, weak1) wo = 1'b1; assign wo = 1'b0;
+           tri0 t0, u0; assign (weak0, weak1) t0 = 1'b1; tri1 t1, u1; assign (weak0, weak1) t1 = 1'b0;
+           supply0 s0; assign s0 = 1'b1; supply1 s1;
+           trireg tr; assign tr = en ? d : 1'bz;
+           initial begin en = 1; d = 1;
+             #1 $display("%b %v %b %v", wa, wa, wo, wo);
+             $display("%b %v %b %v %v %v", t0, t0, t1, t1, u0, u1);
+             $display("%b %v %v", s0, s0, s1);
+             $display("%b %v", tr, tr); en = 0; #1 $display("%b %v", tr, tr);
+             d = 0; en = 1; #1 $display("%b %v", tr, tr); en = 0; #1 $display("%b %v", tr, tr);
+           end endmodule"#);
+    let want = [
+        "1 St1 0 St0",
+        "0 Pu0 1 Pu1 Pu0 Pu1",
+        "0 Su0 Su1",
+        "1 St1",
+        "1 Me1",
+        "0 St0",
+        "0 Me0",
+    ];
+    assert_eq!(l, want);
+}
+
+/// M2-TC49 (§21.2.1.5、Table 21-4〜21-6 記憶。暫定 V-80・V-113・V-114): `%v` の表の全行。
+#[test]
+fn tc49_percent_v() {
+    let l = run(r#"module sub; wire n; pullup (n); endmodule
+           module top; reg r1, rz, rx, cx, a, b, en; sub u();
+           wire un, w0, p, q, s; supply1 s1; tri0 t0; wire [3:0] b4;
+           assign (weak0, weak1) w0 = 1'b0;
+           pullup (p); bufif1 (p, 1'b0, cx);
+           pullup (q); bufif1 (pull0, pull1) (q, 1'b0, cx);
+           pulldown (s); bufif1 (s, 1'b0, cx); bufif1 (weak0, weak1) (s, 1'b1, cx);
+           trireg (small) tr; assign tr = en ? 1'b1 : 1'bz;
+           assign b4 = 4'b01zx;
+           initial begin r1 = 1; rz = 1'bz; rx = 1'bx; cx = 1'bx; a = 1; b = 1; en = 1; #1 en = 0;
+             #1 $display("%v %v %v %v", r1, rz, rx, un);
+             $display("%v %v %v", s1, t0, w0);
+             $display("%v %v %v %b", p, q, s, s);
+             $display("%v %v %v %v", tr, a & b, u.n, b4);
+           end endmodule"#);
+    let want = [
+        "St1 HiZ StX HiZ",
+        "Su1 Pu0 We0",
+        "65X PuX 650 0",
+        "Sm1 St1 Pu1 St0 St1 HiZ StX",
+    ];
+    assert_eq!(l, want);
+}
+
+/// §21.2.1.5、§11.5.1、§7.4.6: ベクタ・配列の選択、範囲外 (x)、配列の要素や部分選択につないだポート、幅。
+#[test]
+fn percent_v_selects_and_ports() {
+    let l = run(r#"module leaf(inout io, input [1:0] i);
+             initial #1 $display("%v|%v|%v", io, i, i[0]); endmodule
+           module top; reg [3:0] mem [0:3]; wire [3:0] n; wire [3:0] na [1:2]; wire [2:5] up;
+           assign (pull0, pull1) n = 4'b01zx; assign (weak0, weak1) na[1] = 4'b10zx;
+           pullup (na[2][1]); assign (supply0, supply1) up[2:3] = 2'b01;
+           leaf l(na[2][1], na[1][3:2]);
+           initial begin mem[1] = 4'b0011;
+             #2 $display("%v|%v|%v", n, n[2:1], n[3]);
+             $display("%v|%v", n[5:2], n[9]);
+             $display("%v|%v|%v|%v", na[1], na[2], na[1][3:2], na[7]);
+             $display("%v|%v", mem[1], mem[1][1]);
+             $display("%v|%v|%5v|%-5v|", up, up[3], n[3], n[3]);
+           end endmodule"#);
+    let want = [
+        "Pu1|We1 We0|We0",
+        "Pu0 Pu1 HiZ PuX|Pu1 HiZ|Pu0",
+        "StX StX Pu0 Pu1|StX",
+        "We1 We0 HiZ WeX|HiZ HiZ Pu1 HiZ|We1 We0|StX StX StX StX",
+        "St0 St0 St1 St1|St1",
+        "Su0 Su1 HiZ HiZ|Su1|  Pu0|Pu0  |",
+    ];
+    assert_eq!(l, want);
+}
+
+/// §21.2.2、§21.2.3: `$strobe` は時刻の終わりの強度。`$monitor` は `%v` の引数の 4 値の変化で表示し、強度だけの変化
+/// (時刻 2) では表示しない (暫定 V-116)。§10.6.2: force 中は strong。`$swrite`/`$sformat` (§21.3.3)。
+#[test]
+fn percent_v_strobe_monitor_and_strings() {
+    let l = run(r#"module top; reg a, en; reg [23:0] s; wire n; pullup (n);
+           assign n = en ? a : 1'bz;
+           initial begin en = 0; a = 0; $monitor("%0t mon %v", $time, n);
+             #1 en = 1; $strobe("%0t st %v", $time, n);
+             #1 en = 0; #1 en = 1; a = 1; #1 en = 0;
+             #1 force n = 1'b0; #1 $sformat(s, "%v", n); $display("%s", s);
+             release n; $swrite(s, "%v", n); $display("%s", s);
+           end endmodule"#);
+    let want = [
+        "0 mon Pu1",
+        "1 st St0",
+        "1 mon St0",
+        "2 mon Pu1",
+        "5 mon St0",
+        "St0",
+        "Pu1",
+        "6 mon Pu1",
+    ];
+    assert_eq!(l, want);
+}
+
+/// §13.4.3、§28.16、§6.7、§28.16.2: ネット・ゲート・`trireg` の減衰の遅延に、パラメータを渡した定数関数を使う。
+#[test]
+fn constant_functions_in_static_delays() {
+    let l = run(r#"module m #(parameter P = 1)(input a);
+             function integer f(input integer n); integer i;
+               begin f = 0; for (i = 0; i < n; i = i + 1) f = f + 2; end endfunction
+             wire #(f(P)) w; assign w = a; wire q; and #(f(P) + 1, f(2)) (q, a, a);
+             trireg #(0, 0, f(3)) t; assign t = a ? 1'b1 : 1'bz;
+             always @(w) if ($time > 9) $display("%0t w%0d", $time, P);
+             always @(q) if ($time > 9) $display("%0t q%0d", $time, P);
+             always @(t) if ($time > 9 && P == 1) $display("%0t t=%b", $time, t); endmodule
+           module top; reg a; m #(1) u1(a); m #(4) u2(a);
+             initial begin a = 0; #20 a = 1; #20 a = 0; #20 $finish; end endmodule"#);
+    let want = [
+        "20 t=1", "22 w1", "23 q1", "28 w4", "29 q4", "42 w1", "44 q1", "44 q4", "46 t=x", "48 w4",
+    ];
+    assert_eq!(l, want);
+}
+
+/// §21.3.3: 書式が変数の `$sformat` の `%v` は未対応 (引数の強度が分からないので、黙って strong と表示しない)。
+#[test]
+fn percent_v_in_a_runtime_format_is_unsupported() {
+    fails(
+        r#"module top; reg [15:0] f; reg [23:0] s; wire n; pullup (n);
+           initial begin f = "%v"; #1 $sformat(s, f, n); $display("%s", s); end endmodule"#,
+        &["UN5001"],
+    );
+}
+
+/// §23.2.2.4: `inout` ポートの既定値は誤り。
+#[test]
+fn inout_port_default_is_rejected() {
+    fails(
+        "module m(inout [3:0] x, y = 1); endmodule\n\
+         module top; wire [3:0] a, b; m u(a, b); endmodule\n",
+        &["SM0035"],
+    );
 }

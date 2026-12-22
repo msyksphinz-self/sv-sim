@@ -1,7 +1,7 @@
 # M2-T7。強度の細部 (Icarus と VCS で分かれうる点) をまとめた設計 (test-plan §8.1 の 5)。%v を使う 2 本目。
 # M2a 必須項目 (7) の曖昧な値、(8) tran の強度、(9) MOS の強度を %v で見る。
 # known_diff の候補 (Icarus の出力が届いてから、行ごとに判断する。sv-sim の暫定は top.v の各行のコメント):
-#   V-80 (%v の書式: 両端の強さが違う範囲 65X/561/650/63X、ベクタの区切り)、V-79 (L/H の %b)、
+#   V-80 (%v の書式: 両端の強さが違う範囲 65X/651/650/63X、ベクタの区切り)、V-79 (L/H の %b)、
 #   V-81 (StL + We1)、V-113 (付録 A-6)、V-114 (付録 A-7)、
 #   V-86 (rtran の減衰)、V-87 (tranif の制御 x)。Icarus の tranif の制御 x の未対応なら ICARUS:<種類>。
 # trireg は Icarus 12 が未対応なので m2a_trireg_strength に分けた (M2-T7-fix)。
@@ -9,6 +9,6 @@ top = "top"
 description = "strength corner cases with %v and %b: ambiguous combinations (open-drain x, bufif1 control x with pull, appendix A-6/A-7, StL+StH, StL+We1), tran/rtran chains and tranif control x, MOS control x and resistive switches, vector %v"
 covers = ["m2a-req-7", "m2a-req-8", "m2a-req-9", "format-v", "ambiguous-strength", "tran", "rtran", "tranif1", "rtranif1", "mos-switch", "resistive-switch", "vector-format-v"]
 # sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-known_diff = ["V-80", "V-114"]
-known_diff_reason = "a7 (StL + Pu0 + WeH): Icarus 12 gives 63X and value x; the set-of-values definition of docs/milestones/M2/plan.md §3.2 (appendix A-7) gives [St0, Pu0] = 650 and value 0 (V-114). %v format (V-80): order of the two strength digits for a range on the 1 side (Icarus 651, sv-sim 561) and the separator between vector bits (Icarus '_', sv-sim space). All other lines are identical"
+known_diff = ["V-80", "V-114", "ICARUS:RMOS_STRENGTH"]
+known_diff_reason = "a7 (StL + Pu0 + WeH): Icarus 12 gives 63X and value x; the set-of-values definition of docs/milestones/M2/plan.md §3.2 (appendix A-7) gives [St0, Pu0] = 650 and value 0 (V-114). %v format (V-80): the separator between vector bits (Icarus '_', sv-sim space). rnmos/rpmos/rcmos: Icarus 12 does not reduce the strength (St1); §28.14 gives Pu1/We1/Pu1"
 svsim_pending = "M2a"

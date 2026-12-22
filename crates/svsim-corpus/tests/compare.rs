@@ -149,8 +149,15 @@ fn build() -> (tempfile::TempDir, String) {
         "ivtest/gold/d_two.vcd",
         &svsim_vcd(&vcd_src(7), "work/same.vcd"),
     );
-    for n in ["tmin", "tmax"] {
-        write(&work, &iv(n), &disp(&["PASSED"]));
+    // §11.11: `-T` で選んだ遅延の時刻にだけ PASSED を出す (既定の typ なら不合格)
+    for (n, t) in [("tmin", 1), ("tmax", 3)] {
+        write(
+            &work,
+            &iv(n),
+            &format!(
+                "module top; initial #(1:2:3) if ($time == {t}) $display(\"PASSED\"); endmodule\n"
+            ),
+        );
     }
     // Compare の前の段階で失敗する (構文エラー)
     write(&work, &iv("early"), "module top endmodule\n");
@@ -310,8 +317,9 @@ fn ivtest_compare_stage() {
         compare_of(&rs, "iv/d_none"),
         p("Fail", "compare-output-missing")
     );
-    // #7 -Tmin/-Tmax は meta に残るだけ (配線は M2-T16a)。実行は既定の typ
+    // #7 -Tmin/-Tmax は min:typ:max の選択になる (M2-T16a)
     assert_eq!(compare_of(&rs, "iv/tmin"), pass());
+    assert_eq!(compare_of(&rs, "iv/tmax"), pass());
     // #8 fsv のゴールド
     assert_eq!(compare_of(&rs, "iv/fsv"), pass());
     // #10 Compare の前の段階で失敗: Compare は実行しない。段階判定は M1 の規則のまま

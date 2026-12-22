@@ -884,7 +884,7 @@ fn tc19_format_strength_fixed() {
         (r("Su0", "HiZ"), "SuL"),
         (r("HiZ", "Sm1"), "SmH"),
         (r("St0", "We0"), "630"),
-        (r("We1", "St1"), "361"), // Q-8 の暫定 (lo の端が先)
+        (r("We1", "St1"), "631"), // Q-8 の暫定 (強い方が先)
         (r("Su0", "Su1"), "SuX"),
         (v("St0"), "St0"),
         (v("Pu1"), "Pu1"),
@@ -921,7 +921,9 @@ fn tc19_format_strength_all_rules() {
                 if ls == hs {
                     format!("{}{c}", ab(ls))
                 } else {
-                    format!("{ls}{hs}{c}")
+                    // 0/1 は強い方が先、X は 0 側・1 側の順 (Q-8)
+                    let (a, b) = if c == '1' { (hs, ls) } else { (ls, hs) };
+                    format!("{a}{b}{c}")
                 }
             }
         };

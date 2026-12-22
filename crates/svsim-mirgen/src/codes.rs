@@ -44,8 +44,8 @@ pub const UN0408: DiagCode = DiagCode("UN0408");
 pub const UN0409: DiagCode = DiagCode("UN0409");
 /// **一時的なガード** (M2-T5 の統合時、マネージャ): sema (M2-T5) が受け付けるようになった M2a の構文のうち、
 /// elab/mirgen/runtime がまだ実行しないもの (双方向のスイッチ、幅の違うポートで両方向に値が
-/// 伝わる接続、`%v`)。黙って誤った結果を出さないために未対応にする。
-/// M2-T14b/T16a で各機能を配線したら、その分の検査を外す。
+/// 伝わる接続)。黙って誤った結果を出さないために未対応にする。
+/// M2-T14b で各機能を配線したら、その分の検査を外す。
 pub const UN0499: DiagCode = DiagCode("UN0499");
 
 /// この crate の全診断コード。一意性は svsim-driver の単体テストで全 crate の表を集めて検査する (plan.md §2.7)。

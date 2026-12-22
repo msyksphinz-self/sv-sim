@@ -5,5 +5,3 @@ description = "trireg strengths with %v and %b: driven strength, held charge str
 known_diff = ["ICARUS:TRIREG", "V-84", "V-80"]
 known_diff_reason = "Icarus 12 does not support trireg nets (elaboration stops with 'sorry: trireg nets not supported'), so there is no Icarus reference. expected.svsim.txt is derived by hand from docs/milestones/M2/plan.md §3.1, §3.6, §3.7 and §4.7 (basis of each line in top.v). The 26X line depends on the provisional answers to V-84 (charge seen through the HiZ part of the drive) and V-80 (format)"
 covers = ["m2a-req-6", "m2a-req-7", "trireg", "charge-storage", "format-v", "ambiguous-strength"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

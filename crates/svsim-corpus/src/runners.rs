@@ -111,6 +111,7 @@ use svsim_corpus::stage::{Pipeline, RunEnv, Stage, StageOutcome, StageRunner, is
 use svsim_corpus::subset::SubsetRule;
 use svsim_driver::compile::{CompileConfig, CompileOutput, CompileStage, compile};
 use svsim_driver::frontend::{FrontStage, FrontendConfig, FrontendOutput, run_frontend};
+use svsim_driver::options::parse_delays;
 use svsim_driver::output::one_line;
 use svsim_driver::simulate::{SimRun, VcdSettings, simulate_owned};
 use svsim_preproc::{PreprocOptions, ReadHook};
@@ -804,13 +805,17 @@ pub fn config_for(case: &TestCase, env: &RunEnv) -> Result<FrontendConfig, Error
     })
 }
 
-/// ケースのコンパイルの設定 ([`config_for`] + トップ `:top_module:`)。
+/// ケースのコンパイルの設定 ([`config_for`] + トップ `:top_module:` + min:typ:max の選択 `meta["delays"]`)。
 pub fn compile_config_for(case: &TestCase, env: &RunEnv) -> Result<CompileConfig, Error> {
     let mut c = CompileConfig {
         front: config_for(case, env)?,
         ..CompileConfig::default()
     };
     c.elab.tops = case.top.iter().cloned().collect();
+    // §11.11: ivtest の `-Tmin`/`-Ttyp`/`-Tmax` (M2 plan.md §4.11)。書くのは列挙 (`ivtest::delay_selection`) だけ
+    if let Some(d) = case.meta.get("delays").and_then(|d| parse_delays(d)) {
+        c.elab.ty.delays = d;
+    }
     Ok(c)
 }
 

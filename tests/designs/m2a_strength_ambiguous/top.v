@@ -19,7 +19,7 @@ module top;
   // (A) 曖昧な強度の組み合わせ (cx は常に x)
   wire od;  assign (strong0, highz1) od = dx; pullup (od);          // dx=x: StL + Pu1 = 65X (A-2)、%b x
   wire bp0; pullup (bp0); bufif1 (bp0, 1'b0, cx);                   // StL + Pu1 = 65X
-  wire bp1; pullup (bp1); bufif1 (bp1, 1'b1, cx);                   // StH + Pu1 = [Pu1, St1] = 561 (Q-8 の順)、%b x
+  wire bp1; pullup (bp1); bufif1 (bp1, 1'b1, cx);                   // StH + Pu1 = [Pu1, St1] = 651 (Q-8 の順)、%b x
   wire a6;  pullup (a6);  bufif1 (pull0, pull1) (a6, 1'b0, cx);     // PuL + Pu1 = PuX (A-6、V-113)
   wire a7;  pulldown (a7); bufif1 (a7, 1'b0, cx);
             bufif1 (weak0, weak1) (a7, 1'b1, cx);                   // StL + Pu0 + WeH = 650、%b 0 (A-7、V-114)

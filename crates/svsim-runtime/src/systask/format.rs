@@ -10,6 +10,7 @@
 //! | `%t` | `$timeformat` (§20.4.2) |
 //! | `%e %f %g` | C の `printf` と同じ ([`super::real`]) |
 //! | `%m` | 階層名 (§21.2.1.6) |
+//! | `%v` | 1 ビットごとの強度の 3 文字 ([`format_strength`])。ベクタは MSB から空白区切り (§21.2.1.5。[要VCS確認 V-80]) |
 //!
 //! 暫定の扱い:
 //! - 実数を `%d` で表示: 最も近い整数 (0.5 は 0 から遠い方) にして 10 進。自動幅 (幅の指定なし) は
@@ -17,12 +18,15 @@
 //! - 書式の無い実数の引数は `%g` [要VCS確認 V-26]。書式の無い整数の引数は既定の基数の自動幅 [V-23]。
 //! - 整数を `%e %f %g` で表示: 実数に変換する (§6.12.1。X/Z は 0)。
 //! - 空の引数は空白 1 文字 (T14a の決定)。変換指定に空の引数を充てた場合も空白 1 文字。
-//! - `%s %c %m` の幅: 指定があれば右寄せ (旗 `-` なら左寄せ) で空白を足す。
+//! - `%v` の引数が信号とその定数の選択 ([`SysArgValue::Strength`]) でなければ「4 値 + strong」(z は `HiZ`。M2 plan §3.7)。
+//! - `%s %c %m %v` の幅: 指定があれば右寄せ (旗 `-` なら左寄せ) で空白を足す。
 
 use svsim_common::{Interner, Symbol};
+use svsim_logic::Logic;
 use svsim_logic::fmt::{FieldWidth, FmtRadix};
+use svsim_logic::strength::{DriveStrength, SVal, format_strength};
 use svsim_mir::fmt::{ConvSpec, FmtConv, FmtItem, FormatSpec};
-use svsim_mir::{InstId, MirDesign, MirScopeId, TimeExp};
+use svsim_mir::{InstId, MirDesign, MirScopeId, SignalId, TimeExp};
 
 use crate::codes;
 use crate::ctx::{RuntimeError, SysArgValue};
@@ -153,10 +157,14 @@ fn push_int(out: &mut Vec<u8>, x: &IntRef<'_>, radix: FmtRadix, spec: Option<&Co
     }
 }
 
+/// 実数に最も近い整数 [V-26]。無限大・NaN は 0。
+fn real_to_i64(v: f64) -> i64 {
+    if v.is_finite() { v.round() as i64 } else { 0 }
+}
+
 /// 実数を整数の変換 (`%b %o %d %h`) で表示する: 最も近い整数 (64 ビット符号付き) にする [V-26]。
 fn push_real_as_int(out: &mut Vec<u8>, v: f64, radix: FmtRadix, spec: &ConvSpec) {
-    let i = if v.is_finite() { v.round() as i64 } else { 0 };
-    let words = [i as u64];
+    let words = [real_to_i64(v) as u64];
     let x = IntRef {
         width: 64,
         signed: true,
@@ -198,9 +206,75 @@ fn default_g() -> ConvSpec {
     }
 }
 
+/// 信号 (配列なら要素の通し番号) のビットの強度付きの値を読む関数 ([`format_spec`] に渡す)。範囲外の
+/// 要素・ビットは無効な読みの値を返すこと (§11.5.1)。
+pub type StrengthReader<'a> = dyn Fn(SignalId, Option<u64>, i64) -> SVal + 'a;
+
+/// `%v` (§21.2.1.5): `bits` (MSB から) を空白区切りで表示する [V-80]。
+fn push_strengths(out: &mut Vec<u8>, bits: impl Iterator<Item = SVal>, spec: &ConvSpec) {
+    let mut s = String::new();
+    for (i, v) in bits.enumerate() {
+        if i > 0 {
+            s.push(' ');
+        }
+        format_strength(v, &mut s);
+    }
+    pad(out, s.as_bytes(), spec.width, spec.left);
+}
+
+/// `%v` の引数 `arg` を表示する。強度付きの場所でない値は「4 値 + strong」。実数は `%b` と同じく整数にする。
+fn push_strength_arg(
+    out: &mut Vec<u8>,
+    spec: &ConvSpec,
+    arg: &SysArgValue<'_>,
+    strength: &StrengthReader<'_>,
+) {
+    let ints = |out: &mut Vec<u8>, x: &IntRef<'_>| {
+        let bit = |p: &[u64], i: u32| p[(i / 64) as usize] >> (i % 64) & 1 == 1;
+        let sval = |i: u32| {
+            let v = match (x.b.is_some_and(|b| bit(b, i)), bit(x.a, i)) {
+                (false, false) => Logic::L0,
+                (false, true) => Logic::L1,
+                (true, false) => Logic::Z,
+                (true, true) => Logic::X,
+            };
+            SVal::from_logic(v, DriveStrength::STRONG)
+        };
+        push_strengths(out, (0..x.width).rev().map(sval), spec);
+    };
+    match *arg {
+        SysArgValue::Strength {
+            sig,
+            elem,
+            bit_lo,
+            width,
+        } => {
+            let bits = (0..width).rev();
+            let read = |i: u32| strength(sig, elem, bit_lo.saturating_add(i64::from(i)));
+            push_strengths(out, bits.map(read), spec);
+        }
+        SysArgValue::Value(v) if v.real().is_some() => {
+            let words = [real_to_i64(v.real().unwrap_or(0.0)) as u64];
+            ints(
+                out,
+                &IntRef {
+                    width: 64,
+                    signed: true,
+                    a: &words,
+                    b: None,
+                },
+            );
+        }
+        _ => {
+            with_int(arg, |x| ints(out, &x));
+        }
+    }
+}
+
 /// 変換指定 1 個を引数 `arg` で表示する。
 fn push_conv(
     env: &FmtEnv<'_>,
+    strength: &StrengthReader<'_>,
     out: &mut Vec<u8>,
     spec: &ConvSpec,
     arg: Option<&SysArgValue<'_>>,
@@ -210,7 +284,7 @@ fn push_conv(
         pad(out, p.as_bytes(), spec.width, spec.left);
         return Ok(());
     }
-    if !spec.conv.m1_supported() {
+    if !spec.conv.m1_supported() && spec.conv != FmtConv::Strength {
         return Err(RuntimeError::Other {
             code: codes::UN5001,
             message: format!(
@@ -295,7 +369,8 @@ fn push_conv(
             let v = arg_f64(arg).unwrap_or(0.0);
             format_real(out, v, spec);
         }
-        // Module は上で処理した。M1 で実行しないものは m1_supported で弾いた。
+        FmtConv::Strength => push_strength_arg(out, spec, arg, strength),
+        // Module は上で処理した。まだ実行しないものは上で弾いた。
         _ => {}
     }
     Ok(())
@@ -316,15 +391,19 @@ fn push_default(env: &FmtEnv<'_>, out: &mut Vec<u8>, radix: FmtRadix, arg: &SysA
             out.extend_from_slice(scope_path(env.design, *inst, *scope, env.names).as_bytes())
         }
         SysArgValue::Empty => out.push(b' '),
-        // 書き戻し・メモリ・信号の参照の引数は書式の対象にならない (検証器の規則)。
-        SysArgValue::Out(_) | SysArgValue::Mem(_) | SysArgValue::Sig { .. } => {}
+        // 書き戻し・メモリ・信号の参照・`%v` 以外の位置の強度の引数は書式の対象にならない (検証器の規則)。
+        SysArgValue::Out(_)
+        | SysArgValue::Mem(_)
+        | SysArgValue::Sig { .. }
+        | SysArgValue::Strength { .. } => {}
     }
 }
 
 /// 解析済みの書式 `spec` を引数 `args` (書式の対象の引数だけ。`$swrite` なら出力先の後から) で埋めて、
-/// `out` に足す (§21.2.1)。
+/// `out` に足す (§21.2.1)。`strength` は `%v` の強度付きの場所を読む。
 pub fn format_spec(
     env: &FmtEnv<'_>,
+    strength: &StrengthReader<'_>,
     spec: &FormatSpec,
     args: &[SysArgValue<'_>],
     out: &mut Vec<u8>,
@@ -334,7 +413,7 @@ pub fn format_spec(
             FmtItem::Text { start, len } => out.extend_from_slice(spec.text_of(start, len)),
             FmtItem::Conv { spec: c, arg } => {
                 let a = arg.and_then(|i| args.get(i as usize));
-                push_conv(env, out, &c, a)?;
+                push_conv(env, strength, out, &c, a)?;
             }
             FmtItem::Arg { arg } => {
                 let Some(a) = args.get(arg as usize) else {

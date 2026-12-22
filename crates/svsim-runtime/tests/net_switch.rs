@@ -277,7 +277,7 @@ fn w18_to_w34() {
     check("W-27", "*Me1/HiZ *Me0/HiZ", "0t1", "MeX MeX");
     check("W-27", "*La1/HiZ *Me0/HiZ", "0r1", "La1 MeX");
     check("W-28", "*La1/HiZ 14X", "0t1", "LaX LaX");
-    check("W-29", "*Me1/StH *Sm0/HiZ", "0t1", "261 161");
+    check("W-29", "*Me1/StH *Sm0/HiZ", "0t1", "621 611");
     check("W-32", "Pu1 Pu0 &HiZ", "0t1 1r2", "PuX PuX We0");
     check("W-33", "HiZ!x &HiZ", "0t1", "StX StX");
     check("W-34", "SuX HiZ *La1/HiZ", "0r1 1r2", "SuX PuX LaX");

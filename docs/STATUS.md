@@ -114,9 +114,10 @@
 | M2-T11b | MIR の型 (Rail)・検証器・solve の作り直し。T12-fix・T11b-ref の後 | implementer | done |
 | M2-T11b レビュー | スイッチ網の実装のコードレビュー | code-reviewer | doing |
 | M2-T14b-1 | mirgen (M2a 2) のスイッチ網以外: `inout`・別名、ゲート、force/assign、`%v` の引数。T11b と並行 | implementer | done |
-| M2-T14b-1 レビュー | `inout`・ゲート・force のコードレビュー | code-reviewer | doing |
-| M2-T16a | `%v` の書式化、遅延の選択、`inout` の既定値の検査 | implementer | doing |
+| M2-T14b-1 レビュー | `inout`・ゲート・force のコードレビュー | code-reviewer | done |
+| M2-T16a | `%v` の書式化、遅延の選択、`inout` の既定値の検査 | implementer | done |
 | M2-T14b-2 | mirgen のスイッチ網の構築。T11b と T14b-1 の後 | implementer | doing |
+| M2-T14b-1-fix | レビューの minor: force の印付けの二次 (単位ごとに 1 回)、連結の中の暗黙のネット (§6.10)、乱数の照合をテストに。T14b-2 の後 | implementer | todo |
 | M2-T14a-slot レビュー | T14a-fix・T12-fix・T14a-slot のコードレビュー | code-reviewer | done |
 | M2-T11c | gate_sens を (信号, ビット) 単位にする (性能)。T14b の後 | implementer | todo |
 | M2-T20b | VCS 確認集に V-122〜V-131 を足す | test-planner | todo |
@@ -345,6 +346,8 @@
 | 2026-12-22 | T14a-fix・T12-fix・T14a-slot のレビュー | 修正後承認 (blocker 0、major 1、minor 2、nit 2)。枠・上書き・左辺の添字は乱数の照合で不一致 0 (上書き + 部分の枠は 2 万設計 × 3 順)。**major** (変更前からある): 幅の違うポートで書き込み先が `wand`/`wor`、もとが別の種別のとき、黙って x が渡る → UN0499 にする (T14b-1 に追加)。minor: 部分の枠の上書きの照合をテストに反映 (済)、`DrivePart` の位置の検査と doc (T11b に追加)。兄弟のインスタンス名への参照が `EL0008` になる件は M2b の上向きの参照 (plan §6.4) に明記。後で: `override_write` が追従のたびに `targets()` を作り直す (性能、T22) | マネージャ |
 | 2026-12-22 | M2-T14b-1 | 取り込み。`inout`・部分選択のポートの別名、ゲート (n 入力・bufif・mos・cmos・pull)、force/release・assign/deassign が Verilog から動く。設計集の 20 本が全実行順で Icarus と一致 (`svsim_pending` を外した)。fuzz (inout・ゲート・force) 3460 一致・不一致 0。ivtest AsExpected 1171→1253、後退 0。**Unexpected に 20 件増** (UN0499 で止まっていたもの): specify が要る 8、Icarus が独自に拒否する `always assign` 9 (V-132 候補: 遅延の無い always)、警告文だけの違い 2、`inout` ポートの既定値を誤りにしていない 1 (module_inout_port_list_def。**直す**: T16a と一緒に)。m2a_bidir_bus は `$finish` と clk の変化が同じ時刻に重なる設計側の競合だったので、時刻をずらして期待出力を取り直す。**残り**: `%v` (T16a)、スイッチ (T14b-2)、静的なタスクの変数への force (UN0409)、`force w[f(2)]` (SM0126)。10 万段のゲートの鎖を 1 本のベクタで書くと 129 秒 (二次。T11c を M2a に入れるか計測して決める)。force 中の trireg の電荷の規則は §4.9.6 に従い T11b で合わせる | マネージャ |
 | 2026-12-22 | M2-T11b | 取り込み。参照モデルと約 105 万網 (核 40 万、MIR から 15 万、上限 0 で 20 万、縮めたネット 30 万) で食い違い無し、R9-1 の 3 例は全部の順と書き方で落ち着く。1 万節点の網は 1 回 3 ms、counter_1m の命令数は不変。**計画の変更 (承認)**: 再実行は `1 + 作業量の合計 / max(16, ceil(4N²/max_delta))` 回と数える (N = 節点 + スイッチ。発振しない鎖に約 0.42N² が要るため。旧い数え方では電源が節点の鎖 2,048 段が誤って RT0002)。8,192 段の鎖が 9 秒で終わり、1,023 段のリングは 2.6 秒で止まる。遅延つきネットの release の値が網の内外で違うのは計画のまま (V-125 と一緒に VCS で確かめる)。mirgen が守る 12 条件は T14b-2 に渡す | マネージャ |
+| 2026-12-22 | M2-T14b-1 のレビュー | 承認 (blocker 0、major 0、minor 4)。乱数の値 12,134 設計・時刻付き 3,605 設計で不一致 0。minor は T14b-1-fix へ。幅の違う接続を通る強度 (MOS で 4 値の違いになる) は V-89/V-117 の確認項目に足す (T20b) | マネージャ |
+| 2026-12-22 | M2-T16a | 取り込み。`%v`、`--delays`/`+mindelays` 等、`inout` の既定値の誤り (SM0035)、定数関数の遅延。m2a_strength_display・m2a_trireg_strength が動く。**`%v` の 1 側だけの範囲は強い方を先に書く (`631`、Icarus と同じ。旧 `361`)** に変更 (Q-8)。ベクタの区切りは空白のまま V-80 で確かめる (ivtest の multi_bit_strength は食い違いのまま)。m2a_strength_ambiguous の期待 10 行目は Icarus の値が残っていた誤り (`rnmos` 系の減衰、§28.14) なので直した。ivtest の always3.1.3A〜H・J は既存の `ICARUS:INFLOOP` と同じ理由なので既知の差に登録 (Skipped)。変数の添字の `%v` は strong と出る (計画どおり、要改善) | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |

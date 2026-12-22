@@ -95,6 +95,9 @@ pub const SM0033: DiagCode = DiagCode("SM0033");
 /// 手続き的連続代入を含められない。1800-2023 の関数の制限 (§13.4.4 推定) も同じとみなす。記憶。
 /// [要VCS確認 V-121])。
 pub const SM0034: DiagCode = DiagCode("SM0034");
+/// `inout` ポートの宣言の既定値 (§23.2.2.4 記憶: 既定値を書けるのは `input` ポートだけ。`output` の `= 式` は
+/// 変数の初期値 (A.2.1.2)。M2-T16a)。
+pub const SM0035: DiagCode = DiagCode("SM0035");
 
 // ---- 型検査・定数評価 (M1-T11、plan.md §4.2〜§4.4) ----
 
@@ -236,7 +239,7 @@ pub const ALL: &[DiagCode] = &[
     UN0213, UN0214, UN0215, UN0216, UN0217, UN0218, SM0101, SM0102, SM0103, SM0104, SM0105, SM0106,
     SM0107, SM0108, SM0109, SM0110, SM0111, SM0112, SM0113, SM0114, SM0115, SM0120, SM0121, SM0122,
     SM0123, SM0116, SM0117, UN0219, SM0124, UN0220, SM0025, SM0026, SM0027, SM0028, SM0029, SM0030,
-    SM0031, SM0032, SM0033, SM0034, SM0125, SM0126, SM0127, UN0221, UN0222, UN0223,
+    SM0031, SM0032, SM0033, SM0034, SM0035, SM0125, SM0126, SM0127, UN0221, UN0222, UN0223,
 ];
 
 #[cfg(test)]

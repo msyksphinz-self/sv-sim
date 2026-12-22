@@ -95,8 +95,8 @@
 //!
 //! # min:typ:max の選択 (`-Tmin`/`-Ttyp`/`-Tmax`、M2 plan.md §4.11)
 //!
-//! 追加引数の最後の `-T<min|typ|max>` を `meta` の `delays` (`min` / `typ` / `max`) に残す。sv-sim の
-//! `--delays` への配線は M2-T16a (それまでは runner が使わず、既定の typ で実行する)。
+//! 追加引数の最後の `-T<min|typ|max>` を `meta` の `delays` (`min` / `typ` / `max`) に残す。runner は
+//! これを `--delays` と同じ設定にして実行する (無ければ既定の typ。M2-T16a、`runners.rs` の `compile_config_for`)。
 //!
 //! # 追加引数 → `Skipped` の印 ([`classify_args`])
 //!
@@ -200,6 +200,15 @@ pub const KNOWN_DIFF_CASES: &[(&str, &str)] = &[
     ("always3.1.2D", KNOWN_DIFF_INFLOOP),
     ("always3.1.2E", KNOWN_DIFF_INFLOOP),
     ("always3.1.2F", KNOWN_DIFF_INFLOOP),
+    ("always3.1.3A", KNOWN_DIFF_INFLOOP),
+    ("always3.1.3B", KNOWN_DIFF_INFLOOP),
+    ("always3.1.3C", KNOWN_DIFF_INFLOOP),
+    ("always3.1.3D", KNOWN_DIFF_INFLOOP),
+    ("always3.1.3E", KNOWN_DIFF_INFLOOP),
+    ("always3.1.3F", KNOWN_DIFF_INFLOOP),
+    ("always3.1.3G", KNOWN_DIFF_INFLOOP),
+    ("always3.1.3H", KNOWN_DIFF_INFLOOP),
+    ("always3.1.3J", KNOWN_DIFF_INFLOOP),
     ("no_if_statement", KNOWN_DIFF_INFLOOP),
     ("pr1862744b", KNOWN_DIFF_INFLOOP),
     ("undef", KNOWN_DIFF_LENIENT),

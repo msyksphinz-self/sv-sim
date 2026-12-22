@@ -236,7 +236,7 @@ module vcs_check_net;
       $sformat(got, "%v", n80_f);
       vc_check("n80f", "V-80", got, "650");
       $sformat(got, "%v", n80_g);
-      vc_check("n80g", "V-80", got, "361");
+      vc_check("n80g", "V-80", got, "631");
       $sformat(got, "%v", n80_v);
       vc_check("n80h", "V-80", got, "St1 St0 StX HiZ");
       $sformat(got, "%v", n80_v[3:2]);

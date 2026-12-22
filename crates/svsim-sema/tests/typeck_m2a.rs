@@ -229,6 +229,25 @@ fn tc43_10_nonconst_gate_delay_is_un() {
     );
 }
 
+/// §13.4.3、§28.16、§6.7: 定数関数の呼び出しは定数 (値はエラボが評価する。M2-T16a)。引数が定数でない・信号を読む
+/// 関数は UN0222 のまま。
+#[test]
+fn constant_function_in_static_delay() {
+    let f = "function integer f(input integer n); f = n + 1; endfunction";
+    let g = "reg [3:0] d; function integer g(input integer n); g = n + d; endfunction";
+    assert!(
+        body_codes(&format!(
+            "{f} wire a, b; wire #(f(2)) w; and #(f(1), 2) (a, b, b);"
+        ))
+        .is_empty()
+    );
+    assert_eq!(
+        body_codes(&format!("{f} reg [3:0] d; wire #(f(d)) w;")),
+        vec!["UN0222"]
+    );
+    assert_eq!(body_codes(&format!("{g} wire #(g(1)) w;")), vec!["UN0222"]);
+}
+
 /// 遅延の値の個数 (A.3.1: n 入力・n 出力・tranif は delay2、bufif・MOS・cmos は delay3。
 /// ネット・連続代入は delay3)。
 #[test]
@@ -707,6 +726,22 @@ fn all_net_kinds() {
     }
     assert_eq!(m.ports[0].dir, PortDir::Inout);
     assert_eq!(NetKind::Trireg.keyword(), "trireg");
+}
+
+/// §23.2.2.4 (記憶): 既定値を書けるのは input ポートだけ。inout は SM0035 (M2-T16a)。方向を引き継いだ inout も。
+/// output の `= 式` は変数の初期値 (A.2.1.2)。
+#[test]
+fn inout_port_default_is_an_error() {
+    let codes = |s: &str| lower(s).codes();
+    assert_eq!(
+        codes("module m(inout [3:0] x, y = 1); endmodule\n"),
+        ["SM0035"]
+    );
+    assert_eq!(
+        codes("module m(inout x = 1, input y); endmodule\n"),
+        ["SM0035"]
+    );
+    assert!(codes("module m(inout x, input y = 1, output reg z = 1); endmodule\n").is_empty());
 }
 
 /// 非 ANSI の inout ポートと、ネットの宣言の付加情報の順 (宣言の昇順で引ける)。

@@ -39,12 +39,14 @@ options (VCS spelling):
   +incdir+<dir>[+<dir>...]     +define+<NAME>[=<val>][+...]
   -v <file> / -y <dir> / +libext+<ext>[+...]
   -top <name>   -timescale=<u>/<p>   -sverilog   -l <logfile>
+  +mindelays | +typdelays | +maxdelays   (same as --delays; the last one wins)
   +systemverilogext+<ext>   +verilog2001ext+<ext>
 options (sv-sim):
   --diag-format human|json   --jobs <n> (-j <n>, -j=<n>)   --max-errors <n> (default 1000)
   --fuel <n> (run/elab/mir: simulation fuel)   --frontend-fuel <n> (preprocessor/parser fuel)
   --vcd <file>   --vcd-date   --max-delta <n>   --max-call-depth <n>   --max-frame-words <n>
   --sched-order fifo|reverse|shuffle:<seed>   --lint
+  --delays min|typ|max         which value of min:typ:max expressions to use (default typ)
 
 exit status: 0 ok, 1 compile error, 2 usage error, 3 runtime error
 ";

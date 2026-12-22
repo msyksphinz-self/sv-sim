@@ -39,11 +39,12 @@ mod value;
 use svsim_common::diag::Severity;
 use svsim_common::source::SourceMap;
 use svsim_logic::real::{from_f64_trunc, from_f64_trunc2};
-use svsim_logic::{BitMut, LogicMut, ops::math::clog2, ops::math::clog2_2};
+use svsim_logic::strength::{DriveStrength, SVal};
+use svsim_logic::{BitMut, Logic, LogicMut, ops::math::clog2, ops::math::clog2_2};
 use svsim_mir::fmt::{FmtArg, FormatSpec};
 use svsim_mir::{
-    FmtId, FuncId, FuncKind, InstId, InstLoc, MirDesign, MirScopeId, SYS_TASKS, Support,
-    SysArgSlot, SysFuncId, SysTaskId, TaskExec, VType,
+    BitSel, Body, FmtId, FuncId, FuncKind, InstId, InstLoc, MirDesign, MirScopeId, Operand,
+    SYS_TASKS, SigPlace, SignalId, Support, SysArgSlot, SysFuncId, SysTaskId, TaskExec, VType,
 };
 
 use crate::ctx::{
@@ -201,6 +202,18 @@ fn render(
                 .default_radix
                 .unwrap_or(svsim_logic::fmt::FmtRadix::Dec);
             match FormatSpec::from_args(&fargs, radix) {
+                // §21.2.1.5: 引数の強度は書式が分かっているときだけ渡される (`StrengthOf`)。ネットの強度を
+                // 黙って strong と表示しないように、実行時の書式の `%v` は未対応のままにする。
+                Ok(sp) if has_strength(&sp) => {
+                    return Err(RuntimeError::Other {
+                        code: crate::codes::UN5001,
+                        message: format!(
+                            "{}: format specification '%v' in a format that is not a string \
+                             literal is not supported yet",
+                            sys.name()
+                        ),
+                    });
+                }
                 Ok(sp) => {
                     parsed = sp;
                     &parsed
@@ -238,8 +251,95 @@ fn render(
         timeformat: tf,
         names,
     };
-    format_spec(&env, spec, fa, out)?;
+    let cx = &*cx;
+    let strength = |sig, elem, bit| read_strength(cx, sig, elem, bit);
+    format_spec(&env, &strength, spec, fa, out)?;
     Ok(true)
+}
+
+/// 書式に `%v` があるか。
+fn has_strength(spec: &FormatSpec) -> bool {
+    spec.items.iter().any(|it| {
+        matches!(it, svsim_mir::fmt::FmtItem::Conv { spec, .. }
+            if spec.conv == svsim_mir::fmt::FmtConv::Strength)
+    })
+}
+
+/// `%v` の 1 ビット。範囲外の要素・ビットは無効な読み (4 値は x、2 値は 0。§7.4.6、§11.5.1)。
+fn read_strength(cx: &RtCtx<'_>, sig: SignalId, elem: Option<u64>, bit: i64) -> SVal {
+    let info = &cx.design.signals[sig];
+    let n = info.storage.array.as_ref().and_then(|a| a.elem_count());
+    let elem_ok = elem.is_none_or(|e| n.is_some_and(|n| e < n));
+    match u32::try_from(bit) {
+        Ok(b) if elem_ok && b < info.ty.width().unwrap_or(0) => cx.strength_of(sig, elem, b),
+        _ if info.ty.is_four_state() => SVal::STX,
+        _ => SVal::from_logic(Logic::L0, DriveStrength::STRONG),
+    }
+}
+
+/// `%v` の引数の場所 `place` (本体 `body` の `StrengthOf`。選択は定数だけ) を、インスタンス `inst` で
+/// 解決する (M2 plan §3.7、§7)。強度は書式化のときに読む。
+///
+/// ポートが配列の要素につながっているとき、要素は `SlotEntry.off` の位置から求める。
+pub fn strength_arg(
+    design: &MirDesign,
+    inst: InstId,
+    body: &Body,
+    place: &SigPlace,
+) -> SysArgValue<'static> {
+    let slot = design.slot(inst, place.slot);
+    let info = &design.signals[slot.sig];
+    let elem = info.storage.array.as_ref().map(|arr| {
+        let base = u64::from(slot.off.0 - info.storage.off.0) / u64::from(arr.elem_words.max(1));
+        let Some(ops) = place.sel.elem.map(|r| r.get(&body.args).unwrap_or(&[])) else {
+            return base;
+        };
+        let index = |op: &Operand| match op {
+            Operand::Const(c) => {
+                let (ty, words) = (design.consts.ty(*c), design.consts.words(*c));
+                let v = arg_i128(&SysArgValue::Value(ValueRef { ty, words }))?;
+                i64::try_from(v).ok()
+            }
+            _ => None, // 検証器は定数だけを許す
+        };
+        let idx: Option<Vec<i64>> = ops.iter().map(index).collect();
+        idx.and_then(|i| arr.linear_index(&i))
+            .and_then(|i| base.checked_add(i))
+            .unwrap_or(u64::MAX)
+    });
+    let (bit_lo, width) = match place.sel.bits {
+        BitSel::Const { lo, width } => (lo, width),
+        // 検証器は `Dyn` を許さない。
+        BitSel::All | BitSel::Dyn { .. } => (0, info.ty.width().unwrap_or(0)),
+    };
+    SysArgValue::Strength {
+        sig: slot.sig,
+        elem,
+        bit_lo,
+        width,
+    }
+}
+
+/// `%v` の引数の 4 値の値を `out` に足す (1 ビット 2 ビットで詰める。`$monitor` の比較用)。
+fn strength_logic(cx: &RtCtx<'_>, arg: &SysArgValue<'_>, out: &mut Vec<u64>) {
+    let SysArgValue::Strength {
+        sig,
+        elem,
+        bit_lo,
+        width,
+    } = *arg
+    else {
+        return;
+    };
+    for i in 0..width {
+        if i % 32 == 0 {
+            out.push(0);
+        }
+        let v = read_strength(cx, sig, elem, bit_lo.saturating_add(i64::from(i))).to_logic();
+        if let Some(w) = out.last_mut() {
+            *w |= (v as u64) << (2 * (i % 32));
+        }
+    }
 }
 
 /// `$display` 系の 1 回分を書式化して標準出力に書く (§21.2.1)。
@@ -777,19 +877,6 @@ fn eval_and_emit<B: Backend + ?Sized>(
             ),
         });
     };
-    // M2-T3a: `%v` の強度付きの引数 (`SysArgSlot::StrengthOf`) の書式化は M2-T16a で実装する
-    // (それまで mirgen は作らない)。黙って誤った値を出さないよう明示的なエラーにする。
-    if args
-        .iter()
-        .any(|a| matches!(a, SysArgSlot::StrengthOf { .. }))
-    {
-        return Err(RuntimeError::Other {
-            code: crate::codes::RT0009,
-            message: "%v with a strength argument (SysArgSlot::StrengthOf) is not implemented yet \
-                      (M2-T16a)"
-                .into(),
-        });
-    }
     let frame = cx.alloc_frame(&func.body.frame, FrameRef::NONE)?;
     cx.frames_mut().init_autos(frame, &func.body.autos);
     let outcome = match backend.run_func(f, inst, frame, cx) {
@@ -808,6 +895,12 @@ fn eval_and_emit<B: Backend + ?Sized>(
     let mut cmp: Vec<u64> = Vec::new();
     let mut spans: Vec<(VType, usize, usize)> = Vec::with_capacity(args.len());
     for a in args {
+        // §21.2.3: `%v` の引数は 4 値の値だけを比べる (強度だけの変化では表示しない。M2 Q-2、V-116)。
+        if let SysArgSlot::StrengthOf { place } = a
+            && monitor.is_some()
+        {
+            strength_logic(cx, &strength_arg(design, inst, &func.body, place), &mut cmp);
+        }
         let Some((temp, ty, compare)) = a.as_val() else {
             continue;
         };
@@ -849,8 +942,7 @@ fn eval_and_emit<B: Backend + ?Sized>(
                 scope: sc.scope,
             },
             SysArgSlot::Empty => SysArgValue::Empty,
-            // 上で明示的なエラーにした (M2-T16a で実装)。
-            SysArgSlot::StrengthOf { .. } => SysArgValue::Empty,
+            SysArgSlot::StrengthOf { place } => strength_arg(design, inst, &func.body, &place),
         })
         .collect();
     display(cx, *sys, inst, func.scope, *fmt, &argv)?;

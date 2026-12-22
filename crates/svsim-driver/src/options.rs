@@ -9,6 +9,9 @@
 //!
 //! - 意味の無い VCS のオプション ([`IGNORED_VCS_FLAGS`]) は警告 (`DR0005`) して無視する (PLAN §10.4)。
 //! - それ以外の `-` で始まる未知のオプションは使い方の誤り ([`UsageError`]、終了コード 2)。
+//! - min:typ:max の選択 (§11.11): `--delays=min|typ|max` と VCS の `+mindelays`・`+typdelays`・`+maxdelays`。
+//!   混ぜて何度書いてもよく、**最後のものが有効** (M2-T16a の決定。[要VCS確認 V-107])。`+mindelays` 等は
+//!   plusarg としては渡さない。
 //! - `+` で始まり上のどれでもない引数は plusarg ([`Options::plusargs`])。
 //! - 残りは入力ファイル。
 //!
@@ -83,10 +86,12 @@ pub use svsim_mir::{TimeExp, Timescale};
 /// スケジューラの実行順 (`--sched-order`、plan.md §6.5 規則 7)。runtime の型をそのまま使う
 /// (`fifo`、`reverse`、`shuffle:<seed>`。STATUS M1-TP Q-11)。
 pub use svsim_runtime::SchedOrder;
+/// min:typ:max の選択 (`--delays`。§11.11、M2 plan.md §4.11)。sema の型をそのまま使う。
+pub use svsim_sema::typeck::DelaySelect;
 
 /// 解釈したオプション (plan.md §7.1)。フロントエンドが使うのはファイル・`+incdir+`・`+define+`・
 /// `-sverilog`・`--diag-format`・`--jobs`・`--max-errors`・`--frontend-fuel`・`--trace-includes`・`--dump-cst`。
-/// エラボ以降 (M1-T18) は `-v`/`-y`/`+libext+`・`-top`・`-timescale=`・`--lint`、実行は plusargs・
+/// エラボ以降 (M1-T18) は `-v`/`-y`/`+libext+`・`-top`・`-timescale=`・`--delays`・`--lint`、実行は plusargs・
 /// `--sched-order`・`--max-delta`・`--max-call-depth`・`--max-frame-words`・`--fuel`・`--vcd`・`--vcd-date`。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Options {
@@ -106,6 +111,8 @@ pub struct Options {
     pub top: Vec<String>,
     /// `-timescale=<u>/<p>` (`` `timescale`` の無いモジュールに使う。§3.14.2.3、§22.7)。
     pub timescale: Option<Timescale>,
+    /// `--delays` / `+mindelays`・`+typdelays`・`+maxdelays`: min:typ:max の選択 (§11.11、既定 typ)。
+    pub delays: DelaySelect,
     /// `-sverilog`: `.v` も 1800 のキーワード表で読む (plan.md §3.1)。
     pub sverilog: bool,
     /// `-l <logfile>`。
@@ -163,6 +170,7 @@ impl Default for Options {
             libext: Vec::new(),
             top: Vec::new(),
             timescale: None,
+            delays: DelaySelect::Typ,
             sverilog: false,
             log_file: None,
             plusargs: Vec::new(),
@@ -380,6 +388,18 @@ fn parse_words(
                     }
                 };
             }
+            "--delays" => {
+                let v = value(&mut i, ctx)?;
+                o.delays = parse_delays(&v).ok_or_else(|| {
+                    UsageError(format!(
+                        "invalid value `{v}` for --delays{}: expected min, typ or max",
+                        where_(ctx)
+                    ))
+                })?;
+            }
+            "+mindelays" => o.delays = DelaySelect::Min,
+            "+typdelays" => o.delays = DelaySelect::Typ,
+            "+maxdelays" => o.delays = DelaySelect::Max,
             "--sched-order" => {
                 let v = value(&mut i, ctx)?;
                 o.sched_order = v.parse::<SchedOrder>().map_err(|_| {
@@ -450,6 +470,16 @@ fn parse_words(
         i += 1;
     }
     Ok(())
+}
+
+/// `--delays` の値 (`min`、`typ`、`max`) を読む。
+pub fn parse_delays(v: &str) -> Option<DelaySelect> {
+    match v {
+        "min" => Some(DelaySelect::Min),
+        "typ" => Some(DelaySelect::Typ),
+        "max" => Some(DelaySelect::Max),
+        _ => None,
+    }
 }
 
 /// `-timescale=` の値 `<単位>/<精度>` を読む (§22.7: 数は 1、10、100、単位は s ms us ns ps fs。
@@ -660,6 +690,23 @@ mod tests {
         assert_eq!(d.sched_order, SchedOrder::Fifo);
     }
 
+    // §11.11、M2 plan.md §4.11: 最後のものが有効 (V-107)。plusarg には入れない
+    #[test]
+    fn delay_selection() {
+        let sel = |v: &[&str]| {
+            let p = parse_args(&args(v), &no_env).unwrap();
+            assert!(p.diags.is_empty() && p.options.plusargs.is_empty());
+            p.options.delays
+        };
+        assert_eq!(sel(&["a.v"]), DelaySelect::Typ);
+        assert_eq!(sel(&["--delays=min"]), DelaySelect::Min);
+        assert_eq!(sel(&["--delays", "max"]), DelaySelect::Max);
+        assert_eq!(sel(&["+mindelays"]), DelaySelect::Min);
+        assert_eq!(sel(&["+maxdelays", "+typdelays"]), DelaySelect::Typ);
+        assert_eq!(sel(&["+mindelays", "--delays=max"]), DelaySelect::Max);
+        assert_eq!(sel(&["--delays=max", "+mindelays"]), DelaySelect::Min);
+    }
+
     // plan.md §7.1: 意味の無い VCS のオプションは警告して無視、未知のオプションはエラー (終了コード 2)
     #[test]
     fn ignored_and_unknown_options() {
@@ -691,6 +738,8 @@ mod tests {
             &["--jobs", "x"],
             &["--diag-format", "xml"],
             &["--sched-order", "random"],
+            &["--delays=bad"],
+            &["--delays"],
             &["-f"],
             &["--dump-cst=1"],
         ] {

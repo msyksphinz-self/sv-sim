@@ -97,7 +97,7 @@ impl CompileStage {
 pub struct CompileConfig {
     /// フロントエンドの設定 (スタックの大きさもここ)。
     pub front: FrontendConfig,
-    /// エラボの設定 (`-top`、`-timescale=`、`--lint`)。
+    /// エラボの設定 (`-top`、`-timescale=`、`--delays`、`--lint`)。
     pub elab: ElabOptions,
     /// `-v <file>` (指定順)。
     pub lib_files: Vec<PathBuf>,
@@ -116,6 +116,7 @@ impl CompileConfig {
             ..ElabOptions::default()
         };
         elab.ty.lint = o.lint;
+        elab.ty.delays = o.delays;
         CompileConfig {
             front: FrontendConfig::from_options(o),
             elab,

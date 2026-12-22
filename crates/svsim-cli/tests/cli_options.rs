@@ -127,6 +127,50 @@ fn usage_errors_and_exit_codes() {
     assert!(err(&o).contains("UN"), "{}", err(&o));
 }
 
+// M2-TC57 (§11.11、§28.16.1 推定、M2 plan.md §4.11、V-107): min:typ:max の選択。手続き・ゲート・ネット・連続代入の
+// 遅延に効く。両方書いたら最後のもの (M2-T16a の決定)。
+#[test]
+fn delay_selection() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    write(
+        p,
+        "t.v",
+        "module top; reg a, b; wire y, c; wire #(1:2:3) nd; assign nd = a; assign #(2:4:6) c = a;\n\
+           and #(1:2:3, 4:5:6) g(y, a, b);\n\
+           initial #(1:2:3) $display(\"proc %0t\", $time);\n\
+           initial begin a = 0; b = 1; #10 $monitor(\"%0t %b%b%b\", $time, y, nd, c); a = 1;\n\
+             #10 a = 0; #10 $finish; end endmodule\n",
+    );
+    let run = |opts: &[&str]| {
+        let mut args = vec!["run", "t.v"];
+        args.extend(opts);
+        let o = svsim(p, &args);
+        assert_eq!(o.status.code(), Some(0), "{opts:?}: {}", err(&o));
+        let s = out(&o);
+        let l: Vec<&str> = s.lines().filter(|l| !l.starts_with("$finish")).collect();
+        l.join(",")
+    };
+    let min = "proc 1,10 000,11 110,12 111,21 101,22 100,24 000";
+    let typ = "proc 2,10 000,12 110,14 111,22 101,24 100,25 000";
+    let max = "proc 3,10 000,13 110,16 111,23 101,26 000";
+    assert_eq!(run(&[]), typ);
+    for (opts, want) in [
+        (&["--delays=min"][..], min),
+        (&["--delays", "typ"], typ),
+        (&["--delays=max"], max),
+        (&["+mindelays"], min),
+        (&["+typdelays"], typ),
+        (&["+maxdelays"], max),
+        (&["+mindelays", "--delays=max"], max),
+        (&["--delays=max", "+mindelays"], min),
+    ] {
+        assert_eq!(run(opts), want, "{opts:?}");
+    }
+    let o = svsim(p, &["run", "t.v", "--delays=bad"]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+}
+
 // TC62: -l はコンパイルの診断 (とシミュレーションの出力) をログファイルにも書く
 #[test]
 fn log_file() {
