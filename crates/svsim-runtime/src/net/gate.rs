@@ -13,6 +13,7 @@ use svsim_logic::strength::{SVal, gate_buf, gate_bufif, gate_cmos, gate_mos, gat
 use svsim_logic::{L64, Logic};
 use svsim_mir::{GateId, GateInfo, GateKind, GateOut, GatePin, VType};
 
+use super::delay::PendingKey;
 use super::{bit_place, delay, drive_slot_strength, read_logic};
 use crate::ctx::{RtCtx, RuntimeError, ValueRef};
 
@@ -25,8 +26,10 @@ pub(crate) fn eval(cx: &mut RtCtx<'_>, g: GateId) -> Result<(), RuntimeError> {
     let design = cx.design;
     let info = &design.nets.gates[g];
     let (outs, ins) = split_pins(design.nets.pins(g));
-    // M2-T10-fix: flush_due をここで呼ぶ (鍵 `PendingKey::Gate(g)`、遅延のあるゲートだけ)。期限が今の時刻の
-    // 予約を先に反映する。入力と今の出力はこの後で読む (出力が自分の入力でもよいように)。
+    if info.delay.is_some() {
+        // 期限が今の時刻の予約を先に反映する。入力と今の出力はこの後で読む (出力が自分の入力でもよいように)。
+        delay::flush_due(cx, PendingKey::Gate(g))?;
+    }
     let new = output(cx, info, ins);
     match &info.delay {
         Some(spec) if !spec.is_zero() => {

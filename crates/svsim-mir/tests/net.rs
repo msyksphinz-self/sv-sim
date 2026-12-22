@@ -909,6 +909,50 @@ fn res4_rules() {
     expect(&fx.d, VerifyErrorKind::NetTable);
 }
 
+/// plan v1.6: 遅延のある単位は、tri0/tri1 か force の対象なら Strength。
+#[test]
+fn delayed_res4_unit_rules() {
+    let delay = |rise| {
+        Some(DelaySpec {
+            rise,
+            fall: 0,
+            turnoff: None,
+        })
+    };
+    // unit1 は Res4 (メンバ s12)。遅延だけなら通る。
+    let mut fx = net_base();
+    unit_mut(&mut fx.d, 1).delay = delay(3);
+    assert_ok(&fx.d);
+    for tri in [false, true] {
+        let make = |delay: Option<DelaySpec>| {
+            let mut fx = net_base();
+            unit_mut(&mut fx.d, 1).delay = delay;
+            if tri {
+                unit_mut(&mut fx.d, 1).kind = ResKind::Tri1;
+            } else {
+                fx.d.signals[sid(12)].store = StoreKind::Overridable;
+            }
+            fx
+        };
+        // 遅延なしと、全部 0 の遅延 (遅延なしと同じ。§4.11) は通る。
+        assert_ok(&make(None).d);
+        assert_ok(&make(delay(0)).d);
+        let mut fx = make(delay(3));
+        let msg = if tri {
+            "delayed tri0/tri1 must be Strength"
+        } else {
+            "delayed unit with an Overridable member must be Strength"
+        };
+        expect_msg(&fx.d, VerifyErrorKind::NetTable, msg);
+        // Strength にすれば通る。
+        let off = grow(&mut fx.d, 1);
+        let u = unit_mut(&mut fx.d, 1);
+        u.mode = ResMode::Strength;
+        u.strength_off = Some(off);
+        assert_ok(&fx.d);
+    }
+}
+
 #[test]
 fn store_kind_consistency() {
     // 単位の範囲を持つ信号が Plain。

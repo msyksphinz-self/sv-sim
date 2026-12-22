@@ -2,10 +2,8 @@
 //! 節点 ≤ 6、スイッチ ≤ 6 の乱数の網を MIR から組んで実行し、`net::switch::solve` の結果を比べる。
 //!
 //! 確かめること:
-//! - 制御 x/z のスイッチが無い網は、総当たりと全件一致。
-//! - ある網は、結果が総当たりの範囲を含む (狭くならない)。**一致しない網がある** (plan §4.9 の「源ごとの伝搬」は、
-//!   1 つの制御 x のスイッチを複数の源が通るとき、片方だけ届く組も数える)。最小の例は
-//!   [`known_deviation_shared_unknown_switch`]。どちらに合わせるかはマネージャ判断 (plan §4.9)。
+//! - 総当たりと、強度まで含めて全件一致 (plan §4.9、v1.7: 制御 x/z のスイッチのオン/オフの組ごとに解く)。
+//! - 制御 x/z のスイッチが上限 (8 個) を超える網は、総当たりの範囲を含む ([`above_the_enumeration_limit`])。
 //!
 //! 件数は環境変数 `PROPTEST_CASES` で変えられる。
 
@@ -237,10 +235,6 @@ struct Stats {
     cases: u64,
     /// 制御 x/z のスイッチ (両端が違う節点) を持つ網。
     with_unknown: u64,
-    /// 強度まで含めて違う網。
-    differ: u64,
-    /// 4 値が違う網。
-    differ4: u64,
 }
 
 impl Stats {
@@ -252,25 +246,9 @@ impl Stats {
         want: &[RefSVal],
     ) {
         let unk = sws.iter().any(|s| unknown(s) && s.a != s.b);
-        for (g, w) in got.iter().zip(want) {
-            assert_eq!(
-                g.hull(*w),
-                *g,
-                "narrower than brute force: {} got {got:?} want {want:?}",
-                what()
-            );
-        }
-        if !unk {
-            assert_eq!(got, want, "{}", what());
-        }
+        assert_eq!(got, want, "{}", what());
         self.cases += 1;
         self.with_unknown += u64::from(unk);
-        self.differ += u64::from(got != want);
-        self.differ4 += u64::from(
-            got.iter()
-                .zip(want)
-                .any(|(g, w)| g.to_logic() != w.to_logic()),
-        );
     }
 }
 
@@ -344,8 +322,7 @@ fn all_120_sources() {
     }
 }
 
-/// 1 個のスイッチの全件: 6 種 × 制御 4 値 × 源の点の組 (15 × 8)。制御が x でも、1 つのスイッチを
-/// 2 つの源が同じ向きに通らないので全件一致。
+/// 1 個のスイッチの全件: 6 種 × 制御 4 値 × 源の点の組 (15 × 8)。
 #[test]
 fn single_switch_points() {
     for kind in RefSwitchKind::ALL {
@@ -374,13 +351,11 @@ fn single_switch_points() {
     }
 }
 
-/// **総当たりと食い違う最小の網** (plan §4.9 の「正しさの確認」。マネージャ判断待ち): a = St0 –tran– b = Pu1
-/// –tranif1(x)– c。c に届く a と b は同じスイッチを通るので、総当たりでは「St0 か切断」。源ごとの伝搬は
-/// 「b だけ届く」も数える。c に Pu0 のドライバがあると 4 値まで違う (0 と x)。
-///
-/// 判断が「総当たりに合わせる」なら、このテストの `got` を `want` にする。
+/// 1 つの制御 x のスイッチを 2 つの源が通る最小の網 (plan §4.9、v1.7): a = St0 –tran– b = Pu1 –tranif1(x)– c。
+/// c に届くのは「St0 か切断」で、「b だけ届く」ことは無い。源ごとに hull を取る方式 (M2-T11) では 65X になり、c に
+/// Pu0 のドライバがあると 4 値まで違った (0 と x)。
 #[test]
-fn known_deviation_shared_unknown_switch() {
+fn shared_unknown_switch() {
     use svsim_logic_ref::strength::parse_strength;
     let sws = [
         RefSwitch {
@@ -396,7 +371,7 @@ fn known_deviation_shared_unknown_switch() {
             ctl: RefLogic::X,
         },
     ];
-    for (c, want_c, got_c) in [("HiZ", "StL", "65X"), ("Pu0", "650", "65X")] {
+    for (c, want_c) in [("HiZ", "StL"), ("Pu0", "650")] {
         let nodes = ["St0", "Pu1", c].map(|v| RefNode {
             kind: RefWired::Wire,
             own: parse_strength(v),
@@ -406,12 +381,48 @@ fn known_deviation_shared_unknown_switch() {
             f(solve_network_bruteforce(&nodes, &sws)),
             ["St0", "St0", want_c]
         );
-        assert_eq!(f(run(&nodes, &sws)), ["St0", "St0", got_c]);
+        assert_eq!(f(run(&nodes, &sws)), ["St0", "St0", want_c]);
+    }
+}
+
+/// 制御 x のスイッチが 8 個までは厳密、9 個からは源ごとの方式 (広めの範囲、4 値は正しい値か x)。網は
+/// [`shared_unknown_switch`] の c を、制御 x のスイッチ `k - 1` 個で別々の節点に延ばしたもの。
+#[test]
+fn above_the_enumeration_limit() {
+    use svsim_logic_ref::strength::parse_strength;
+    for (k, want_c) in [(7, "650"), (8, "650"), (9, "65X")] {
+        let mut nodes = vec![];
+        for v in ["St0", "Pu1", "Pu0"].into_iter().chain(vec!["HiZ"; k - 1]) {
+            nodes.push(RefNode {
+                kind: RefWired::Wire,
+                own: parse_strength(v),
+            });
+        }
+        let sw = |kind, a, b| RefSwitch {
+            kind,
+            a,
+            b,
+            ctl: RefLogic::X,
+        };
+        let mut sws = vec![
+            sw(RefSwitchKind::Tran, 0, 1),
+            sw(RefSwitchKind::Tranif1, 1, 2),
+        ];
+        sws.extend((0..k - 1).map(|i| sw(RefSwitchKind::Tranif1, 2, 3 + i)));
+        let got = run(&nodes, &sws);
+        assert_eq!(format_strength(got[2]), want_c, "{k}");
+        for (g, w) in got.iter().zip(&solve_network_bruteforce(&nodes, &sws)) {
+            assert_eq!(g.hull(*w), *g, "{k} {got:?}");
+            if k <= 8 {
+                assert_eq!(g, w, "{k} {got:?}");
+            }
+        }
     }
 }
 
 /// 電荷だけの網 (plan §4.9 の 5、V-85): 全節点が trireg で駆動が無ければ、電荷を源とみなした総当たりと同じ計算に
-/// なる。切り離した状態で電荷を入れてから、制御を与える。制御 x/z のスイッチが無ければ、もう一度解いても同じ。
+/// なる。切り離した状態で電荷を入れてから、制御を与える。制御 x/z のスイッチが無ければ、もう一度解いても同じ
+/// (あるときの割合は `net::switch` の単体テスト `repeated_solve_stability` が測る)。
 #[test]
 fn charge_networks() {
     let mut s = 0x2100_0003u64;

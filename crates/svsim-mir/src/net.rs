@@ -188,6 +188,10 @@ pub enum ResMode {
     /// `tri0`/`tri1` で z が 0/1 になったビットは `Pu0`/`Pu1`。`trireg` は駆動の `St1` と保持の `Me1` を
     /// 区別するため常に [`ResMode::Strength`] (plan §4.7、v1.3)。
     /// `tri0`/`tri1` は `s >= strong` のときだけ (検証器が確かめる)。
+    ///
+    /// 0 でないネットの遅延 ([`NetUnit::delay`]) がある単位では、`tri0`/`tri1` と、
+    /// [`StoreKind::Overridable`] のメンバがあるもの (`force`/`release` の対象) には使えない (v1.6。検証器が
+    /// 確かめる): 強度と `release` の後の値をドライバの枠から求め直すと、まだ反映されていない値が見えてしまう。
     Res4 {
         /// 全ドライバの共通の強度。
         s: Strength,

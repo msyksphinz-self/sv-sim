@@ -6,6 +6,8 @@
 //! (`PendingKey`) を 1 つ持ち、予約中の更新は鍵ごとに高々 1 つ (`Pending`)。予約は未来のスロットに
 //! `ActiveItem::Pending { id, generation }` を入れ、取り消しは世代を進めるだけ (古い要素は取り出したときに
 //! 世代の不一致で捨てる)。取り消した要素だけが残ったスロットは実行しない (`SchedState::next_slot_time`)。
+//! 未来のスロットに残る取り消した要素は、スロットごとに半分を超えたら詰める
+//! (`SchedState::note_stale_pending`)。
 //!
 //! # 慣性遅延 (R-1)
 //! 新しい値を評価したら (`schedule`):
@@ -13,6 +15,10 @@
 //! 2. 違えば予約を取り消し、今の出力の値と違うときだけ `now + 遅延` に予約し直す [要VCS確認 V-99]。
 //!
 //! 選ばれた遅延が 0 なら、予約せずその場で反映する (m-9 (a))。全部 0 の遅延は「遅延なし」と同じ。
+//!
+//! **期限が今の時刻の予約は、同じ時刻の再評価の前に必ず反映する** (`flush_due`。マネージャ決定 2026-12-22)。
+//! 予約の要素と再評価のどちらが先に Active から取り出されても結果が同じになり、幅が遅延とちょうど同じ
+//! パルスは通る (消えるのは「遅延より短いパルス」だけ。[要VCS確認 V-99])。
 //!
 //! # ネットの遅延
 //! 単位の予約は単位の全ビットの値を持つ。書いたビットの範囲だけを解き、残りのビットは「最後に評価した値」
@@ -181,15 +187,13 @@ impl PendingTable {
             .map(|p| &p.words[..])
     }
 
-    /// 予約を取り消す。
-    fn cancel(&mut self, key: PendingKey) {
-        if let Some(&id) = self.by_key.get(&key) {
-            let p = &mut self.slots[id];
-            if p.time.take().is_some() {
-                p.generation += 1;
-                p.words.clear();
-            }
-        }
+    /// 予約を取り消し、予約していた時刻を返す (未来のスロットに残る要素は [`cancel`] が数える)。
+    fn cancel(&mut self, key: PendingKey) -> Option<SimTime> {
+        let p = &mut self.slots[*self.by_key.get(&key)?];
+        let t = p.time.take()?;
+        p.generation += 1;
+        p.words.clear();
+        Some(t)
     }
 
     /// 内容ハッシュ (m-17) に入れるワード列を足す (鍵の順)。
@@ -222,7 +226,49 @@ impl PendingTable {
 // 予約
 // ---------------------------------------------------------------------------------------------
 
+/// 鍵 `key` の予約を取り消す。
+fn cancel(cx: &mut RtCtx<'_>, key: PendingKey) {
+    if let Some(t) = cx.sched.pending.cancel(key) {
+        cx.sched.note_stale_pending(t);
+    }
+}
+
+/// 鍵 `key` の予約の期限が今の時刻なら、ここで反映する (残った `ActiveItem::Pending` は世代の不一致で
+/// 捨てられる)。ドライバを評価し直すときは、**今の値を読む前に**呼ぶ (モジュールの doc)。
+///
+/// 網の単位の減衰を反映しても網は起こさない (呼ぶ側の `switch::solve` がこれから解く)。
+pub(crate) fn flush_due(cx: &mut RtCtx<'_>, key: PendingKey) -> Result<(), RuntimeError> {
+    match due(cx, key) {
+        Some(id) => fire_slot(cx, id),
+        None => Ok(()),
+    }
+}
+
+/// 鍵 `key` の予約の期限が今の時刻なら、その枠。
+fn due(cx: &RtCtx<'_>, key: PendingKey) -> Option<PendingId> {
+    let table = &cx.sched.pending;
+    let id = *table.by_key.get(&key)?;
+    table.slots[id]
+        .time
+        .is_some_and(|t| t <= cx.sched.now)
+        .then_some(id)
+}
+
+/// 単位 `u` の減衰とネットの遅延の、期限が今の時刻の予約を反映する ([`flush_due`])。
+pub(crate) fn flush_unit(cx: &mut RtCtx<'_>, u: UnitId) -> Result<(), RuntimeError> {
+    let unit = &cx.design.nets.units[u];
+    if unit.decay.is_some() {
+        flush_due(cx, PendingKey::Decay(u))?;
+    }
+    if unit.delay.is_some() {
+        flush_due(cx, PendingKey::Unit(u))?;
+    }
+    Ok(())
+}
+
 /// 鍵 `key` のドライバの新しい値 `new` を評価した (慣性遅延。モジュールの doc)。
+///
+/// 呼ぶ側は、`new` と今の出力を求める前に [`flush_due`] を呼んでおくこと。
 ///
 /// `same_as_output` は「新しい値が今の出力の値と同じか」。真を返したら、選ばれた遅延が 0 なので
 /// **呼ぶ側がその場で反映する** (予約はしていない)。
@@ -234,11 +280,10 @@ pub(crate) fn schedule(
     same_as_output: bool,
     delay: u64,
 ) -> bool {
-    let table = &mut cx.sched.pending;
-    if table.active_words(key) == Some(new) {
+    if cx.sched.pending.active_words(key) == Some(new) {
         return false;
     }
-    table.cancel(key);
+    cancel(cx, key);
     if same_as_output {
         return false;
     }
@@ -310,9 +355,10 @@ pub(crate) fn drive_delayed(
         bit_lo: dst.bit_lo,
         width: dst.width,
     };
+    flush_due(cx, key)?;
     if cx.mode == CtxMode::Init || spec.is_zero() {
         // 遅延 0 は遅延なしと同じ (m-9 (a))。遅延の式の値は変わりうるので、前の予約は取り消す。
-        cx.sched.pending.cancel(key);
+        cancel(cx, key);
         return cx.store(dst, src);
     }
     let ty = cx.design.signals[dst.sig].ty;
@@ -531,8 +577,11 @@ fn rearm_decay(cx: &mut RtCtx<'_>, id: PendingId) {
         return;
     }
     p.generation += 1;
-    p.time = next;
+    let old = std::mem::replace(&mut p.time, next);
     let generation = p.generation;
+    if let Some(t) = old {
+        cx.sched.note_stale_pending(t);
+    }
     if let Some(t) = next {
         cx.sched
             .schedule_item_at(ActiveItem::Pending { id, generation }, t);
@@ -570,10 +619,6 @@ fn fire_decay(cx: &mut RtCtx<'_>, id: PendingId, u: UnitId) -> Result<(), Runtim
     for run in fired.chunk_by(|a, b| a + 1 == *b) {
         resolve::commit_strength(cx, u, run[0], &vec![x; run.len()])?;
     }
-    if let Some(c) = unit.comp {
-        // 電荷が変わったので網を解き直す (電荷の共有。plan §4.9 の 5)。
-        cx.sched.enqueue_comp(c);
-    }
     Ok(())
 }
 
@@ -586,6 +631,26 @@ pub(crate) fn fire(cx: &mut RtCtx<'_>, id: PendingId, generation: u64) -> Result
     if !cx.sched.pending.is_live(id, generation) {
         return Ok(());
     }
+    let key = cx.sched.pending.slots[id].key;
+    if let PendingKey::Unit(u) = key
+        && let Some(d) = due(cx, PendingKey::Decay(u))
+    {
+        // 減衰も同じ時刻なら先に (予約の値の電荷も x になる。`flush_unit` と同じ順)。
+        let g = cx.sched.pending.slots[d].generation;
+        fire(cx, d, g)?;
+    }
+    fire_slot(cx, id)?;
+    if let PendingKey::Decay(u) = key
+        && let Some(c) = cx.design.nets.units[u].comp
+    {
+        // 電荷が変わったので網を解き直す (電荷の共有。plan §4.9 の 5)。
+        cx.sched.enqueue_comp(c);
+    }
+    Ok(())
+}
+
+/// 予約の枠 `id` の予約中の値を反映する。
+fn fire_slot(cx: &mut RtCtx<'_>, id: PendingId) -> Result<(), RuntimeError> {
     let p = &mut cx.sched.pending.slots[id];
     p.time = None;
     p.generation += 1;

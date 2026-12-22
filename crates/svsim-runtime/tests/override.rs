@@ -706,3 +706,64 @@ fn postponed_rejects_overrides() {
     assert!(s.backend().ran);
     assert!(s.sched().overrides().is_empty());
 }
+
+/// R-2: `force` → `release` で強度だけが変わる (We1 ⇔ St1) とき、そのネットをデータに持つ MOS の出力の強度が
+/// 追従する。4 値は変わらないので `@` は起きない (Q-2)。
+#[test]
+fn strength_only_force_and_release_reach_mos_gates() {
+    for order in ORDERS {
+        let t = trace();
+        // 信号 0 = n (We のドライバ)、1 = nmos の出力、2 = 制御。
+        let mut n = Nets::new(
+            Spec::default()
+                .sig(SignalKind::Net, L1)
+                .sig(SignalKind::Net, L1)
+                .var(L1)
+                .initial()
+                .initial()
+                .sens(&[(0, EdgeFilter::Any), (1, EdgeFilter::Any)]),
+        );
+        let d = n.slot(0, ds(Weak, Weak));
+        let o = n.slot_with(1, SlotFormat::Strength, ST);
+        for (sig, k) in [(0, d), (1, o)] {
+            n.units
+                .push(Unit::new(ResKind::Wire, ResMode::Strength, 1, sig, 0).taps(&[(k, 0)]));
+        }
+        let pin = |sig, out, reads_strength| GatePin {
+            sig: sid(sig),
+            elem: None,
+            bit: 0,
+            out,
+            reads_strength,
+        };
+        n.gates.push((
+            GateKind::Mos {
+                ctl_high: true,
+                resistive: false,
+            },
+            vec![
+                pin(1, Some(GateOut::Slot(DrvSlotId::from_u32(o))), false),
+                pin(0, None, true),
+                pin(2, None, false),
+            ],
+            None,
+        ));
+        let prog = vec![
+            st1(2, '1'),
+            st1(n.slot_sig(d), '1'),
+            delay(1),
+            show(&t, 1),
+            force(0, 1, 1),
+            delay(1),
+            show(&t, 1),
+            release(0),
+            delay(1),
+            show(&t, 1),
+        ];
+        let w = watcher(&t, "n", 0, 0, 5);
+        run_ok(&mut sim_ov(&n, vec![prog, w], vec![f(&[all(0)])], order));
+        let t = t.borrow();
+        let late: Vec<_> = t.iter().filter(|l| !l.starts_with("0 ")).collect();
+        assert_eq!(late, ["1 1/We1", "2 1/St1", "3 1/We1"], "{order}");
+    }
+}

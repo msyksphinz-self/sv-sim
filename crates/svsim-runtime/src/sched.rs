@@ -236,6 +236,8 @@ pub struct TimeSlot {
     pub nba: Vec<NbaUpdate>,
     /// `nba` の値のワード列。
     pub values: Vec<u64>,
+    /// `active` の中の、取り消された遅延の予約の数 ([`SchedState::note_stale_pending`])。
+    stale: usize,
 }
 
 /// 有効な `$monitor` の状態 (§21.2.3、plan.md §6.4)。
@@ -461,6 +463,9 @@ impl SchedState {
     }
 
     /// 決定性テスト用の要約のハッシュ (m-17): 遅延の予約の表、上書きの表、切り離したスレッドの集合。
+    ///
+    /// 要約なので、同じハッシュでも状態 (キュー、待ち合わせ、乱数、カウンタなど) が同じとは限らない。完全な一致は
+    /// `SchedState` の `==` で見る。
     pub fn content_hash(&self) -> u64 {
         let mut w = Vec::new();
         self.pending.digest(&mut w);
@@ -552,11 +557,7 @@ impl SchedState {
     /// 要素がまだ有効か (スレッドは世代が同じ (m-11)、遅延の事象は取り消されていない)。
     #[inline(always)]
     fn is_live(&self, item: ActiveItem) -> bool {
-        match item {
-            ActiveItem::Thread { th, generation } => self.gens[th] == generation,
-            ActiveItem::Gate(_) | ActiveItem::Comp(_) => true,
-            ActiveItem::Pending { id, generation } => self.pending.is_live(id, generation),
-        }
+        item_live(&self.gens, &self.pending, item)
     }
 
     /// Inactive・未来のスロットから移す要素を Active の末尾に入れる。無効になった要素は捨てる。
@@ -755,6 +756,35 @@ impl SchedState {
         self.future.entry(t).or_default().active.push(item);
     }
 
+    /// 時刻 `t` に予約した遅延の事象を取り消した ([`PendingTable`] の世代は進めてある)。スロットに残る要素を
+    /// 数え、スロットの要素の半分を超えたら無効な要素を捨てて詰める。
+    ///
+    /// これで、取り消した要素の数は常に同じスロットの有効な要素の数以下になり、予約を毎刻み取り消す設計
+    /// (`assign #1000000 q = d;` で d が毎刻み変わる) でも状態が増え続けない。費用は取り消し 1 回あたり均して
+    /// 定数 (とスロットの検索)。残る要素の順は変わらないので実行順に影響せず、詰める時期も状態だけで決まる。
+    pub(crate) fn note_stale_pending(&mut self, t: SimTime) {
+        let Self {
+            future,
+            gens,
+            pending,
+            ..
+        } = self;
+        // 今の時刻の要素は Active に移っている (取り出したときに捨てる)。時刻の溢れた予約 (N-14) は要素が無い。
+        let Some(slot) = future.get_mut(&t) else {
+            return;
+        };
+        slot.stale += 1;
+        if slot.stale * 2 > slot.active.len() {
+            slot.active.retain(|&i| item_live(gens, pending, i));
+            slot.stale = 0;
+            if slot.active.is_empty() && slot.nba.is_empty() {
+                future.remove(&t);
+            } else if slot.active.len() * 4 < slot.active.capacity() {
+                slot.active.shrink_to(slot.active.len() * 2);
+            }
+        }
+    }
+
     /// NBA の更新を予約する。`at` が `None` なら今のスロットの NBA 領域、`Some(t)` なら時刻 `t` の
     /// スロットの NBA 領域 (代入内遅延)。値はコピーする。
     pub(crate) fn push_nba(&mut self, at: Option<SimTime>, dst: ResolvedPlace, src: ValueRef<'_>) {
@@ -890,6 +920,16 @@ impl SchedState {
     /// スレッドが Active に入っているか。
     pub fn is_queued(&self, th: ThreadId) -> bool {
         self.queued.get(th).copied().unwrap_or(false)
+    }
+}
+
+/// 要素がまだ有効か (スレッドは世代が同じ (m-11)、遅延の事象は取り消されていない)。
+#[inline(always)]
+fn item_live(gens: &IndexVec<ThreadId, u64>, pending: &PendingTable, item: ActiveItem) -> bool {
+    match item {
+        ActiveItem::Thread { th, generation } => gens[th] == generation,
+        ActiveItem::Gate(_) | ActiveItem::Comp(_) => true,
+        ActiveItem::Pending { id, generation } => pending.is_live(id, generation),
     }
 }
 

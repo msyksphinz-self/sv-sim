@@ -16,6 +16,8 @@
 //!   (m-5、TC8 の 14)、`trireg` も `Strength` (§4.7、v1.3)、網に入った単位は `Strength` (TC8 の 13)、
 //!   `Res4 { s }` は `s` が駆動強度 (highz・電荷強度でない) で全タップの枠が `Value4`・強度 `(s, s)`、
 //!   `tri0`/`tri1` の `Res4` は `s >= strong` (§3.4)、`trireg` の電荷強度は電荷強度、`decay` は `trireg` だけ。
+//!   0 でないネットの遅延がある単位は、`tri0`/`tri1` か、`Overridable` のメンバがあれば `Strength` (v1.6):
+//!   `Res4` は強度と `release` の後の値をドライバの枠から求め直すので、遅延の途中の「今の値」が分からない。
 //! - 枠: 信号の種類が `DriverSlot` (TC8 の 5)・配列でない・対象の要素と同じ形。`Strength` の形 ⇔
 //!   `strength_off: Some`。駆動強度が `(highz0, highz1)` でなく、電荷強度を含まない (ゲートも同じ)。定数は枠と
 //!   同じ形。タップが 1 個以上。書かれるビット (駆動の位置・ゲートの出力) はタップで覆われ、同じビットの書き手は
@@ -754,6 +756,31 @@ impl Verifier<'_> {
                             format!("unit{ui}: tri0/tri1 Res4 needs strength >= strong (§3.4)"),
                         ),
                         _ => {}
+                    }
+                    if u.delay.is_some_and(|d| !d.is_zero()) {
+                        // plan v1.6 (マネージャ決定 2026-12-22)。
+                        if matches!(u.kind, ResKind::Tri0 | ResKind::Tri1) {
+                            self.derr(
+                                N,
+                                format!("unit{ui}: delayed tri0/tri1 must be Strength (plan v1.6)"),
+                            );
+                        }
+                        let ms = n
+                            .members
+                            .get(u.members.start as usize..u.members.end as usize);
+                        if ms.unwrap_or(&[]).iter().any(|m| {
+                            d.signals
+                                .get(m.sig)
+                                .is_some_and(|s| s.store == StoreKind::Overridable)
+                        }) {
+                            self.derr(
+                                N,
+                                format!(
+                                    "unit{ui}: delayed unit with an Overridable member must be \
+                                     Strength (plan v1.6)"
+                                ),
+                            );
+                        }
                     }
                     if u.comp.is_some() {
                         self.derr(

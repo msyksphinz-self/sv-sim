@@ -117,11 +117,13 @@ pub(crate) const fn charge_of(v: Logic, charge: Strength) -> SVal {
 ///
 /// - `d` が HiZ を含まない → `d` (駆動の状態)。
 /// - `d` = HiZ → `c` (電荷保持の状態)。
-/// - `d` が HiZ を含む範囲 → `d` の両端 (HiZ を除く) と `c` を含む最小の範囲。曖昧な駆動が実際に取りうる
+/// - `d` が HiZ を含む範囲 (曖昧な駆動) → `d` の両端 (HiZ を除く) と `c` を含む最小の範囲。曖昧な駆動が実際に取りうる
 ///   のは「端の強さで駆動」か「切断 (電荷が見える)」で、駆動されていれば電荷の強さによらず駆動の値になる
 ///   (§6.6.4)。途中の弱い点は取らないので、電荷 Me1 を StH で駆動すると `[Me1, St1]` になる。
 ///   `comb(Wire, d, c)` は使わない: 電荷より弱い駆動が電荷に負け、`trireg (large)` の電荷 1 を WeX で
 ///   駆動したときの値が x でなく 1 になってしまう (plan §4.7、v1.5)。
+///
+/// trireg の節点では、曖昧な駆動の結果をさらに [`settle_ambiguous`] に通す。
 pub(crate) fn trireg_value(d: SVal, c: SVal) -> SVal {
     let z = SVal::HIZ.lo();
     if d == SVal::HIZ {
@@ -137,6 +139,22 @@ pub(crate) fn trireg_value(d: SVal, c: SVal) -> SVal {
         }
     }
     r
+}
+
+/// 駆動の解決 `d` が曖昧 (HiZ を含む範囲で、HiZ そのものではない) か。
+pub(crate) fn is_ambiguous(d: SVal) -> bool {
+    let z = SVal::HIZ.lo();
+    d != SVal::HIZ && d.lo() <= z && z <= d.hi()
+}
+
+/// 曖昧に駆動された trireg (自分の容量 `charge`) の値 `r` に、`r` の 4 値を電荷強度で表した値を合わせる
+/// (plan §4.7、v1.6)。電荷はこの結果の 4 値で更新されるので、同じ駆動のまま解き直しても値が変わらない。
+/// 4 値は変わらない。
+///
+/// 保持の状態 (`d` = HiZ) には使わない: 大きい容量の電荷が見えている小さい trireg の値 (W-11 の La1) に、自分の
+/// 容量の点を混ぜてしまう。
+pub(crate) fn settle_ambiguous(r: SVal, charge: Strength) -> SVal {
+    r.hull(charge_of(r.to_logic(), charge))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -158,6 +176,9 @@ pub(crate) fn resolve_unit_range(
     if let Some(c) = unit.comp {
         cx.sched.enqueue_comp(c);
         return Ok(());
+    }
+    if how == How::Event {
+        delay::flush_unit(cx, u)?;
     }
     // 減衰のある trireg だけ、保持に入った・出たビットを数える (§4.7)。
     let mut held: Vec<bool> = Vec::new();
@@ -185,7 +206,12 @@ pub(crate) fn resolve_unit_range(
                     } else {
                         plane_get(plane, i).to_logic()
                     };
-                    *d = trireg_value(*d, charge_of(prev, charge));
+                    let r = trireg_value(*d, charge_of(prev, charge));
+                    *d = if is_ambiguous(*d) {
+                        settle_ambiguous(r, charge)
+                    } else {
+                        r
+                    };
                 }
             }
             let r = publish_strength(cx, u, lo, &sv, how);
@@ -343,17 +369,20 @@ pub(crate) fn write_members(
     Ok(())
 }
 
-/// 強度の面の変化を、メンバを強度付きで読むゲートに知らせる (R-2)。
+/// 強度の面の変化を、メンバを強度付きで読むゲートに知らせる (R-2)。網の単位の書き込みは網を解いた結果
+/// なので、その網は起こさない。
 fn notify_strength(cx: &mut RtCtx<'_>, u: UnitId) {
-    if cx.mode != CtxMode::Normal {
-        return;
+    for m in cx.design.nets.unit_members(u) {
+        wake_strength_gates(cx, m.sig);
     }
-    let design = cx.design;
-    for m in design.nets.unit_members(u) {
-        if cx.sched.net_watch(m.sig).contains(NetWatch::STRENGTH) {
-            for &g in design.nets.gate_strength_sens.get(m.sig) {
-                cx.sched.enqueue_gate(g);
-            }
+}
+
+/// 信号 `sig` を強度付きで読むゲート (`gate_strength_sens`) を起こす (R-2)。強度だけの変化の通知はここだけ
+/// (単位の解決と、上書きの開始・終了)。変化事象を起こさないモードでは何もしない。
+pub(crate) fn wake_strength_gates(cx: &mut RtCtx<'_>, sig: SignalId) {
+    if cx.mode == CtxMode::Normal && cx.sched.net_watch(sig).contains(NetWatch::STRENGTH) {
+        for &g in cx.design.nets.gate_strength_sens.get(sig) {
+            cx.sched.enqueue_gate(g);
         }
     }
 }
@@ -363,6 +392,10 @@ fn notify_strength(cx: &mut RtCtx<'_>, u: UnitId) {
 ///
 /// - 強度の単位 (網の単位を含む): 強度の面 (上書きの間も解決の値のまま) から書く。
 /// - `Res4` の単位 (trireg は無い): ドライバの枠から解いて書く。
+///
+/// 4 値が同じでも強度は変わりうる (We1 のネットを 1 に `force` していた等) ので、強度を読むゲートは
+/// 必ず起こす (同じ入力での再評価は結果を変えない)。網の単位は、上書きの値 (強度 strong) と解決の値が違うときだけ
+/// 網も起こす (R-2)。
 pub(crate) fn refresh_signal_range(
     cx: &mut RtCtx<'_>,
     sig: SignalId,
@@ -377,15 +410,26 @@ pub(crate) fn refresh_signal_range(
         let (ulo, n) = (g.unit_bit_lo + (s - g.sig_bit_lo), e - s);
         let unit = &design.nets.units[g.unit];
         let mut words = Vec::new();
+        let mut comp = None;
         if let Some(off) = unit.strength_off {
             let plane = cx.arena.slice(off, plane_words(unit.width));
             let sv: Vec<SVal> = (ulo..ulo + n).map(|i| plane_get(plane, i)).collect();
             planar_of(&sv, &mut words);
+            comp = unit.comp.filter(|_| {
+                sv.iter().zip(s..).any(|(&v, i)| {
+                    let old = read_bits(design, cx.arena, sig, elem, i, 1).bit(0);
+                    v != SVal::from_logic(old, DriveStrength::STRONG)
+                })
+            });
         } else {
             solve4(cx, g.unit, ulo, n, &mut words);
         }
         write_members(cx, g.unit, ulo, n, &words)?;
+        if let Some(c) = comp {
+            cx.sched.enqueue_comp(c);
+        }
     }
+    wake_strength_gates(cx, sig);
     Ok(())
 }
 
@@ -447,5 +491,43 @@ mod tests {
         assert_eq!(trireg_value(we0.hull(we1), la1).to_logic(), Logic::X);
         assert_eq!(trireg_value(SVal::HIZ.hull(we1), la0).to_logic(), Logic::X);
         assert_eq!(trireg_value(SVal::HIZ.hull(we1), la1), we1.hull(la1));
+    }
+
+    /// 曖昧な駆動の trireg はべき等 (plan §4.7、v1.6): 駆動 120 通り × 容量 3 × 電荷 3 の全件で、結果の 4 値を
+    /// 電荷にして解き直しても値が同じ。追加の hull は 4 値を変えない。
+    #[test]
+    fn trireg_is_idempotent() {
+        let mut widened = 0;
+        for charge in [Strength::Small, Strength::Medium, Strength::Large] {
+            for q in [Logic::L0, Logic::L1, Logic::X] {
+                for d in SVal::ALL {
+                    let step = |q| {
+                        let r = trireg_value(d, charge_of(q, charge));
+                        if is_ambiguous(d) {
+                            settle_ambiguous(r, charge)
+                        } else {
+                            r
+                        }
+                    };
+                    let plain = trireg_value(d, charge_of(q, charge));
+                    let r = step(q);
+                    assert_eq!(r.to_logic(), plain.to_logic(), "{d:?} {charge:?} {q:?}");
+                    assert_eq!(r.hull(plain), r);
+                    if d == SVal::HIZ {
+                        assert_eq!(r, charge_of(q, charge));
+                    }
+                    if r.to_logic() != Logic::Z {
+                        assert_eq!(step(r.to_logic()), r, "{d:?} {charge:?} {q:?}");
+                    }
+                    widened += u32::from(r != plain);
+                }
+            }
+        }
+        assert!(widened > 0);
+        // レビューの例: trireg (large) の電荷 1 を WeX で駆動 → 直後も解き直した後も [La0, La1]。
+        let we = |v| SVal::from_logic(v, DriveStrength::uniform(Strength::Weak));
+        let la = |v| charge_of(v, Strength::Large);
+        let r = settle_ambiguous(trireg_value(we(Logic::X), la(Logic::L1)), Strength::Large);
+        assert_eq!(r, la(Logic::X));
     }
 }

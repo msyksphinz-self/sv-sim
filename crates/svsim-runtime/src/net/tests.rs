@@ -327,3 +327,87 @@ fn refresh_restores_driver_value() {
         assert_eq!(bin(cx.design, cx.arena, 0), "00110100");
     }
 }
+
+/// 強度の枠の 4 値の語と強度の面を別々に比べる: (highz0, strong1) の枠に 4 値の 0 を書くと面は HiZ、語は 0。続けて
+/// HiZ を書くと、面が同じでも語は z になる。
+#[test]
+fn strength_slot_word_follows_the_plane() {
+    let mut n = Nets::new(Spec::default().sig(SignalKind::Net, L1).initial());
+    let k = n.slot_with(0, SlotFormat::Strength, ds(HighZ, Strong));
+    n.units
+        .push(Unit::new(ResKind::Wire, ResMode::Strength, 1, 0, 0).taps(&[(k, 0)]));
+    let mut s = sim(&n, vec![vec![]]);
+    s.test_init();
+    let mut cx = s.test_cx();
+    let sig = n.slot_sig(k);
+    put(&mut cx, sig, 0, 1, 0, 0);
+    assert_eq!(cx.strength_of(sid(sig), None, 0), SVal::HIZ);
+    for v in [SVal::HIZ, SVal::ST1, SVal::ST1, SVal::STX, SVal::HIZ] {
+        drive_slot_strength(&mut cx, DrvSlotId::new(0), 0, v).unwrap();
+        assert_eq!(read_logic(&cx, sid(sig), None, 0), v.to_logic());
+        assert_eq!(cx.strength_of(sid(sig), None, 0), v);
+        assert_eq!(cx.strength_of(sid(0), None, 0), v);
+    }
+}
+
+/// 同じ信号のビットが 1 つの単位に 2 回入る (n[3:0] と n[7:4] が同じ単位): 両方にまたがる書き込みは 1 回で解く。
+/// 別々に解くと、1100 → 0011 の途中の 0000 で fall の遅延 0 が選ばれ、0000 が見えてしまう。
+#[test]
+fn a_unit_seen_twice_is_resolved_once() {
+    let mut n = Nets::new(
+        Spec::default()
+            .sig(SignalKind::Net, L8)
+            .initial()
+            .initial()
+            .sens(&[(0, EdgeFilter::Any)]),
+    );
+    let k = n.slot(0, ST);
+    let mut u = Unit::new(ResKind::Wire, ResMode::Strength, 4, 0, 0).taps(&[(k, 0), (k, 4)]);
+    u.members.push((0, None, 4));
+    u.delay = Some(DelaySpec {
+        rise: 5,
+        fall: 0,
+        turnoff: None,
+    });
+    n.units.push(u);
+    let sig = n.slot_sig(k);
+    let t = trace();
+    let prog = vec![
+        // n[5:2] だけが駆動する: 単位のビット 3、2 = n[3:2]、ビット 1、0 = n[5:4]。
+        st(sig, 0, 8, 0b0000_1100, 0b1100_0011),
+        delay(20),
+        st(sig, 2, 4, 0b1100, 0),
+    ];
+    run_ok(&mut sim(&n, vec![prog, watcher(&t, "n", 0, 0, 9)]));
+    assert_eq!(*t.borrow(), ["5 n=11001100", "25 n=00110011"]);
+}
+
+/// ネットの `release` (R-2): 上書きの値 (強度 strong) と解決の値の 4 値が同じでも、強度を読むゲートと、強度が違えば
+/// スイッチ網を起こす。`@` は起こさない。
+#[test]
+fn refresh_wakes_strength_readers_and_networks() {
+    let mut s = ready();
+    let mut cx = s.test_cx();
+    // 網の節点 (信号 4) を Pu1 に落ち着かせる。
+    drive_slot_strength(&mut cx, DrvSlotId::new(4), 0, SVal::PU1).unwrap();
+    while let Some(item) = cx.sched.pop_active() {
+        run_item(&mut cx, item).unwrap();
+    }
+    assert_eq!(cx.strength_of(sid(4), None, 0), SVal::PU1);
+    cx.sched
+        .register_wait(ThreadId::new(2), sid(4), EdgeFilter::Any);
+    // 上書きの値 1 (St1) → 解決の値 Pu1。
+    resolve::refresh_signal_range(&mut cx, sid(4), None, 0, 1).unwrap();
+    assert_eq!(cx.sched.active().collect::<Vec<_>>(), [comp(0)]);
+    cx.sched.pop_active();
+    // St1 → St1 なら網は起きない。
+    drive_slot_strength(&mut cx, DrvSlotId::new(4), 0, SVal::ST1).unwrap();
+    while let Some(item) = cx.sched.pop_active() {
+        run_item(&mut cx, item).unwrap();
+    }
+    resolve::refresh_signal_range(&mut cx, sid(4), None, 0, 1).unwrap();
+    assert_eq!(cx.sched.active().len(), 0);
+    // 信号 0 を強度付きで読むゲート。
+    resolve::refresh_signal_range(&mut cx, sid(0), None, 0, 1).unwrap();
+    assert_eq!(cx.sched.active().collect::<Vec<_>>(), [gate(1)]);
+}

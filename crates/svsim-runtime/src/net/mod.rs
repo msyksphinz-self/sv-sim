@@ -12,7 +12,8 @@
 //!    └ 遅延のある単位 → delay::schedule (慣性) → ActiveItem::Pending → delay::fire → commit
 //! ```
 //! 起こす順 (§4.4 の 5): 静的な感度のプロセス → ゲート → スイッチ網 → 動的な待ち合わせ
-//! (`SchedState::notify_change`)。強度の面だけの変化 (R-2) は強度を読むゲートだけを起こす。
+//! (`SchedState::notify_change`)。強度の面だけの変化 (R-2) は強度を読むゲートだけを起こす
+//! (`resolve::wake_strength_gates`。上書きの開始・終了も同じ関数)。
 //!
 //! - [`resolve`] — 単位の解決 (`Res4`/`Strength`)、trireg の電荷、メンバへの書き込みと通知
 //! - [`delay`] — 遅延の選択 (Table 28-9、§10.3.3)、予約と慣性、trireg の減衰
@@ -259,22 +260,30 @@ pub(crate) fn drive_slot_strength(
     let (SlotFormat::Strength, Some(off)) = (slot.format, slot.strength_off) else {
         return store_slot(cx, k, dst, src);
     };
+    // 4 値の語と強度の面は別々に比べる: 面が同じでも 4 値が違いうる (駆動強度に highz を含む枠に 4 値の 0 を
+    // 書くと、4 値は 0、面は HiZ。その後で HiZ を書くと 4 値だけが z に変わる)。
+    let (word_changed, _) = write_value(cx.arena, dst, info.ty, src, true);
     let plane = cx
         .arena
         .slice_mut(off, plane_words(info.ty.width().unwrap_or(0)));
-    if plane_get(plane, bit) == v {
-        return Ok(());
-    }
+    let plane_changed = plane_get(plane, bit) != v;
     plane_set(plane, bit, v);
-    write_value(cx.arena, dst, info.ty, src, false);
-    if cx.mode == CtxMode::Init {
+    if cx.mode == CtxMode::Init || !(word_changed || plane_changed) {
         return Ok(());
     }
     cx.vcd.changes.record(dst.sig);
-    slot_changed(cx, k, bit, 1)
+    if plane_changed {
+        // 単位が読むのは面だけ。
+        slot_changed(cx, k, bit, 1)?;
+    }
+    Ok(())
 }
 
 /// 枠 `k` のビット `[lo, lo + w)` が変わった: そのビットの単位の、その範囲だけを解く (R-7)。
+///
+/// 1 つの単位は 1 回だけ解く: 同じ信号のビットが 1 つの単位に 2 回入る場合 (`inout` の両端に同じネットの別の
+/// ビットをつなぐ等) は、書いた範囲の単位のビットを全部含む範囲にまとめる。別々に解くと、途中の値で遅延を選んだり、
+/// 予約中の値と違うとみなして時刻を動かしたりする (§4.11)。
 fn slot_changed(cx: &mut RtCtx<'_>, k: DrvSlotId, lo: u32, w: u32) -> Result<(), RuntimeError> {
     let design = cx.design;
     let slot = &design.nets.slots[k];
@@ -285,15 +294,22 @@ fn slot_changed(cx: &mut RtCtx<'_>, k: DrvSlotId, lo: u32, w: u32) -> Result<(),
         if taps.get(i).is_none_or(|t| t.slot != k) {
             continue;
         }
-        let s = lo.max(g.sig_bit_lo);
-        let e = (lo + w).min(g.sig_bit_lo + g.width);
-        resolve::resolve_unit_range(
-            cx,
-            g.unit,
-            g.unit_bit_lo + (s - g.sig_bit_lo),
-            e - s,
-            How::Event,
-        )?;
+        // メンバごとの (信号の先頭のビット, 単位の範囲)。
+        let unit = &design.nets.units[g.unit];
+        let (mut first, mut ulo, mut uhi) = (u32::MAX, u32::MAX, 0);
+        for m in design.nets.unit_members(g.unit) {
+            let s = lo.max(m.bit_lo);
+            let e = (lo + w).min(m.bit_lo + unit.width);
+            if m.sig == slot.target && m.elem == slot.elem && s < e {
+                first = first.min(s);
+                ulo = ulo.min(s - m.bit_lo);
+                uhi = uhi.max(e - m.bit_lo);
+            }
+        }
+        // この単位の最初の範囲でだけ解く。
+        if first == lo.max(g.sig_bit_lo) {
+            resolve::resolve_unit_range(cx, g.unit, ulo, uhi - ulo, How::Event)?;
+        }
     }
     Ok(())
 }
@@ -424,6 +440,9 @@ mod net_common;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod model_tests;
 
 /// 単体テスト用: 信号 1 個だけの設計。
 #[cfg(test)]

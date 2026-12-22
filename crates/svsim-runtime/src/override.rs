@@ -39,9 +39,8 @@ use svsim_mir::{
 };
 
 use crate::ctx::{CtxMode, ResolvedPlace, RtCtx, RuntimeError, ValueRef, get_bits};
-use crate::net::resolve::{patch_planar, refresh_signal_range};
+use crate::net::resolve::{patch_planar, refresh_signal_range, wake_strength_gates};
 use crate::net::{read_bits, value_offset};
-use crate::sched::NetWatch;
 use crate::thread::{ThreadId, kill_thread, spawn_waiting};
 
 /// 上書きの持ち主: `force`/`assign` の文の位置と、それを実行したインスタンス (R-8)。
@@ -427,16 +426,6 @@ fn assign_words(ty: VType, src: ValueRef<'_>, t: &Target) -> Vec<u64> {
     v
 }
 
-/// 上書きの開始・終了で強度が変わりうる (4 値が同じでも。We1 のネットを 1 に `force` すると St1) ので、
-/// 強度付きで読むゲートを起こす (R-2)。
-fn notify_strength(cx: &mut RtCtx<'_>, sig: SignalId) {
-    if cx.mode == CtxMode::Normal && cx.sched.net_watch(sig).contains(NetWatch::STRENGTH) {
-        for &g in cx.design.nets.gate_strength_sens.get(sig) {
-            cx.sched.enqueue_gate(g);
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // 文
 // ---------------------------------------------------------------------------------------------
@@ -510,7 +499,8 @@ pub(crate) fn force(
     retire(cx, gone)?;
     for t in &ts {
         write_ranges(cx, (t.sig, t.off), t.lo, src, t.src_lo, &[(t.lo, t.hi)]);
-        notify_strength(cx, t.sig);
+        // 4 値が同じでも強度は strong に変わりうる (R-2)。
+        wake_strength_gates(cx, t.sig);
     }
     start_follower(cx, owner)
 }
@@ -536,13 +526,14 @@ pub(crate) fn release(
         if let Some(a) = assigned {
             let v = ValueRef::new(cx.design.signals[t.sig].ty, &a.words);
             write_ranges(cx, (t.sig, t.off), 0, v, 0, &ranges);
+            wake_strength_gates(cx, t.sig);
         } else {
-            // 単位で管理しないビット (手続きだけが書く変数) では何もしない = 値を保つ。
+            // 強度を読むゲートとスイッチ網もここから起きる。
+            // 単位で管理しないビット (手続きだけが書く変数) には書かない = 値を保つ。
             for (a, b) in ranges {
                 refresh_signal_range(cx, t.sig, t.elem, a, b - a)?;
             }
         }
-        notify_strength(cx, t.sig);
     }
     Ok(())
 }
