@@ -410,7 +410,8 @@ pub struct NetDeclAttrs {
     pub strength: Option<DriveStrengthSpec>,
     /// 電荷強度 (`trireg` だけ。他の型は `SM0026` 済みで `None`)。
     pub charge: Option<ChargeStrength>,
-    /// ネットの遅延 (§6.7)。宣言の代入がある場合も、代入ではなくネットの遅延 (記憶。§10.3.1)。
+    /// 宣言の遅延 (§6.7)。初期化子の無い宣言子ではネットの遅延、ある宣言子 (`wire #5 w = a;`) ではその代入の
+    /// 遅延になる (§10.3.3 記憶。elab の `net_delay`/`net_decl_assign_delay` が分ける)。
     pub delay: Option<HirDelay>,
     /// `vectored`/`scalared` (意味を持たない)。
     pub vectoring: Option<Vectoring>,

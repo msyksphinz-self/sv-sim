@@ -21,6 +21,7 @@
 //! [`Job`]: crate::body::Job
 
 use svsim_common::Idx;
+use svsim_elab::net_decl_assign_delay;
 use svsim_mir::{Inst, MirScopeId, Operand, Terminator, VType};
 use svsim_sema::hir::{
     CaseKind, ContAssign, DeclId, ExprId, HirDelay, StmtId, StmtKind, SubrId, Timing,
@@ -528,8 +529,8 @@ fn drive_kind(lw: &mut Lw<'_, '_>, delay: Option<&HirDelay>) -> StoreKind {
     }))
 }
 
-/// ネット宣言の代入 `wire w = e;` の本体 (§10.3.1)。`slot` は駆動の位置。宣言の遅延は
-/// ネットの遅延として単位に付く (M2 plan.md §4.11。`NetDeclAttrs::delay`)。
+/// ネット宣言の代入 `wire w = e;` の本体 (§10.3.1)。宣言の遅延 `wire #5 w = e;` は、連続代入の遅延と同じに
+/// この代入だけに掛かる (§10.3.3。[`net_decl_assign_delay`])。
 pub fn net_decl_assign(lw: &mut Lw<'_, '_>, decl: DeclId, drives: &[DriveLeaf]) {
     let src = lw.src;
     let Some(r) = src.m.decls[decl].init.and_then(|e| src.typed.root(e)) else {
@@ -546,7 +547,9 @@ pub fn net_decl_assign(lw: &mut Lw<'_, '_>, decl: DeclId, drives: &[DriveLeaf]) 
         ty: dt,
     };
     let lv = to_drive(lw, lv, drives);
-    store(lw, &lv, v, StoreKind::Blocking);
+    // 宣言の遅延は副作用の無い定数 (sema の `UN0222`) なので、右辺の値を固定しなくてよい。
+    let kind = drive_kind(lw, net_decl_assign_delay(src.m, decl).as_ref());
+    store(lw, &lv, v, kind);
 }
 
 /// 変数宣言の初期化子の関数の本体 (§6.8、§5.5。`InitAction::Run`)。

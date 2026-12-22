@@ -56,7 +56,7 @@ use svsim_sema::typeck::TExprId;
 use crate::codes;
 use crate::init::{InitEval, fill_of, fold_init, intern_const};
 use crate::layout::{LayoutFail, alloc_storage, signal_kind_of, var_decl_of};
-use crate::nets::{self, DriveIndex, DriveSrc, Judged};
+use crate::nets::{self, DriveIndex, DriveSrc};
 use crate::ports::{PortAction, PortConnSource, decide, out_conversions, port_child_decls};
 use crate::slots::{
     DriveLeaf, ReadLeaf, SiteRes, SlotOrigin, SpecMap, has_dynamic_select, lvalue_leaves,
@@ -633,7 +633,13 @@ pub fn generate_instances(
             }
             reads.sort_unstable();
             reads.dedup();
-            drives.push(number_drives(elab, &drive_ix, sp, map, &src));
+            match number_drives(elab, &drive_ix, sp, map, &src) {
+                Some(d) => drives.push(d),
+                None => {
+                    err(diags, codes::EL0408, span, INCONSISTENT_DRIVE);
+                    return None;
+                }
+            };
             let sid_l = sens.push(SensList {
                 items: reads
                     .into_iter()
@@ -857,7 +863,7 @@ pub fn generate_instances(
             .expect("a driven declaration has a slot");
         inst_slots[(insts[i].slots.start + slot.as_u32()) as usize]
     };
-    if !check_slotted_selects(elab, &judged, &drive_ix, &procs, &proc_src, &maps, diags) {
+    if !check_constant_selects(elab, &procs, &proc_src, &maps, diags) {
         return None;
     }
     let net_inits = nets::net_init(elab, &judged, &signals, &mut consts, |n| {
@@ -1141,36 +1147,54 @@ pub fn generate_instances(
     })
 }
 
+/// `EL0408` の文言。
+const INCONSISTENT_DRIVE: &str = "internal error: the instances of one specialization disagree on \
+                                  what this continuous driver drives (M2 plan §4.3)";
+
 /// 連続代入・ポート接続 `src` の書き込み側の葉に、規則 (5) の局所番号を振る (M2 plan.md §4.3)。
+///
+/// 本体は特殊化の全インスタンスで共有するので、葉ごとの書き方 ([`DriveLeaf`]) と対象の形 (型) は全インスタンスで
+/// 同じでなければならない。定数の添字だけで決まるので今の設計では必ず同じだが、generate の節点 (M2-T17) などで
+/// 崩れれば誤った場所に書くので検査する。食い違えば `None`。
 fn number_drives(
     elab: &ElabDesign,
     ix: &DriveIndex,
     sp: &Specialization,
     map: &mut SpecMap,
     src: &ProcSource,
-) -> Vec<DriveLeaf> {
+) -> Option<Vec<DriveLeaf>> {
     let (key, n) = match src {
         ProcSource::NetDeclAssign { decl } => (DriveSrc::NetDecl(*decl), 1),
         ProcSource::ContAssign { .. } | ProcSource::PortConn(_) => {
             let (key, leaves) = drive_leaves(elab, sp, src);
             (key, leaves.map_or(1, |(t, r)| lvalue_leaves(t, r).len()))
         }
-        ProcSource::Behavioral { .. } => return Vec::new(),
+        ProcSource::Behavioral { .. } => return Some(Vec::new()),
     };
-    let first = sp.insts.first().copied();
+    // インスタンス 1 個での (書き方、対象の型と配列か)。書き方は [`DriveLeaf`] の `Slot` を `true`、`Discard` を
+    // `false` で表す。`Keep` なら `None`。
+    let shape = |i: InstId, leaf: u32| {
+        let d = &elab.drivers.drivers[ix.get(i, key, leaf)? as usize];
+        let ty = elab.spec_of(d.inst).typed.decl_type(d.decl);
+        let slot = match d.bits {
+            Some((_, 0)) => false,
+            _ if ty.is_array() && d.elem.is_none() => return None,
+            _ => true,
+        };
+        Some((slot, ty.vtype, ty.is_array()))
+    };
     (0..n as u32)
         .map(|leaf| {
-            // 書き込み先の要素と、何も書かないことは特殊化の全インスタンスで同じ (定数の添字だけで決まる)。
-            let Some(k) = first.and_then(|i| ix.get(i, key, leaf)) else {
-                return DriveLeaf::Keep;
-            };
-            let d = &elab.drivers.drivers[k as usize];
-            let is_array = elab.spec_of(d.inst).typed.decl_type(d.decl).is_array();
-            match d.bits {
-                Some((_, 0)) => DriveLeaf::Discard,
-                _ if is_array && d.elem.is_none() => DriveLeaf::Keep,
-                _ => DriveLeaf::Slot(map.push_slot(SlotOrigin::Drive(key, leaf))),
+            let mut it = sp.insts.iter().map(|&i| shape(i, leaf));
+            let first = it.next().flatten();
+            if !it.all(|s| s == first) {
+                return None;
             }
+            Some(match first {
+                None => DriveLeaf::Keep,
+                Some((false, ..)) => DriveLeaf::Discard,
+                Some((true, ..)) => DriveLeaf::Slot(map.push_slot(SlotOrigin::Drive(key, leaf))),
+            })
         })
         .collect()
 }
@@ -1201,63 +1225,53 @@ fn drive_leaves<'a>(
     }
 }
 
-/// 駆動の位置の選択が、要る場合に定数か (§10.3.2、表 10-1。連続代入の左辺は定数の選択だけ)。次の場合は、どの
-/// ビットのドライバか決まらず規則 (5) の局所番号で表せないので、`EL0407` にして `false`。
-/// - 配列の要素の添字が定数でない
-/// - 枠に書く (多重ドライバなど) か、遅延が付いている葉に、定数でない選択がある
-///
-/// 1 つのドライバしか持たないベクタの定数でないビット選択は、M1 と同じくそのまま実行する。
-fn check_slotted_selects(
+/// 連続の書き込み先の選択が定数か (§10.3.2、表 10-1)。連続代入の左辺、ポート接続の書き込み側、`pullup`/`pulldown`
+/// の端子 (§28.10、A.3.3) を見て、定数でなければ `EL0407` にして `false` (どのビットのドライバか決まらない)。定数
+/// 関数を含む定数の添字は elab が畳み込んである。同じ位置は 1 回だけ診断する (特殊化が 2 つある場合など)。
+fn check_constant_selects(
     elab: &ElabDesign,
-    judged: &Judged,
-    ix: &DriveIndex,
     procs: &IndexVec<ProcId, Proc>,
     proc_src: &IndexVec<ProcId, ProcSource>,
     maps: &IndexVec<MirSpecId, SpecMap>,
     diags: &mut DiagSink,
 ) -> bool {
-    let mut ok = true;
+    let mut bad: BTreeSet<Span> = BTreeSet::new();
+    let mut check = |t: &TypedModule, root: TExprId| {
+        let leaves = lvalue_leaves(t, root).into_iter();
+        bad.extend(
+            leaves
+                .filter(|&e| has_dynamic_select(t, e))
+                .map(|e| t.texprs[e].span),
+        );
+    };
     for (p, src) in proc_src.iter_enumerated() {
         if matches!(src, ProcSource::Behavioral { .. }) {
             continue;
         }
         let sp = &elab.specs[maps[procs[p].spec].elab_spec];
-        let delayed = match src {
-            ProcSource::ContAssign { index } => elab.hir.modules[sp.module].cont_assigns
-                [*index as usize]
-                .delay
-                .is_some(),
-            _ => false,
-        };
-        let (key, Some((t, root))) = drive_leaves(elab, sp, src) else {
-            continue;
-        };
-        for (leaf, &e) in lvalue_leaves(t, root).iter().enumerate() {
-            if !has_dynamic_select(t, e) {
-                continue;
-            }
-            let in_slot = |i: &InstId| {
-                ix.get(*i, key, leaf as u32).is_some_and(|k| {
-                    let d = &elab.drivers.drivers[k as usize];
-                    let is_array = elab.spec_of(d.inst).typed.decl_type(d.decl).is_array();
-                    let unknown_elem = is_array && d.elem.is_none() && d.bits.is_none();
-                    delayed || unknown_elem || judged.slotted[k as usize]
-                })
-            };
-            if sp.insts.iter().any(in_slot) {
-                err(
-                    diags,
-                    codes::EL0407,
-                    t.texprs[e].span,
-                    "a continuous assignment or output port must drive an array element, a delayed \
-                     target or a net that needs resolution (more than one driver, a strength, ...) \
-                     through constant selects (§10.3.2)",
-                );
-                ok = false;
+        if let (_, Some((t, root))) = drive_leaves(elab, sp, src) {
+            check(t, root);
+        }
+    }
+    for sp in elab.specs.iter().filter(|s| !s.insts.is_empty()) {
+        for g in &elab.hir.modules[sp.module].gates {
+            // ほかのゲートは M2-T14b (それまで `UN0499`)。
+            if g.kind.class() == hir::GateClass::Pull {
+                let roots = g.terminals.iter().filter_map(|t| sp.typed.root(*t));
+                roots.for_each(|r| check(&sp.typed, r));
             }
         }
     }
-    ok
+    for &span in &bad {
+        err(
+            diags,
+            codes::EL0407,
+            span,
+            "a continuous assignment, output port connection or pull source must drive its target \
+             through constant selects (§10.3.2)",
+        );
+    }
+    bad.is_empty()
 }
 
 /// 階層参照の解決先のインスタンス。
@@ -1331,45 +1345,59 @@ fn m2a_not_wired_guard(elab: &ElabDesign, diags: &mut DiagSink) -> bool {
             diags,
             codes::UN0499,
             span,
-            "a second driver of a net that is connected through a port of a different width in both \
-             directions (§23.3.3) is not executed yet (M2a work in progress)",
+            "a second (or implicit `tri0`/`tri1`/`supply`/`trireg`) driver of a net that is connected to a net \
+             of a different width through a port (§23.3.3) is not executed yet (M2a work in \
+             progress)",
         );
         ok = false;
     }
     ok
 }
 
-/// 幅などが違うため一方向の連続代入になっている、親のネットとの接続で、逆向きに伝わるはずの値があるもの。
-/// ポートの強制 (§23.3.3) では両側が 1 つのネットなので、連続代入のままでは黙って誤った値になる。
-/// - 入力ポートのネットに、その接続のほかのドライバがある (子の値が親のネットに見えない)
-/// - 親のネットに、出力ポートの接続のほかのドライバがあり、子が自分の出力ポートを読む (親の値が子に見えない)
+/// 幅などが違うため一方向の連続代入になっているネットどうしの接続で、書き込み先の側に、逆向きに伝わるはずの値が
+/// あるもの。ポートの強制 (§23.3.3) では両側が 1 つのネットなので、連続代入のままでは黙って誤った値になる。
 ///
-/// 戻り値はそのほかのドライバの位置 (重なりなし)。同じ形の接続は静的な別名になるので対象にならない。相手の側が
-/// 変数や式なら、逆向きの値が見える先は無いので止めない。幅の違う双方向の接続 (M2-T14b) で外す。
+/// 規則 (M2-T14a のレビューの決定 (2)): つながるビット (下位の、両側にあるビット) の書き込み先に、その接続のほかの
+/// ドライバか、種別の暗黙のドライバ (`tri0`/`tri1`/`supply0`/`supply1`) があれば止める。もとの側でその値を読むかは
+/// 調べない (部分選択・階層名・孫のポートを通した読みを数え落とすため)。拡張されたビットだけの重なりは通す。
+///
+/// 戻り値はほかのドライバの位置 (暗黙のドライバだけなら接続の位置。重なりなし)。同じ形の接続は静的な別名になるので
+/// 対象にならない。相手の側が変数や式なら、逆向きの値が見える先は無いので止めない。幅の違う双方向の接続 (M2-T14b)
+/// で外す。
 fn one_way_conflicts(elab: &ElabDesign) -> BTreeSet<Span> {
+    use hir::NetKind as N;
     use svsim_elab::{DriverKind as K, PortLinkKind};
     let tab = &elab.drivers;
     let mut out = BTreeSet::new();
-    // (特殊化, ポート) の出力を子が読むか。
-    let mut reads: BTreeMap<(svsim_elab::SpecId, u32), bool> = BTreeMap::new();
     for c in &tab.classes {
         let ds = tab.drivers_of_class(c);
-        if ds.len() < 2 {
+        // trireg は電荷 (保持した値) が暗黙のドライバと同じく相手から見える。
+        let implicit = matches!(
+            c.kind,
+            N::Tri0 | N::Tri1 | N::Supply0 | N::Supply1 | N::Trireg
+        );
+        if ds.is_empty() || (ds.len() < 2 && !implicit) {
             continue;
         }
-        let mut blocked = |d: &svsim_elab::Driver| -> bool {
+        let blocked = |x: &svsim_elab::ClassDriver| -> bool {
+            let d = &tab.drivers[x.driver as usize];
             let (K::PortIn { child, port } | K::PortOut { child, port }) = d.kind else {
                 return false;
             };
-            let kind = d.link.map(|l| &tab.links[l as usize].kind);
-            if !matches!(kind, Some(PortLinkKind::Conn)) {
+            let Some(link) = d.link.map(|l| &tab.links[l as usize]) else {
+                return false;
+            };
+            // 組の最下位のビットに当たる、接続の値のビット。
+            let bit = d.src_lo + (x.bit_lo - d.bits.map_or(0, |b| b.0));
+            if link.kind != PortLinkKind::Conn || bit >= link.widths.0.min(link.widths.1) {
                 return false;
             }
             if matches!(d.kind, K::PortOut { .. }) {
-                let cs = elab.insts[child].spec;
-                return *reads
-                    .entry((cs, port))
-                    .or_insert_with(|| reads_own_output(elab, cs, port));
+                let cs = elab.spec_of(child);
+                let cm = &elab.hir.modules[cs.module];
+                return port_child_decls(cm, &cs.ports[port as usize])
+                    .iter()
+                    .any(|x| matches!(cm.decls[*x].kind, hir::DeclKind::Net(_)));
             }
             let sp = elab.spec_of(d.writer);
             elab.insts[child]
@@ -1378,45 +1406,16 @@ fn one_way_conflicts(elab: &ElabDesign) -> BTreeSet<Span> {
                 .and_then(|c| sp.typed.root(c.expr?))
                 .is_some_and(|r| is_net_lvalue(elab, d.writer, r))
         };
-        let ds = || ds.iter().map(|x| &tab.drivers[x.driver as usize]);
-        if let Some(k) = ds().position(&mut blocked) {
-            out.extend(
-                ds().enumerate()
-                    .filter(|(i, _)| *i != k)
-                    .map(|(_, d)| d.span),
-            );
+        if let Some(k) = ds.iter().position(blocked) {
+            let span = |x: &svsim_elab::ClassDriver| tab.drivers[x.driver as usize].span;
+            let others = ds.iter().enumerate().filter(|(i, _)| *i != k);
+            out.extend(others.map(|(_, x)| span(x)));
+            if ds.len() == 1 {
+                out.insert(span(&ds[k]));
+            }
         }
     }
     out
-}
-
-/// 特殊化 `sid` の本体が、自分の出力ポート `port` のネットを読むか (連続代入の左辺・出力の接続先・ポートの式
-/// 自身のほかに現れるか)。
-fn reads_own_output(elab: &ElabDesign, sid: svsim_elab::SpecId, port: u32) -> bool {
-    use svsim_sema::typeck::TExprKind;
-    let sp = &elab.specs[sid];
-    let m = &elab.hir.modules[sp.module];
-    let mut nets = port_child_decls(m, &sp.ports[port as usize]);
-    nets.retain(|d| matches!(m.decls[*d].kind, hir::DeclKind::Net(_)));
-    // 書くだけの位置 (選択の土台まで)。
-    let lhs = m.cont_assigns.iter().map(|c| c.lhs);
-    let outs = sp.children.iter().flat_map(|c| &c.port_conns);
-    let outs = outs.filter(|c| c.dir == PortDir::Output);
-    let writes: BTreeSet<TExprId> = lhs
-        .chain(outs.filter_map(|c| c.expr))
-        .chain(sp.ports.iter().filter_map(|p| p.expr))
-        .filter_map(|e| sp.typed.root(e))
-        .flat_map(|r| lvalue_leaves(&sp.typed, r))
-        .map(|mut e| {
-            while let TExprKind::Select { base, .. } = &sp.typed.texprs[e].kind {
-                e = *base;
-            }
-            e
-        })
-        .collect();
-    sp.typed.texprs.iter_enumerated().any(|(e, x)| {
-        matches!(&x.kind, TExprKind::Signal(d) if nets.contains(d)) && !writes.contains(&e)
-    })
 }
 
 /// 式 `root` (幅の変換を除いた部分) がネットだけの左辺値か (§23.3.3: 双方向につなげる形)。

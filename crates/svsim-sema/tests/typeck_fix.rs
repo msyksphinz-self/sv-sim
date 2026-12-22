@@ -188,3 +188,27 @@ fn delay_int_size_literal() {
         assert_eq!(eval_const(cx, r).unwrap().to_i64(), Some(5));
     });
 }
+
+/// §11.5.1、§11.2.1、§13.4.3: 部分選択の両端と幅は定数式なので、定数関数を呼べる (実行時には評価しない)。
+/// 信号を読む関数は定数でない (SM0104)。
+#[test]
+fn part_select_bounds_may_call_constant_functions() {
+    let src = |body: &str| {
+        format!(
+            "module m; wire [7:0] v; reg [7:0] y; integer i;
+             function integer f(input integer x); f = x + 1; endfunction
+             function integer g(input integer x); g = x + i; endfunction
+             {body} endmodule"
+        )
+    };
+    for ok in [
+        "assign v[f(2):f(0)] = 0;",
+        "assign v[1 +: f(2)] = 0;",
+        "initial y = v[f(6) -: f(1)];",
+    ] {
+        assert!(codes_of(&src(ok)).is_empty(), "{ok}");
+    }
+    for bad in ["assign v[g(2):0] = 0;", "initial y = v[1 +: g(1)];"] {
+        assert_eq!(codes_of(&src(bad)), ["SM0104"], "{bad}");
+    }
+}

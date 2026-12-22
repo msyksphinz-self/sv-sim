@@ -186,3 +186,229 @@ fn unconnected_drive() {
          module top; reg b; h u1(.b(b)); l u2(.b(b)); z u3(.b(b)); initial b = 1; endmodule\n");
     assert_eq!(l, ["top.u1 11", "top.u2 01", "top.u3 z1"]);
 }
+
+/// `src` は実行できず、エラーのコードは (出た数だけ) `want` になる。
+fn fails(src: &str, want: &[&str]) {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("t.v"), src).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_svsim"))
+        .current_dir(d.path())
+        .args(["run", "t.v"])
+        .output()
+        .expect("run svsim");
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert_ne!(o.status.code(), Some(0), "{src}");
+    let got: Vec<&str> = e
+        .lines()
+        .filter_map(|l| Some(l.split_once("error[")?.1.split_once(']')?.0))
+        .collect();
+    assert_eq!(got, want, "{src}\n{e}");
+}
+
+/// §10.3.3: `wire #5 w = a;` の遅延はその代入だけのもの。ほかのドライバ `b` はすぐに効く。同じ宣言文の代入の
+/// 無い `y` ではネットの遅延 (§6.7)。
+#[test]
+fn net_declaration_assignment_delay_is_the_drivers() {
+    let l = run(
+        "module top; reg a, b; wire #5 w = a, y; assign w = b; assign y = b;\n\
+         initial begin a = 0; b = 1'bz; #10 $monitor(\"%0t w%b y%b\", $time, w, y);\n\
+           #10 a = 1; #10 b = 0; #10 b = 1'bz; #10 a = 0; #10 $finish; end endmodule\n",
+    );
+    assert_eq!(
+        l,
+        [
+            "10 w0 yz", "25 w1 yz", "30 wx yz", "35 wx y0", "40 w1 y0", "45 w1 yz", "55 w0 yz"
+        ]
+    );
+}
+
+/// §10.3.3: ベクタの宣言の代入の rise/fall は右辺の全体で選ぶ (0 になるときだけ fall)。ビットには当てはめない。
+/// `v[3]` に別のドライバがあっても (解決の単位が分かれても) 変わらない。
+#[test]
+fn net_declaration_assignment_delay_is_chosen_for_the_vector() {
+    for other in ["", "assign v[3] = 1'bz;"] {
+        let l = run(&format!(
+            "module top; reg [3:0] r; wire [3:0] #(2, 4) v = r; {other}\n\
+             initial begin r = 4'b1100; #10 $monitor(\"%0t %b\", $time, v);\n\
+               #10 r = 4'b0100; #10 r = 4'b0000; #10 r = 4'b0001; #10 $finish; end endmodule\n"
+        ));
+        assert_eq!(l, ["10 1100", "22 0100", "34 0000", "42 0001"], "{other}");
+    }
+}
+
+/// §28.16.2、§6.6.4: `trireg` の宣言の 3 番目は減衰時間。代入が z になる遅延ではない (min(1, 2) を使う)。
+#[test]
+fn trireg_declaration_assignment_keeps_the_decay() {
+    let l = run("module top; reg a; trireg #(1, 2, 10) t = a;\n\
+         initial begin a = 0; #10 $monitor(\"%0t %b\", $time, t);\n\
+           #10 a = 1; #10 a = 1'bz; #20 $finish; end endmodule\n");
+    assert_eq!(l, ["10 0", "21 1", "41 x"]);
+}
+
+/// 暫定 V-122: 外側の宣言にネットの遅延が無ければ内側のものを使う。代入のある宣言の遅延は数えない。
+#[test]
+fn declaration_assignment_delay_is_not_an_inner_or_outer_net_delay() {
+    let run1 = |inner: &str, outer: &str| {
+        run(&format!(
+            "module c(i); input i; {inner} endmodule\n\
+             module top; reg a; {outer} c u(w);\n\
+             initial begin a = 0; #20 $monitor(\"%0t %b\", $time, w);\n\
+               #10 a = 1; #20 $finish; end endmodule\n"
+        ))
+    };
+    assert_eq!(run1("wire #3 i;", "wire #5 w = a;"), ["20 0", "38 1"]);
+    assert_eq!(
+        run1("wire #3 i;", "wire #5 w; assign w = a;"),
+        ["20 0", "35 1"]
+    );
+    assert_eq!(
+        run1("wire #3 i = 1'bz;", "wire w; assign w = a;"),
+        ["20 0", "30 1"]
+    );
+}
+
+/// 天井関数の log2 (Verilog-2001 の定数関数。§13.4.3)。`clog2(W)` = 3、`clog2(4)` = 2。
+const CLOG2: &str = "parameter W = 8;\n\
+    function integer clog2(input integer n); begin n = n - 1;\n\
+      for (clog2 = 0; n > 0; clog2 = clog2 + 1) n = n >> 1; end endfunction\n";
+
+/// §10.3.2 (表 10-1)、§11.2.1: 左辺の添字は定数関数を呼べる。駆動するのはそのビット・要素だけ。
+#[test]
+fn constant_functions_in_driven_selects() {
+    for (body, net, want) in [
+        (
+            "wire v [0:4]; assign v[clog2(W)] = 1;",
+            "{v[2], v[3]}",
+            "z1",
+        ),
+        (
+            "wire [7:0] v; assign v[clog2(W)] = 1; assign v[clog2(4)] = 0;",
+            "v",
+            "zzzz10zz",
+        ),
+        ("wire [7:0] v; assign v[clog2(W)] = 1;", "v", "zzzz1zzz"),
+        // 昇順の範囲と、0 で始まらない範囲。
+        ("wire [1:8] v; assign v[clog2(W)] = 1;", "v", "zz1zzzzz"),
+        ("wire [9:2] v; assign #1 v[clog2(W)] = 1;", "v", "zzzzzz1z"),
+        // 出力ポートの接続 (§23.3.3) と、幅の違う接続。
+        (
+            "wire [7:0] v; one u(.o(v[clog2(W)])); assign v[clog2(4)] = 0;",
+            "v",
+            "zzzz10zz",
+        ),
+        (
+            "wire [7:0] v; one u(.o(v[clog2(W) +: 2])); assign v[0] = 1;",
+            "v",
+            "zzz01zz1",
+        ),
+        // 入力ポートの接続は同じネット。
+        ("wire [7:0] v; drv u(.i(v[clog2(W)]));", "v", "zzzz1zzz"),
+        // 部分選択の両端と幅 (§11.5.1)。
+        (
+            "wire [7:0] v; assign v[clog2(W):0] = 4'b0101; assign v[5 +: clog2(W)] = 3'b110;",
+            "v",
+            "110z0101",
+        ),
+        // pullup の端子 (§28.10)。
+        ("wire [7:0] v; pullup (v[clog2(W)]);", "v", "zzzz1zzz"),
+        // 範囲外・X の位置には何も書かない (§11.5.1)。
+        (
+            "wire [3:0] v; assign v[clog2(99)] = 1; assign v[1'bx] = 1; assign v[0] = 0;",
+            "v",
+            "zzz0",
+        ),
+    ] {
+        let l = run(&format!(
+            "module one(output o); assign o = 1'b1; endmodule\n\
+             module drv(input i); assign i = 1'b1; endmodule\n\
+             module top; {CLOG2} {body}\n\
+               initial #2 $display(\"%b\", {net}); endmodule\n"
+        ));
+        assert_eq!(l, [want], "{body}");
+    }
+}
+
+/// §10.3.2: 定数でない添字は、ドライバが 1 つでも `EL0407`。同じ位置は 1 回だけ (特殊化が 2 つあっても)。
+#[test]
+fn variable_selects_are_rejected_once() {
+    for body in [
+        "assign v[i] = 1;",
+        "assign v[i] = 1; assign v = 8'hz;",
+        "assign v[i +: 2] = 1;",
+        "assign v[f(0)] = 1;",
+        "one u(.o(v[i]));",
+        "pullup (v[i]);",
+    ] {
+        fails(
+            &format!(
+                "module one(output o); assign o = 1'b1; endmodule\n\
+                 module m; parameter P = 0; wire [7:0] v; integer i;\n\
+                   function integer f(input integer n); f = n + i; endfunction\n\
+                   {body} endmodule\n\
+                 module top; m #(1) a(); m #(2) b(); endmodule\n"
+            ),
+            &["EL0407"],
+        );
+    }
+}
+
+/// 幅の違うネットどうしの接続 (§23.3.3) で、つながるビットに別の (暗黙の) ドライバがあれば止める。
+#[test]
+fn mismatched_ports_with_another_driver_are_guarded() {
+    for src in [
+        // 孫が部分選択を通して読む。
+        "module g(input i, output r); assign r = i; endmodule\n\
+         module c(output [3:0] o, output r); g x(.i(o[0]), .r(r)); endmodule\n\
+         module top; wire [7:0] b; wire r; c u(b, r); assign b[0] = 1'b1; endmodule\n",
+        // 階層名で読む。
+        "module c(output [3:0] o); endmodule\n\
+         module top; wire [7:0] b; c u(b); assign b[0] = 1'b1; initial #1 $display(\"%b\", u.o);\n\
+         endmodule\n",
+        // 誰も読まない (読みは調べない)。
+        "module c(output [3:0] o); endmodule\n\
+         module top; wire [7:0] b; c u(b); assign b[4:3] = 2'b11; endmodule\n",
+        // 暗黙のドライバ。
+        "module c(output [3:0] o); endmodule\nmodule top; tri0 [7:0] b; c u(b); endmodule\n",
+        "module c(output [3:0] o); endmodule\nmodule top; tri1 [7:0] b; c u(b); endmodule\n",
+        "module c(output [3:0] o); endmodule\nmodule top; supply1 [7:0] b; c u(b); endmodule\n",
+        // trireg の電荷も相手から見えるはずの値。
+        "module c(output [3:0] o); endmodule\nmodule top; trireg [7:0] b; c u(b); endmodule\n",
+        "module c(i); input [7:0] i; tri1 [7:0] i; endmodule\n\
+         module top; wire [3:0] b; c u(b); endmodule\n",
+    ] {
+        fails(src, &["UN0499"]);
+    }
+    // 拡張されたビットだけの重なり、片側が変数の接続は通す。
+    let l = run("module c(output [3:0] o); assign o = 4'h5; endmodule\n\
+         module d(input [7:0] i); assign i[7:4] = 4'h0; initial #1 $display(\"%b\", i); endmodule\n\
+         module r(output reg [3:0] o); initial o = 4'bz01z; endmodule\n\
+         module top; wire [7:0] b; c u(b); assign b[7:4] = 4'h0;\n\
+           wire [3:0] n; assign n = 4'h9; d v(n); tri1 [7:0] t; r w(t);\n\
+           initial #2 $display(\"%b %b\", b, t); endmodule\n");
+    assert_eq!(l, ["00001001", "00000101 00001011"]);
+}
+
+/// §4.3 の規則 (5)、M2-TC41: 同じ特殊化のインスタンスで、`u1` は枠、`u2` は直接、`u3` はその逆の組に書く。
+#[test]
+fn one_specialization_drives_slots_and_nets() {
+    let l = run(
+        "module leaf(output o, output [1:0] p, input a); wire m [0:1];\n\
+           assign o = a; assign #1 p[1] = a; assign p[0] = ~a; assign m[1] = o; assign m[0] = p[1];\n\
+           initial #5 $display(\"%m %b%b\", m[1], m[0]); endmodule\n\
+         module top; reg a; wire [2:0] o; wire [1:0] p1, p2, p3;\n\
+           leaf u1(o[0], p1, a); leaf u2(o[1], p2, a); leaf u3(o[2], p3, a);\n\
+           assign o[0] = 1'b0; assign p3 = 2'b00;\n\
+           initial begin a = 1; #6 $display(\"%b %b %b %b\", o, p1, p2, p3);\n\
+             a = 0; #2 $display(\"%b %b %b %b\", o, p1, p2, p3); end endmodule\n",
+    );
+    assert_eq!(
+        l,
+        [
+            "top.u1 x1",
+            "top.u2 11",
+            "top.u3 1x",
+            "11x 10 10 x0",
+            "000 01 01 0x"
+        ]
+    );
+}

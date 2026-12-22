@@ -2294,6 +2294,12 @@ impl<'a> TyCx<'a> {
         if self.texprs[id].effects {
             return Probe::NotConst;
         }
+        self.probe_const(id)
+    }
+
+    /// 定数式でなければならない位置 (部分選択の両端・幅。§11.5.1、§11.2.1) の値を調べる。実行時に評価しない
+    /// 位置なので、定数関数の呼び出し (§13.4.3) も評価する。
+    fn probe_const(&mut self, id: TExprId) -> Probe {
         match eval_const(self, id) {
             Ok(ConstValue::Int { v, signed }) => {
                 if v.has_unknown() {
@@ -2364,7 +2370,11 @@ impl<'a> TyCx<'a> {
             }
             ExprKind::Slice { kind, .. } => {
                 let ri = ri.expect("slice operands");
-                let (pl, pr) = (self.probe(li), self.probe(ri));
+                let pl = match kind {
+                    SliceKind::Fixed => self.probe_const(li),
+                    _ => self.probe(li),
+                };
+                let pr = self.probe_const(ri);
                 match kind {
                     SliceKind::Fixed => {
                         let (l, r) = match (pl, pr) {

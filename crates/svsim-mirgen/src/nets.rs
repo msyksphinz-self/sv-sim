@@ -230,7 +230,7 @@ pub fn static_ticks(v: &ConstValue, ts: Timescale, global: TimeExp) -> u64 {
     }
 }
 
-/// 組のネットの遅延と減衰時間 (§4.11、§4.7)。全部 0 の遅延は「遅延なし」と同じ (m-9)。
+/// 組のネットの遅延と減衰時間 (§4.11、§4.7)。宣言と同時の代入の遅延は含まない ([`svsim_elab::net_delay`])。全部 0 の遅延は「遅延なし」と同じ (m-9)。
 fn class_delay(elab: &ElabDesign, c: &NetClass) -> (Option<DelaySpec>, Option<u64>) {
     let (inst, decl) = c.kind_from;
     let sid = elab.insts[inst].spec;

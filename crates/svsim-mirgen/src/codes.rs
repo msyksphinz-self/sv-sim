@@ -21,9 +21,12 @@ pub const EL0404: DiagCode = DiagCode("EL0404");
 pub const EL0405: DiagCode = DiagCode("EL0405");
 /// ネットの解決単位が多すぎる ([`crate::nets::MAX_UNITS`] まで。大きな `tri0`/`tri1`/`trireg` 等の配列。M2 plan.md §4.1)。
 pub const EL0406: DiagCode = DiagCode("EL0406");
-/// 配列の要素・遅延付きの対象・解決の要る (多重ドライバ等の) ネットを駆動する連続代入・ポート接続の左辺の選択が、
-/// 値の分かる定数でない (§10.3.2、表 10-1。連続代入の左辺は定数の選択だけ)。どのビットのドライバか決まらない。
+/// 連続代入の左辺・出力ポートの接続・`pullup`/`pulldown` の端子の選択が定数でない (§10.3.2、表 10-1。定数関数は
+/// 使える)。どのビットのドライバか決まらない。
 pub const EL0407: DiagCode = DiagCode("EL0407");
+/// 内部エラー: 1 つの特殊化のインスタンスの間で、連続のドライバの書き込み先の形が違う (本体を共有できない。M2
+/// plan.md §4.3)。正しいエラボの結果では起きない。
+pub const EL0408: DiagCode = DiagCode("EL0408");
 // UN0401 は欠番 (`unconnected_drive` の下の未接続の入力ポート。M2-T14a で実装した)。
 // UN0404 は欠番 (代入内の `repeat` イベント制御・ノンブロッキングの代入内イベント制御に予定したが、
 // sema の `UN0210` が先に止めて mirgen には来ないので使わない。M1-T14c-fix)。
@@ -44,7 +47,7 @@ pub const UN0499: DiagCode = DiagCode("UN0499");
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
-    EL0401, EL0402, EL0403, EL0404, EL0405, EL0406, EL0407, UN0405, UN0406, UN0407, UN0499,
+    EL0401, EL0402, EL0403, EL0404, EL0405, EL0406, EL0407, EL0408, UN0405, UN0406, UN0407, UN0499,
 ];
 
 #[cfg(test)]

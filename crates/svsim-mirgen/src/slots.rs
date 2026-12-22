@@ -19,7 +19,7 @@
 //!    しないポート接続の書き込み側の葉ごとに 1 つ ([`SlotOrigin::Drive`])。連続代入・ポート接続のプロセスの順
 //!    (ソースの順) × 葉の順。インスタンスごとに、そのドライバの枠の信号か、駆動するネット・変数そのもの (配列なら
 //!    `off` がその**要素**の先頭) を指す。読む側は規則 (1)〜(4) の番号のまま (解決した後の値を読む)。
-//!    何も書かない葉 (範囲外の選択) と、定数でない添字の配列の要素の葉には振らない ([`DriveLeaf`])。
+//!    何も書かない葉 (範囲外の選択) には振らない ([`DriveLeaf`])。定数でない添字は `EL0407`。
 //!
 //! automatic な変数 (automatic のサブルーチンの引数・局所変数) は局所番号を持たない (フレームに置く。
 //! T14c)。パラメータと genvar は信号にしない。
@@ -67,7 +67,7 @@ pub enum DriveLeaf {
     Slot(LocalSigId),
     /// 何も書かない (範囲外か X の定数の添字。§7.4.6、§11.5.1)。
     Discard,
-    /// 規則 (1)・(3)・(4) の局所番号のまま (定数でない添字の配列の要素、書けない形)。
+    /// 規則 (1)・(3)・(4) の局所番号のまま (書けない形。診断済みの設計だけ)。
     Keep,
 }
 
@@ -84,7 +84,7 @@ pub fn lvalue_leaves(typed: &TypedModule, root: TExprId) -> Vec<TExprId> {
     out
 }
 
-/// 左辺値の葉 `e` の選択に、値の分かる定数でないもの (変数の添字、X の定数の部分選択) があるか。
+/// 左辺値の葉 `e` の選択に、定数でない (elab が畳み込めなかった) ものがあるか。
 pub fn has_dynamic_select(typed: &TypedModule, mut e: TExprId) -> bool {
     while let TExprKind::Select { base, sel } = &typed.texprs[e].kind {
         match sel {

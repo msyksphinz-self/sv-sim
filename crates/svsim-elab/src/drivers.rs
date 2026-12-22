@@ -9,10 +9,11 @@ use std::collections::HashSet;
 use svsim_common::diag::DiagCode;
 use svsim_common::source::Span;
 use svsim_common::{Idx, IndexVec};
+use svsim_logic::LogicVec;
 use svsim_logic::strength::{DriveStrength, Strength};
 use svsim_mir::{ArrayLayout, ElemPacking, InstId, VType};
 use svsim_sema::codes as sm;
-use svsim_sema::consteval::eval_const;
+use svsim_sema::consteval::{ConstValue, eval_const};
 use svsim_sema::hir::{
     DeclId, DeclKind, DeclRole, DriveStrengthSpec, ExprKind, GateClass, GateType, HirDelay,
     ModuleDef, PortDir, ProcContKind, StmtId, StmtKind, StrengthLevel, SubrId, SubrKind,
@@ -25,7 +26,8 @@ use crate::elab::Elab;
 use crate::walk::Writer;
 use crate::{
     AliasSeg, Driver, DriverKind, DriverTable, HierTarget, NetBits, OverrideTarget, PortLink,
-    PortLinkKind, SiteKey, SpecDelays, SpecId, StaticDelay, TypedModule,
+    PortLinkKind, SiteKey, SpecDelays, SpecId, StaticDelay, TypedModule, net_decl_assign_delay,
+    net_delay,
 };
 
 /// 左辺値の書き込み先 1 個。
@@ -446,12 +448,13 @@ impl Elab<'_, '_> {
                 t.push(&self.lvalue_parts(spec, tm, r), s);
             }
         }
-        // ネット宣言の代入 (§10.3.1)。遅延はネットの遅延 (ドライバには付けない。§6.7)。
+        // ネット宣言の代入 (§10.3.1)。遅延はこの代入のもの (§10.3.3)。
         for (d, decl) in m.decls.iter_enumerated() {
             if matches!(decl.kind, DeclKind::Net(_)) && decl.init.is_some() {
                 let mut s = Src::new(TKind::NetDecl, decl.span);
                 let st = m.net_attrs(d).and_then(|a| a.strength.as_ref());
                 s.strength = drive_strength(st, Strength::Strong);
+                s.delay = net_decl_assign_delay(m, d);
                 t.drivers
                     .push((whole_part(d, decl.kind, &sp.decl_types[d], decl.span), s));
             }
@@ -764,7 +767,11 @@ impl Elab<'_, '_> {
             Some(StaticDelay { values })
         };
         for a in &m.net_attrs {
-            if let Some(v) = a.delay.as_ref().and_then(&mut eval) {
+            if let Some(mut v) = net_delay(m, a.decl).as_ref().and_then(&mut eval) {
+                if m.decls[a.decl].init.is_some() {
+                    // 効くのは `trireg` の減衰だけ ([`net_delay`])。
+                    v.values[..2].fill(ConstValue::int(LogicVec::zero(1), false));
+                }
                 out.nets.push((a.decl, v));
             }
         }

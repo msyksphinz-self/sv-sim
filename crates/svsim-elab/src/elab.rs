@@ -899,6 +899,7 @@ impl<'h> Elab<'h, '_> {
                 self.diags.error(codes::EL0006, sp, msg);
             }
         }
+        crate::lvsel::fold_lvalue_selects(&mut cx, &children);
         self.specs[s].children = Some(children);
         let typed = TypedModule {
             roots: m.exprs.indices().map(|e| cx.root(e)).collect(),

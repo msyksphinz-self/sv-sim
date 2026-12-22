@@ -64,6 +64,7 @@ mod diags;
 mod drivers;
 mod elab;
 mod hier;
+mod lvsel;
 mod modres;
 mod nets;
 mod walk;
@@ -79,8 +80,8 @@ use svsim_logic::strength::DriveStrength;
 use svsim_mir::{TimeExp, Timescale};
 use svsim_sema::consteval::ConstValue;
 use svsim_sema::hir::{
-    DeclId, ExprId, Hir, HirDelay, ModuleId, NetKind, PortDir, ProcContKind, ScopeId, StmtId,
-    SubrId,
+    DeclId, DeclKind, ExprId, Hir, HirDelay, ModuleDef, ModuleId, NetKind, PortDir, ProcContKind,
+    ScopeId, StmtId, SubrId,
 };
 use svsim_sema::typeck::{ConstId, SubrSig, TExpr, TExprId, TyOptions};
 use svsim_sema::types::DeclType;
@@ -465,8 +466,8 @@ pub struct Driver {
     /// 駆動強度 (§28.11。既定は補ってある: `pullup` 等は pull、他は strong)。強度を持たない種類
     /// (手続き・MOS・スイッチ) では意味を持たない。
     pub strength: DriveStrength,
-    /// 遅延 (連続代入 §10.3.3、ゲート §28.16)。式は `writer` のモジュールのもの。ネットの遅延は
-    /// ドライバではなく宣言の側 (`ModuleDef::net_attrs`)。ゲートの値は [`SpecDelays`] にもある。
+    /// 遅延 (連続代入・ネット宣言の代入 §10.3.3、ゲート §28.16)。式は `writer` のモジュールのもの。代入の無い
+    /// 宣言の遅延 (ネットの遅延、§6.7) はドライバではなく [`SpecDelays::nets`]。ゲートの値もそちらにある。
     pub delay: Option<HirDelay>,
     /// ポートの接続 (`PortIn`/`PortOut`) なら [`DriverTable::links`] の添字。
     pub link: Option<u32>,
@@ -615,10 +616,32 @@ pub struct StaticDelay {
     pub values: Vec<ConstValue>,
 }
 
+/// ネットの宣言 `d` に書いた遅延のうち、ネットの遅延 (§6.7) か `trireg` の減衰時間 (§28.16.2) として効くもの。
+///
+/// 代入のある宣言 `wire #5 w = a;` の遅延はその代入の遅延 (§10.3.3) で、ほかのドライバには掛からないので `None`
+/// ([`net_decl_assign_delay`])。同じ宣言文でも宣言子ごとに決まる (`wire #5 w = a, x;` の `x` はネットの遅延)。
+/// ただし `trireg #(r, f, decay) t = a;` の 3 番目は減衰時間なので `Some` (効くのは 3 番目だけ)。
+pub fn net_delay(m: &ModuleDef, d: DeclId) -> Option<HirDelay> {
+    let v = m.net_attrs(d)?.delay?;
+    let decay = m.decls[d].kind == DeclKind::Net(NetKind::Trireg) && v.turnoff.is_some();
+    (m.decls[d].init.is_none() || decay).then_some(v)
+}
+
+/// ネット宣言の代入の遅延 (§10.3.3)。`trireg` の 3 番目 (減衰時間) は除く。
+pub fn net_decl_assign_delay(m: &ModuleDef, d: DeclId) -> Option<HirDelay> {
+    m.decls[d].init?;
+    let mut v = m.net_attrs(d)?.delay?;
+    if m.decls[d].kind == DeclKind::Net(NetKind::Trireg) {
+        v.turnoff = None;
+    }
+    Some(v)
+}
+
 /// 特殊化 1 個の静的な遅延。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpecDelays {
-    /// ネットの宣言の遅延 (宣言の順)。
+    /// ネットの遅延 (宣言の順。[`net_delay`] のある宣言だけ)。代入のある `trireg` は減衰だけが効くので、
+    /// rise と fall は 0。
     pub nets: Vec<(DeclId, StaticDelay)>,
     /// ゲートの遅延 (`gates` の添字の順)。
     pub gates: Vec<(u32, StaticDelay)>,

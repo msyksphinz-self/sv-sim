@@ -665,3 +665,40 @@ fn many_instances_on_one_bus_or_array() {
     s.push_str(&format!("initial m[{n}][i] = 0;\nendmodule\n"));
     elab(&s).assert_clean();
 }
+
+/// §10.3.3、§6.7: 代入のある宣言子の遅延はそのドライバのもの、無い宣言子ではネットの遅延。`trireg` の 3 番目
+/// (§28.16.2) は代入があっても減衰時間。
+#[test]
+fn net_declaration_assignment_delays() {
+    let e = elab(
+        "module top; reg a; wire #5 w = a, x; trireg #(1, 2, 9) t = a, u; trireg #3 v = a;\n\
+         endmodule\n",
+    );
+    let d = e.assert_clean();
+    let nets: Vec<Vec<Option<i64>>> = d.drivers.delays[d.insts[e.inst("top")].spec]
+        .nets
+        .iter()
+        .map(|(_, v)| v.values.iter().map(|v| v.to_i64()).collect())
+        .collect();
+    let all = |v: &[i64]| -> Vec<Option<i64>> { v.iter().map(|x| Some(*x)).collect() };
+    // x、t (減衰だけ)、u の順。w と v には無い。
+    assert_eq!(nets, [all(&[5]), all(&[0, 0, 9]), all(&[1, 2, 9])]);
+    let n = |net: &str| drivers(&e, "top", net)[0].delay.map(|d| d.values().count());
+    assert_eq!((n("w"), n("t"), n("v")), (Some(1), Some(2), Some(1)));
+}
+
+/// §10.3.2、§11.2.1、§13.4.3: 駆動するビットは定数関数込みで決める。
+#[test]
+fn constant_function_selects_in_drivers() {
+    let e = elab(
+        "module top; wire [7:0] v; wire m [0:3];\n\
+           function integer f(input integer n); f = n * 2; endfunction\n\
+           assign v[f(3)] = 1; assign v[f(1) +: 2] = 1; assign m[f(1)] = 1; pullup (v[f(0)]);\n\
+         endmodule\n",
+    );
+    e.assert_clean();
+    let mut bits: Vec<_> = drivers(&e, "top", "v").iter().map(|d| d.bits).collect();
+    bits.sort_unstable();
+    assert_eq!(bits, [Some((0, 1)), Some((2, 2)), Some((6, 1))]);
+    assert_eq!(drivers(&e, "top", "m")[0].elem, Some(2));
+}

@@ -20,6 +20,7 @@ use crate::codes;
 use crate::elab::Elab;
 use crate::{
     ClassDriver, Driver, DriverKind, DriverTable, NetBits, NetClass, NetDecl, PortLinkKind,
+    net_delay,
 };
 
 /// ポートでつないだ 2 つのネットの型から、まとめたネットの型を決める (§23.3.3.7 推定、M2 plan.md §4.5 の
@@ -212,7 +213,7 @@ fn find_conflict(mut ws: Vec<VarWrite>) -> Option<(VarWrite, VarWrite)> {
 struct KindAt {
     net: NetId,
     kind: NetKind,
-    /// 宣言に遅延か電荷強度の指定がある。
+    /// 宣言にネットの遅延 ([`net_delay`]) か電荷強度の指定がある。
     spec: bool,
 }
 
@@ -372,8 +373,9 @@ impl Elab<'_, '_> {
         for &(_, net) in members {
             let (inst, decl) = nets[net as usize];
             let kind = self.net_kind((inst, decl));
-            let attrs = self.module_of(inst).net_attrs(decl);
-            let spec = attrs.is_some_and(|a| a.delay.is_some() || a.charge.is_some());
+            let m = self.module_of(inst);
+            let spec = net_delay(m, decl).is_some()
+                || m.net_attrs(decl).is_some_and(|a| a.charge.is_some());
             if !g.first.iter().any(|f| (f.kind, f.spec) == (kind, spec)) {
                 g.first.push(KindAt { net, kind, spec });
             }

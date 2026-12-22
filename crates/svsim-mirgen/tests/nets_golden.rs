@@ -325,3 +325,65 @@ fn dynamic_select_on_a_resolved_net_is_el0407() {
         assert_eq!(codes, ["EL0407"], "{body}");
     }
 }
+
+/// §4.3 の規則 (5): 連続代入・ポート接続の本体の書き込みは要素の選択を持たない (要素は `SlotEntry.off`)。
+/// 定数関数の添字 (§11.2.1) も同じ。
+#[test]
+fn continuous_stores_have_no_element_select() {
+    let g = gen_full(
+        "module c(output [3:0] o); assign o = 1; endmodule\n\
+         module top; wire [7:0] m [0:4]; wire t [0:1][0:1]; reg a;\n\
+           function integer f(input integer n); f = n + 1; endfunction\n\
+           assign m[0] = a; assign #1 m[f(0)] = a; assign {m[f(1)], t[f(0)][0]} = {8'h1, a};\n\
+           c u(m[f(2)]); assign m[f(3)][f(4)] = a; endmodule\n",
+    );
+    g.assert_verified();
+    let mut n = 0;
+    for p in g.d().procs.iter() {
+        if !matches!(
+            p.kind,
+            svsim_mir::ProcKind::ContAssign { .. } | svsim_mir::ProcKind::PortConn { .. }
+        ) {
+            continue;
+        }
+        for i in p.body.blocks.iter().flat_map(|b| &b.insts) {
+            if let svsim_mir::Inst::Store { dst, .. } | svsim_mir::Inst::DriveDelayed { dst, .. } =
+                i
+            {
+                assert!(dst.sel.elem.is_none(), "{i:?}");
+                n += 1;
+            }
+        }
+    }
+    assert_eq!(n, 7);
+}
+
+/// §4.3: 1 つの特殊化のインスタンスで駆動の位置の形が食い違えば、最初のインスタンスに合わせず内部エラーにする
+/// (今のエラボは作らないので、ドライバの表を書き換えて確かめる)。
+#[test]
+fn inconsistent_drive_shapes_are_an_internal_error() {
+    let src = "module c(input a); wire [3:0] w; wire m [0:1]; assign w[2] = a; assign m[1] = a;\n\
+               endmodule\n\
+               module top; reg a; c u1(a); c u2(a); endmodule\n";
+    let mut g = gen_src(src);
+    let u2 = g.inst("top.u2");
+    let base = g.design.take().unwrap();
+    let run = |edit: &dyn Fn(&mut svsim_elab::Driver)| {
+        let mut e = base.clone();
+        e.drivers
+            .drivers
+            .iter_mut()
+            .filter(|d| d.inst == u2 && matches!(d.kind, svsim_elab::DriverKind::ContAssign(_)))
+            .for_each(edit);
+        let mut ds = svsim_common::diag::DiagSink::new();
+        let mut names = g.interner.clone();
+        let r = svsim_mirgen::design::generate_instances(&e, &mut names, &mut ds);
+        let codes: Vec<_> = ds.into_sorted().iter().map(|d| d.code.unwrap().0).collect();
+        assert_eq!(r.is_none(), !codes.is_empty());
+        codes
+    };
+    assert!(run(&|_| ()).is_empty());
+    // 何も書かない (`Discard`) と、要素の決まらない (`Keep`) インスタンス。
+    assert_eq!(run(&|d| d.bits = d.bits.map(|_| (0, 0))), ["EL0408"]);
+    assert_eq!(run(&|d| d.elem = None), ["EL0408"]);
+}
