@@ -119,7 +119,7 @@
 | M2-T16a | `%v` の書式化、遅延の選択、`inout` の既定値の検査 | implementer | done |
 | M2-T14b-2 | mirgen のスイッチ網の構築。T11b と T14b-1 の後 | implementer | done |
 | M2-T14b-2 レビュー | スイッチ網の構築のコードレビュー | code-reviewer | doing |
-| M2-T14b-1-fix | レビューの minor: force の印付けの二次 (単位ごとに 1 回)、連結の中の暗黙のネット (§6.10)、乱数の照合をテストに。T14b-2 の後 | implementer | todo |
+| M2-T14b-1-fix | レビューの minor: force の印付けの二次 (単位ごとに 1 回)、連結の中の暗黙のネット (§6.10)、乱数の照合をテストに、スカラへのビット選択の誤り (§11.5.1) | implementer | doing |
 | M2-T14a-slot レビュー | T14a-fix・T12-fix・T14a-slot のコードレビュー | code-reviewer | done |
 | M2-T11c | gate_sens・gate_strength_sens を (信号, ビット範囲) 単位にする (性能)。T14b-2 と T11b-fix の後、**M2a の受け入れの前** | implementer | todo |
 | M2-T20b | VCS 確認集に V-122〜V-131 を足す | test-planner | todo |
