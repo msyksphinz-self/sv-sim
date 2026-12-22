@@ -5,11 +5,11 @@
 //! `Clone` で複製できる (M4 のスナップショット)。
 
 use svsim_common::define_index;
-use svsim_mir::{BlockId, CodeRef, InstId, ProcId, ProcInstId, SignalId};
+use svsim_mir::{BlockId, CodeRef, InstId, ProcId, ProcInstId, SignalId, Terminator};
 
-use crate::ctx::{RtCtx, RuntimeError, ValueRef};
+use crate::codes;
+use crate::ctx::{CtxMode, RtCtx, RuntimeError, ValueRef};
 use crate::frame::FrameRef;
-use crate::net::not_implemented;
 
 define_index! {
     /// スレッドの ID。`Done` で返した ID は LIFO で再利用する (決定的。plan.md §6.3)。
@@ -56,25 +56,172 @@ pub struct Thread {
     pub detached: bool,
 }
 
-/// [`RtCtx::spawn_detached`] の中身。**M2-T10 はシグネチャだけを確定させた。中身は M2-T12。**
-///
-/// `Thread { parent: None, detached: true, .. }` を作り、`init` を子の automatic 変数の先頭から順にコピーして、
-/// `SchedState::enqueue` で Active の末尾に入れる。
-pub(crate) fn spawn_detached(
-    _cx: &mut RtCtx<'_>,
-    _inst: InstId,
-    _proc: ProcId,
-    _init: &[ValueRef<'_>],
-) -> Result<ThreadId, RuntimeError> {
-    Err(not_implemented("detached threads (M2-T12)"))
+/// 切り離したスレッドを作る (まだどこにも予約しない)。automatic 変数は初期値。
+fn new_detached(cx: &mut RtCtx<'_>, inst: InstId, proc: ProcId) -> Result<ThreadId, RuntimeError> {
+    if cx.mode == CtxMode::Postponed {
+        return Err(RuntimeError::Other {
+            code: codes::RT0031,
+            message: "starting a thread in the Postponed region is not allowed (4.4.2.9)".into(),
+        });
+    }
+    let body = &cx.design.procs[proc].body;
+    let frame = cx.frames.alloc(&body.frame, FrameRef::NONE)?;
+    cx.frames.init_autos(frame, &body.autos);
+    Ok(cx.sched.alloc_thread(Thread {
+        stack: vec![Activation {
+            code: CodeRef::Proc(proc),
+            inst,
+            frame,
+            resume: body.entry,
+            call_block: None,
+        }],
+        parent: None,
+        join_pending: 0,
+        registered: Vec::new(),
+        permanent: false,
+        proc_inst: None,
+        detached: true,
+    }))
 }
 
-/// [`RtCtx::kill_thread`] の中身。**M2-T10 はシグネチャだけを確定させた。中身は M2-T12。**
+/// 新しいスレッドを Active の末尾に入れる。初期化の最中は時刻 0 のスロットに予約する。
+fn start(cx: &mut RtCtx<'_>, th: ThreadId) {
+    if cx.mode == CtxMode::Init {
+        cx.sched.schedule_thread_at(th, 0);
+    } else {
+        cx.sched.enqueue(th);
+    }
+}
+
+/// [`RtCtx::spawn_detached`] の中身 (§9.4.5、M2 plan §5.3)。
 ///
-/// Active・Inactive・未来のスロットの要素と待ち合わせは、`SchedState::finish_thread` が世代を進めることで
-/// 無効になる (m-11。要素を探して消さなくてよい)。
-pub(crate) fn kill_thread(_cx: &mut RtCtx<'_>, _th: ThreadId) -> Result<(), RuntimeError> {
-    Err(not_implemented("killing threads (M2-T12)"))
+/// `init` の `k` 番目を子の `k` 番目の automatic 変数に写す (2 値の変数には X/Z が 0 で入る。§6.11.2)。
+/// 数・幅が合わない、または配列の変数なら `RT0030` (スレッドは作らない)。
+pub(crate) fn spawn_detached(
+    cx: &mut RtCtx<'_>,
+    inst: InstId,
+    proc: ProcId,
+    init: &[ValueRef<'_>],
+) -> Result<ThreadId, RuntimeError> {
+    let autos = &cx.design.procs[proc].body.autos;
+    let fits = init.len() <= autos.len()
+        && autos.iter().zip(init).all(|(a, v)| {
+            a.array.is_none()
+                && (a.ty == v.ty || (a.ty.width().is_some() && a.ty.width() == v.ty.width()))
+        });
+    if !fits {
+        return Err(RuntimeError::Other {
+            code: codes::RT0030,
+            message: format!(
+                "malformed MIR: arguments of detached thread proc{} do not match its variables",
+                proc.as_u32()
+            ),
+        });
+    }
+    let th = new_detached(cx, inst, proc)?;
+    let frame = cx.sched.th(th).top().frame;
+    for (a, v) in autos.iter().zip(init) {
+        let dst = cx.frames.words_mut(frame, a.off, a.ty.storage_words());
+        match (a.ty.is_four_state(), v.logic()) {
+            // 4 値 → 2 値。
+            (false, Some(_)) => {
+                let (va, vb) = v.words.split_at(dst.len());
+                for ((d, a), b) in dst.iter_mut().zip(va).zip(vb) {
+                    *d = a & !b;
+                }
+            }
+            // 同じ形か、2 値 → 4 値 (bval は 0)。
+            _ => {
+                let (d, rest) = dst.split_at_mut(v.words.len());
+                d.copy_from_slice(v.words);
+                rest.fill(0);
+            }
+        }
+    }
+    start(cx, th);
+    Ok(th)
+}
+
+/// 切り離したスレッドを、最初の `WaitEvent` で待っている状態で起動する (`force`/`assign` の追従。
+/// M2 plan §5.1)。
+///
+/// Active を経由しないので、起動した直後 (同じプロセスの次の文) の変化も見える。初期化の最中は変化事象が
+/// 無い (R-26) ので、代わりに待ち合わせの次のブロックを時刻 0 に実行する (右辺を評価し直す)。
+/// 本体の入口が `WaitEvent` だけのブロックでなければ、[`spawn_detached`] と同じく入口から実行する。
+pub(crate) fn spawn_waiting(
+    cx: &mut RtCtx<'_>,
+    inst: InstId,
+    proc: ProcId,
+) -> Result<ThreadId, RuntimeError> {
+    let th = new_detached(cx, inst, proc)?;
+    let design = cx.design;
+    let body = &design.procs[proc].body;
+    let entry = &body.blocks[body.entry];
+    let Terminator::WaitEvent { sens, resume } = entry.term else {
+        start(cx, th);
+        return Ok(th);
+    };
+    if !entry.insts.is_empty() {
+        start(cx, th);
+        return Ok(th);
+    }
+    cx.sched.th_mut(th).top_mut().resume = resume;
+    if cx.mode == CtxMode::Init {
+        start(cx, th);
+    } else {
+        for item in &design.sens[sens].items {
+            let sig = design.slot(inst, item.slot).sig;
+            cx.sched.register_wait(th, sig, item.edge);
+        }
+    }
+    Ok(th)
+}
+
+/// [`RtCtx::kill_thread`] の中身 (M2 plan §5.2)。
+///
+/// - 終えるのは `th` と fork の子孫。切り離したスレッドは親を持たないので残る (m-10 (b))。
+/// - Active・Inactive・未来のスロットの要素と待ち合わせは、`SchedState::finish_thread` が世代を進めることで
+///   無効になる (m-11)。予約済みの NBA は文の効果として残る (plan §5.2、[要VCS確認 V-96])。
+/// - `th` の親の `join_pending` は減る (0 になれば親が動き出す)。
+/// - 実行中のスレッドはフレームを使っているので、その場では終えずに印だけを付ける
+///   ([`RtCtx::current_killed`])。backend が `Suspend::Done` を返したときに終わる。
+/// - 生きていない `th` には何もしない。
+pub(crate) fn kill_thread(cx: &mut RtCtx<'_>, th: ThreadId) -> Result<(), RuntimeError> {
+    let sched = &mut *cx.sched;
+    if sched.thread(th).is_none() {
+        return Ok(());
+    }
+    // 再帰でなく作業リストで子孫を集める (R-7)。
+    let mut victims = vec![th];
+    let mut next = 0;
+    while let Some(&p) = victims.get(next) {
+        next += 1;
+        // 子のいないスレッド (`join_pending` = 0) では表を見ない。
+        if sched.th(p).join_pending > 0 {
+            victims.extend(
+                sched
+                    .threads
+                    .iter_enumerated()
+                    .filter(|(_, t)| t.as_ref().is_some_and(|t| t.parent == Some(p)))
+                    .map(|(c, _)| c),
+            );
+        }
+    }
+    // 子孫の親も一緒に終わるので、起こさないように先に切り離す。
+    for &v in &victims[1..] {
+        sched.th_mut(v).parent = None;
+    }
+    for &v in &victims {
+        sched.th_mut(v).join_pending = 0;
+    }
+    for &v in victims.iter().rev() {
+        if v == sched.current {
+            sched.doomed = v;
+        } else {
+            sched.finish_thread(v, cx.frames);
+        }
+    }
+    Ok(())
 }
 
 impl Thread {
@@ -109,7 +256,6 @@ impl Thread {
 mod tests {
     use super::*;
     use svsim_common::Idx;
-    use svsim_mir::ProcId;
 
     #[test]
     fn call_depth_excludes_base() {

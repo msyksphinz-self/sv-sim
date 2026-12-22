@@ -1,40 +1,139 @@
 //! 上書き (`force`/`release`、手続きの `assign`/`deassign`。IEEE 1800-2023 §10.6 (記憶)、
-//! `docs/milestones/M2/plan.md` §5.1)。
-//!
-//! **M2-T10 は入口のシグネチャだけを確定させた。中身は M2-T12 が書く** (plan M2 §13.2)。
+//! `docs/milestones/M2/plan.md` §5.1、M2-T12)。
 //!
 //! # 呼ばれる場所
 //! | 入口 | 呼ぶ側 |
 //! |---|---|
 //! | `force`/`release`/`proc_assign`/`deassign`/`override_write` | `RtCtx` の同名のメソッド (interp の命令) |
-//! | `store` | `StoreKind::Overridable` の信号への全部の書き込み: `RtCtx::store` (手続きの代入・NBA の反映・直接の連続代入) と、ネットの解決の結果の書き込み (`net::resolve` の commit) |
+//! | `store` | `StoreKind::Overridable` の信号への全部の書き込み: `RtCtx::store` (手続きの代入・NBA の反映・直接の連続代入) と、ネットの解決の結果の書き込み (`net::resolve` の `write_members`) |
 //! | `strength_at` | `RtCtx::strength_of` (`Overridable` の信号だけ) |
 //!
-//! # T12 への申し送り
-//! - `store` は、上書き中のビットを除いて `RtCtx::write_signal` で書く (`write_signal` は `StoreKind` を
-//!   見ずに書き、変化の検出・VCD の記録・読み手の起動をする)。上書きの値そのものも `write_signal` で書く。
-//! - ネットの `release` は `crate::net::resolve::refresh_signal_range` で、解除したビットの単位の値を
-//!   ネットの格納に書き直す (強度の面を持つ単位はその面から、`Res4` の単位はドライバの枠から)。強度の面と
-//!   遅延の予約 (`PendingKey::Unit`) は上書きの間もドライバの解決の値のまま進む。
-//! - 追従のスレッドは `crate::thread::spawn_detached` / `crate::thread::kill_thread` で起動・終了する。
+//! # 状態
+//! 信号ごとに 2 つの層を持つ ([`OverrideState`])。優先は `force` > `assign` > 普通の書き込み。
+//! - `force` の層: ビットの範囲ごとの持ち主 `(InstId, OverrideSiteId)` (R-8)。値は信号の格納そのもの。
+//! - `assign` の層: 変数全体の持ち主と値。`force` の間は格納に見えないので、値を別に持つ
+//!   (`release` で `assign` の値に戻る。[要VCS確認 V-91])。
+//!
+//! # 追従 (`ProcKind::Override`)
+//! 持ち主 1 つに追従のスレッドは高々 1 つ ([`OverrideTable::follower`])。連結の左辺の一部だけが別の
+//! `force` に置き換わることがあるので、スレッドは持ち主が最後のビットを失ったときに終える。同じ位置を
+//! もう一度実行したら作り直す。
+//!
+//! 追従のスレッドは Active に入れず、**その場で右辺の待ち合わせに登録する**: 同じプロセスが
+//! `force w = b; b = 1;` と中断せずに続けたときの `b` の変化を落とさないため (Active から取り出されて
+//! 初めて待つのでは遅い。`--sched-order` にもよらない)。
+//!
+//! # `release` の後の値 (§10.6.2、[要VCS確認 V-91])
+//! `assign` が有効ならその値、単位で管理するビット (ネットと、連続のドライバを持つ変数。m-21) は
+//! ドライバの解決の値、ほかの変数は今の値のまま。上書きされていなかったビットには何もしない。
 
 use std::collections::BTreeMap;
 
-use svsim_logic::strength::SVal;
-use svsim_mir::{InstId, OverrideSiteId, SignalId};
+use svsim_common::WordOffset;
+use svsim_logic::ops::select::{Index, index_value, index_value2};
+use svsim_logic::strength::{DriveStrength, SVal};
+use svsim_logic::{BitRef, LogicRef, words_for};
+use svsim_mir::{
+    BitSel, ConstRef, InstId, MirDesign, Operand, OverrideKind, OverrideSite, OverrideSiteId,
+    SignalId, VType,
+};
 
-use crate::ctx::{ResolvedPlace, RtCtx, RuntimeError, ValueRef};
-use crate::net::not_implemented;
+use crate::ctx::{CtxMode, ResolvedPlace, RtCtx, RuntimeError, ValueRef, get_bits};
+use crate::net::resolve::{patch_planar, refresh_signal_range};
+use crate::net::{read_bits, value_offset};
+use crate::sched::NetWatch;
+use crate::thread::{ThreadId, kill_thread, spawn_waiting};
 
-/// 信号 1 個の上書きの状態 (ビットごとの持ち主 `(InstId, OverrideSiteId)` と種類、追従のスレッド。R-8)。
-/// 欄は M2-T12 が足す。
+/// 上書きの持ち主: `force`/`assign` の文の位置と、それを実行したインスタンス (R-8)。
+pub type OverrideOwner = (InstId, OverrideSiteId);
+
+/// `force` されているビットの範囲 1 つ。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ForcedRange {
+    /// 値 (配列のネットなら要素) の先頭のワードオフセット。
+    pub off: WordOffset,
+    /// 先頭のビット。
+    pub lo: u32,
+    /// 末尾の次のビット (整数でない値は `[0, 1)` で全体を表す)。
+    pub hi: u32,
+    /// 持ち主。
+    pub owner: OverrideOwner,
+}
+
+/// 有効な手続きの `assign` (変数全体)。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct AssignState {
+    /// 持ち主。
+    pub owner: OverrideOwner,
+    /// 値 (信号の型のワード列)。
+    pub words: Vec<u64>,
+}
+
+/// 信号 1 個の上書きの状態。
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct OverrideState {}
+pub struct OverrideState {
+    /// `(off, lo)` の昇順で重ならない。
+    forces: Vec<ForcedRange>,
+    assign: Option<AssignState>,
+}
+
+impl OverrideState {
+    /// `force` されている範囲 (`(off, lo)` の昇順)。
+    pub fn forces(&self) -> &[ForcedRange] {
+        &self.forces
+    }
+
+    /// 有効な手続きの `assign`。
+    pub fn assign(&self) -> Option<&AssignState> {
+        self.assign.as_ref()
+    }
+
+    /// 値 `off` の `[lo, hi)` に掛かる `force` の範囲 (`[lo, hi)` に切り詰めたもの。昇順)。
+    fn forced_in(
+        &self,
+        off: WordOffset,
+        lo: u32,
+        hi: u32,
+    ) -> impl Iterator<Item = (u32, u32, OverrideOwner)> + '_ {
+        self.forces
+            .iter()
+            .filter(move |r| r.off == off && r.lo < hi && lo < r.hi)
+            .map(move |r| (r.lo.max(lo), r.hi.min(hi), r.owner))
+    }
+
+    /// 値 `off` の `[lo, hi)` のうち `force` されていない範囲 (昇順)。
+    fn unforced_in(&self, off: WordOffset, lo: u32, hi: u32) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        let mut at = lo;
+        for (a, b, _) in self.forced_in(off, lo, hi) {
+            if at < a {
+                out.push((at, a));
+            }
+            at = b;
+        }
+        if at < hi {
+            out.push((at, hi));
+        }
+        out
+    }
+}
+
+/// 持ち主 1 つの状態。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct OwnerState {
+    /// 持っている量 (`force` のビット数か、`assign` の変数の数)。0 になったら終わり。
+    held: u64,
+    /// 追従のスレッド (右辺が信号を読まなければ `None`。m-18)。
+    follower: Option<ThreadId>,
+}
 
 /// 上書きの表 (`SchedState` の一部。plan M2 §5.1)。`BTreeMap` なので反復順は決定的。
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct OverrideTable {
+    /// 上書き中の信号だけを持つ。
     states: BTreeMap<SignalId, OverrideState>,
+    /// 有効な持ち主だけを持つ。
+    owners: BTreeMap<OverrideOwner, OwnerState>,
 }
 
 impl OverrideTable {
@@ -43,81 +142,627 @@ impl OverrideTable {
         self.states.is_empty()
     }
 
+    /// 信号の状態 (上書き中でなければ `None`)。
+    pub fn get(&self, sig: SignalId) -> Option<&OverrideState> {
+        self.states.get(&sig)
+    }
+
+    /// 持ち主の追従のスレッド。
+    pub fn follower(&self, owner: OverrideOwner) -> Option<ThreadId> {
+        self.owners.get(&owner).and_then(|o| o.follower)
+    }
+
     /// 内容ハッシュ (`SchedState::content_hash`、m-17) に入れるワード列を `out` に足す。
-    /// M2-T12 は `OverrideState` の欄もここで足す。
     pub(crate) fn digest(&self, out: &mut Vec<u64>) {
-        for s in self.states.keys() {
-            out.push(u64::from(s.as_u32()));
+        let owner = |o: OverrideOwner| [u64::from(o.0.as_u32()), u64::from(o.1.as_u32())];
+        for (s, st) in &self.states {
+            out.extend([u64::from(s.as_u32()), st.forces.len() as u64]);
+            for r in &st.forces {
+                out.extend([r.off.0, r.lo, r.hi].map(u64::from));
+                out.extend(owner(r.owner));
+            }
+            out.push(st.assign.as_ref().map_or(0, |a| a.words.len() as u64));
+            if let Some(a) = &st.assign {
+                out.extend(owner(a.owner));
+                out.extend(&a.words);
+            }
+        }
+        out.push(u64::MAX);
+        for (&o, st) in &self.owners {
+            out.extend(owner(o));
+            out.extend([
+                st.held,
+                st.follower.map_or(u64::MAX, |t| u64::from(t.as_u32())),
+            ]);
+        }
+    }
+
+    /// 持ち主の量を `n` 減らし、0 になったら `gone` に足す。
+    fn give_up(&mut self, owner: OverrideOwner, n: u64, gone: &mut Vec<OverrideOwner>) {
+        let st = self.owners.entry(owner).or_default();
+        debug_assert!(st.held >= n);
+        st.held -= n;
+        if st.held == 0 {
+            gone.push(owner);
+        }
+    }
+
+    /// 上書きの無くなった信号を表から外す。
+    fn drop_if_empty(&mut self, sig: SignalId) {
+        if self
+            .states
+            .get(&sig)
+            .is_some_and(|s| s.forces.is_empty() && s.assign.is_none())
+        {
+            self.states.remove(&sig);
+        }
+    }
+
+    /// 対象の範囲の `force` を外し、実際に外した範囲を返す。
+    fn unforce(&mut self, t: &Target, gone: &mut Vec<OverrideOwner>) -> Vec<(u32, u32)> {
+        let Some(st) = self.states.get_mut(&t.sig) else {
+            return Vec::new();
+        };
+        let hit: Vec<_> = st.forced_in(t.off, t.lo, t.hi).collect();
+        if hit.is_empty() {
+            return Vec::new();
+        }
+        let mut rest = Vec::with_capacity(st.forces.len() + 1);
+        for r in st.forces.drain(..) {
+            if r.off != t.off || r.hi <= t.lo || t.hi <= r.lo {
+                rest.push(r);
+                continue;
+            }
+            if r.lo < t.lo {
+                rest.push(ForcedRange { hi: t.lo, ..r });
+            }
+            if t.hi < r.hi {
+                rest.push(ForcedRange { lo: t.hi, ..r });
+            }
+        }
+        st.forces = rest;
+        self.drop_if_empty(t.sig);
+        hit.into_iter()
+            .map(|(a, b, owner)| {
+                self.give_up(owner, u64::from(b - a), gone);
+                (a, b)
+            })
+            .collect()
+    }
+
+    /// 対象の範囲を `owner` の `force` にする (前の `force` は外してあること)。
+    fn add_force(&mut self, t: &Target, owner: OverrideOwner) {
+        let v = &mut self.states.entry(t.sig).or_default().forces;
+        let i = v.partition_point(|r| (r.off.0, r.lo) < (t.off.0, t.lo));
+        v.insert(
+            i,
+            ForcedRange {
+                off: t.off,
+                lo: t.lo,
+                hi: t.hi,
+                owner,
+            },
+        );
+        self.owners.entry(owner).or_default().held += u64::from(t.hi - t.lo);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 対象
+// ---------------------------------------------------------------------------------------------
+
+/// インスタンスで解決した上書きの対象 1 つ (信号の範囲の外は切り詰めてある)。
+#[derive(Clone, Copy, Debug)]
+struct Target {
+    sig: SignalId,
+    /// 配列のネットなら要素の通し番号。
+    elem: Option<u64>,
+    off: WordOffset,
+    /// ビットの範囲 `[lo, hi)`。整数でない値は `[0, 1)`。
+    lo: u32,
+    hi: u32,
+    /// `lo` に当たる右辺のビット。
+    src_lo: u32,
+}
+
+/// 定数の添字の値 (X/Z を含むなら `None`)。
+fn const_index(design: &MirDesign, c: ConstRef) -> Option<i64> {
+    let words = design.consts.words(c);
+    let VType::Int {
+        width,
+        signed,
+        four_state,
+    } = design.consts.ty(c)
+    else {
+        return None;
+    };
+    let i = if four_state {
+        index_value(LogicRef::from_planar(width, words), signed)
+    } else {
+        index_value2(BitRef::new(width, words), signed)
+    };
+    match i {
+        Index::Value(v) => Some(v),
+        Index::Unknown => None,
+    }
+}
+
+/// 位置 `site` の情報。
+fn site_info(design: &MirDesign, inst: InstId, site: OverrideSiteId) -> &OverrideSite {
+    &design.specs[design.insts[inst].spec].overrides[site]
+}
+
+/// 位置の対象をインスタンス `inst` で解決する (宣言の順)。範囲外の要素・ビットは対象にしない (§11.5.1)。
+fn targets(design: &MirDesign, inst: InstId, site: &OverrideSite) -> Vec<Target> {
+    let mut out = Vec::with_capacity(site.targets.len());
+    // 連結の左辺は先頭が最上位なので、後ろから右辺のビットを数える (§11.4.12)。
+    let mut src_at = 0u32;
+    for t in site.targets.iter().rev() {
+        let slot = design.slot(inst, t.slot);
+        let info = &design.signals[slot.sig];
+        let fw = info.ty.width().unwrap_or(1);
+        let (lo, w) = match t.sel.bits {
+            BitSel::Const { lo, width } => (lo, width),
+            // 動的な選択は検証器が拒否する。
+            BitSel::All | BitSel::Dyn { .. } => (0, fw),
+        };
+        let base = src_at;
+        src_at += w;
+        let (elem, off) = match (&info.storage.array, t.sel.elem) {
+            (Some(a), Some(r)) => {
+                let idx: Option<Vec<i64>> = r
+                    .get(&site.args)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|o| match o {
+                        Operand::Const(c) => const_index(design, *c),
+                        _ => None,
+                    })
+                    .collect();
+                let Some(lin) = idx.and_then(|i| a.linear_index(&i)) else {
+                    continue;
+                };
+                let Some(off) = a.elem_offset_linear(slot.off, lin) else {
+                    continue;
+                };
+                (Some(lin), off)
+            }
+            _ => (None, slot.off),
+        };
+        let (s, e) = (lo.max(0), lo.saturating_add(i64::from(w)).min(fw.into()));
+        if s >= e {
+            continue;
+        }
+        out.push(Target {
+            sig: slot.sig,
+            elem,
+            off,
+            lo: s as u32,
+            hi: e as u32,
+            src_lo: base + (s - lo) as u32,
+        });
+    }
+    out.reverse();
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// 値の書き込み
+// ---------------------------------------------------------------------------------------------
+
+/// 整数の値 `src` のビット `[lo, lo + w)` をプレーン分離の 4 値にする (2 値の bval は 0)。
+fn take(src: ValueRef<'_>, lo: u32, w: u32) -> Vec<u64> {
+    let snw = words_for(src.ty.width().unwrap_or(64)).min(src.words.len());
+    let (a, b) = src.words.split_at(snw);
+    let nw = words_for(w);
+    let mut out = vec![0u64; 2 * nw];
+    for i in 0..nw {
+        let at = 64 * i as u32;
+        let n = (w - at).min(64);
+        out[i] = get_bits(a, lo + at, n);
+        out[nw + i] = get_bits(b, lo + at, n);
+    }
+    out
+}
+
+/// 信号の値 `(sig, off)` の `ranges` (昇順) に `src` を書く。`src` のビット `src_lo` が信号のビット `lo` に
+/// 当たる。変化の通知は 1 回にまとめる (間の書かないビットは今の値のまま)。
+fn write_ranges(
+    cx: &mut RtCtx<'_>,
+    (sig, off): (SignalId, WordOffset),
+    lo: u32,
+    src: ValueRef<'_>,
+    src_lo: u32,
+    ranges: &[(u32, u32)],
+) {
+    let (Some(&(s, _)), Some(&(_, e))) = (ranges.first(), ranges.last()) else {
+        return;
+    };
+    let ty = cx.design.signals[sig].ty;
+    let place = ResolvedPlace {
+        sig,
+        off,
+        bit_lo: s,
+        width: e - s,
+    };
+    if !ty.is_int() {
+        return cx.write_signal(place, src);
+    }
+    let w = e - s;
+    let buf = if let [_] = ranges {
+        take(src, src_lo + (s - lo), w)
+    } else {
+        let cur = ValueRef::new(ty, cx.arena.slice(off, ty.storage_words()));
+        let mut buf = take(cur, s, w);
+        for &(a, b) in ranges {
+            patch_planar(
+                &mut buf,
+                w,
+                a - s,
+                b - a,
+                &take(src, src_lo + (a - lo), b - a),
+            );
+        }
+        buf
+    };
+    cx.write_signal(place, ValueRef::new(VType::int(w, false, true), &buf));
+}
+
+/// 右辺のうち対象 `t` (変数全体) に当たる値を、信号の型のワード列にする (§6.11.2: 2 値には X/Z が 0 で入る)。
+fn assign_words(ty: VType, src: ValueRef<'_>, t: &Target) -> Vec<u64> {
+    let VType::Int {
+        width, four_state, ..
+    } = ty
+    else {
+        return src.words.to_vec();
+    };
+    let mut v = take(src, t.src_lo, width);
+    if !four_state {
+        let (a, b) = v.split_at_mut(words_for(width));
+        for (a, b) in a.iter_mut().zip(b) {
+            *a &= !*b;
+        }
+        v.truncate(words_for(width));
+    }
+    v
+}
+
+/// 上書きの開始・終了で強度が変わりうる (4 値が同じでも。We1 のネットを 1 に `force` すると St1) ので、
+/// 強度付きで読むゲートを起こす (R-2)。
+fn notify_strength(cx: &mut RtCtx<'_>, sig: SignalId) {
+    if cx.mode == CtxMode::Normal && cx.sched.net_watch(sig).contains(NetWatch::STRENGTH) {
+        for &g in cx.design.nets.gate_strength_sens.get(sig) {
+            cx.sched.enqueue_gate(g);
         }
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// 文
+// ---------------------------------------------------------------------------------------------
+
+/// Postponed 領域では上書きを変えられない (§4.4.2.9、N-7)。
+fn check_mode(
+    cx: &RtCtx<'_>,
+    inst: InstId,
+    site: OverrideSiteId,
+) -> Result<Vec<Target>, RuntimeError> {
+    let info = site_info(cx.design, inst, site);
+    if cx.mode == CtxMode::Postponed {
+        let sig = cx.design.slot(inst, info.targets[0].slot).sig;
+        return Err(RuntimeError::PostponedStore { sig });
+    }
+    Ok(targets(cx.design, inst, info))
+}
+
+/// 何も持たなくなった持ち主を表から外し、追従のスレッドを終える。
+fn retire(cx: &mut RtCtx<'_>, gone: Vec<OverrideOwner>) -> Result<(), RuntimeError> {
+    for o in gone {
+        let table = &mut cx.sched.overrides.owners;
+        // 同じ文がすぐに取り直していれば残す。
+        if table.get(&o).is_some_and(|s| s.held == 0)
+            && let Some(OwnerState {
+                follower: Some(th), ..
+            }) = table.remove(&o)
+        {
+            kill_thread(cx, th)?;
+        }
+    }
+    Ok(())
+}
+
+/// 前の実行の追従のスレッドを終える (同じ位置の再実行)。
+fn stop_follower(cx: &mut RtCtx<'_>, owner: OverrideOwner) -> Result<(), RuntimeError> {
+    let st = cx.sched.overrides.owners.get_mut(&owner);
+    match st.and_then(|s| s.follower.take()) {
+        Some(th) => kill_thread(cx, th),
+        None => Ok(()),
+    }
+}
+
+/// 右辺の追従を始める (値を書いた後に呼ぶ。`force a = ~a;` が自分の書き込みで起きないため)。
+fn start_follower(cx: &mut RtCtx<'_>, owner: OverrideOwner) -> Result<(), RuntimeError> {
+    let Some(body) = site_info(cx.design, owner.0, owner.1).body else {
+        return Ok(()); // 右辺が信号を読まない (m-18)
+    };
+    if cx.sched.overrides.owners.contains_key(&owner) {
+        let th = spawn_waiting(cx, owner.0, body)?;
+        cx.sched.overrides.owners.entry(owner).or_default().follower = Some(th);
+    }
+    Ok(())
+}
+
 /// `force` (§10.6.2): `inst` の位置 `site` の対象を `src` で上書きする。
 pub(crate) fn force(
-    _cx: &mut RtCtx<'_>,
-    _inst: InstId,
-    _site: OverrideSiteId,
-    _src: ValueRef<'_>,
+    cx: &mut RtCtx<'_>,
+    inst: InstId,
+    site: OverrideSiteId,
+    src: ValueRef<'_>,
 ) -> Result<(), RuntimeError> {
-    Err(not_implemented("force (M2-T12)"))
+    let ts = check_mode(cx, inst, site)?;
+    let owner = (inst, site);
+    stop_follower(cx, owner)?;
+    let mut gone = Vec::new();
+    for t in &ts {
+        cx.sched.overrides.unforce(t, &mut gone);
+        cx.sched.overrides.add_force(t, owner);
+    }
+    retire(cx, gone)?;
+    for t in &ts {
+        write_ranges(cx, (t.sig, t.off), t.lo, src, t.src_lo, &[(t.lo, t.hi)]);
+        notify_strength(cx, t.sig);
+    }
+    start_follower(cx, owner)
 }
 
-/// `release` (§10.6.2)。
+/// `release` (§10.6.2)。戻る値はモジュールの doc。
 pub(crate) fn release(
-    _cx: &mut RtCtx<'_>,
-    _inst: InstId,
-    _site: OverrideSiteId,
+    cx: &mut RtCtx<'_>,
+    inst: InstId,
+    site: OverrideSiteId,
 ) -> Result<(), RuntimeError> {
-    Err(not_implemented("release (M2-T12)"))
+    let ts = check_mode(cx, inst, site)?;
+    let mut gone = Vec::new();
+    let freed: Vec<_> = ts
+        .iter()
+        .map(|t| cx.sched.overrides.unforce(t, &mut gone))
+        .collect();
+    retire(cx, gone)?;
+    for (t, ranges) in ts.iter().zip(freed) {
+        if ranges.is_empty() {
+            continue;
+        }
+        let assigned = cx.sched.overrides.get(t.sig).and_then(|s| s.assign.clone());
+        if let Some(a) = assigned {
+            let v = ValueRef::new(cx.design.signals[t.sig].ty, &a.words);
+            write_ranges(cx, (t.sig, t.off), 0, v, 0, &ranges);
+        } else {
+            // 単位で管理しないビット (手続きだけが書く変数) では何もしない = 値を保つ。
+            for (a, b) in ranges {
+                refresh_signal_range(cx, t.sig, t.elem, a, b - a)?;
+            }
+        }
+        notify_strength(cx, t.sig);
+    }
+    Ok(())
 }
 
-/// 手続きの `assign` (§10.6.1)。
+/// `assign` の層の値 `words` を格納に書く (`force` されているビットを除く)。
+fn write_assigned(cx: &mut RtCtx<'_>, t: &Target, words: &[u64]) {
+    let Some(st) = cx.sched.overrides.get(t.sig) else {
+        return;
+    };
+    let ranges = st.unforced_in(t.off, t.lo, t.hi);
+    let v = ValueRef::new(cx.design.signals[t.sig].ty, words);
+    write_ranges(cx, (t.sig, t.off), 0, v, 0, &ranges);
+}
+
+/// 手続きの `assign` (§10.6.1)。`force` 中の変数では値だけを覚え、`release` で見えるようになる。
 pub(crate) fn proc_assign(
-    _cx: &mut RtCtx<'_>,
-    _inst: InstId,
-    _site: OverrideSiteId,
-    _src: ValueRef<'_>,
+    cx: &mut RtCtx<'_>,
+    inst: InstId,
+    site: OverrideSiteId,
+    src: ValueRef<'_>,
 ) -> Result<(), RuntimeError> {
-    Err(not_implemented("procedural assign (M2-T12)"))
+    let ts = check_mode(cx, inst, site)?;
+    let owner = (inst, site);
+    stop_follower(cx, owner)?;
+    let mut gone = Vec::new();
+    let mut values = Vec::with_capacity(ts.len());
+    for t in &ts {
+        let words = assign_words(cx.design.signals[t.sig].ty, src, t);
+        let table = &mut cx.sched.overrides;
+        let st = table.states.entry(t.sig).or_default();
+        let old = st.assign.replace(AssignState {
+            owner,
+            words: words.clone(),
+        });
+        if let Some(old) = old {
+            table.give_up(old.owner, 1, &mut gone);
+        }
+        table.owners.entry(owner).or_default().held += 1;
+        values.push(words);
+    }
+    retire(cx, gone)?;
+    for (t, words) in ts.iter().zip(&values) {
+        write_assigned(cx, t, words);
+    }
+    start_follower(cx, owner)
 }
 
-/// `deassign` (§10.6.1)。
+/// `deassign` (§10.6.1)。変数は値を保つ。
 pub(crate) fn deassign(
-    _cx: &mut RtCtx<'_>,
-    _inst: InstId,
-    _site: OverrideSiteId,
+    cx: &mut RtCtx<'_>,
+    inst: InstId,
+    site: OverrideSiteId,
 ) -> Result<(), RuntimeError> {
-    Err(not_implemented("deassign (M2-T12)"))
+    let mut gone = Vec::new();
+    for t in check_mode(cx, inst, site)? {
+        let table = &mut cx.sched.overrides;
+        let old = table.states.get_mut(&t.sig).and_then(|s| s.assign.take());
+        if let Some(old) = old {
+            table.give_up(old.owner, 1, &mut gone);
+            table.drop_if_empty(t.sig);
+        }
+    }
+    retire(cx, gone)
 }
 
 /// 追従の本体 (`ProcKind::Override`) が、右辺の新しい値 `src` を位置 `site` の対象に書く。
+/// 今もこの位置が持っているビットだけを書く (一部を別の `force` が置き換えていることがある)。
 pub(crate) fn override_write(
-    _cx: &mut RtCtx<'_>,
-    _inst: InstId,
-    _site: OverrideSiteId,
-    _src: ValueRef<'_>,
+    cx: &mut RtCtx<'_>,
+    inst: InstId,
+    site: OverrideSiteId,
+    src: ValueRef<'_>,
 ) -> Result<(), RuntimeError> {
-    Err(not_implemented("override write (M2-T12)"))
+    let owner = (inst, site);
+    let kind = site_info(cx.design, inst, site).kind;
+    for t in check_mode(cx, inst, site)? {
+        let Some(st) = cx.sched.overrides.states.get_mut(&t.sig) else {
+            continue;
+        };
+        match kind {
+            OverrideKind::Force => {
+                let mine: Vec<(u32, u32)> = st
+                    .forced_in(t.off, t.lo, t.hi)
+                    .filter(|r| r.2 == owner)
+                    .map(|(a, b, _)| (a, b))
+                    .collect();
+                write_ranges(cx, (t.sig, t.off), t.lo, src, t.src_lo, &mine);
+            }
+            OverrideKind::Assign => {
+                if let Some(a) = st.assign.as_mut().filter(|a| a.owner == owner) {
+                    let words = assign_words(cx.design.signals[t.sig].ty, src, &t);
+                    a.words.clone_from(&words);
+                    write_assigned(cx, &t, &words);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `StoreKind::Overridable` の信号への書き込み: 上書き中のビットを除いて書く。
-///
-/// T10 の時点では上書きを作れないので、全ビットを書く (M1 と同じ)。
 pub(crate) fn store(
     cx: &mut RtCtx<'_>,
     dst: ResolvedPlace,
     src: ValueRef<'_>,
 ) -> Result<(), RuntimeError> {
-    cx.write_signal(dst, src);
+    let Some(st) = cx.sched.overrides.get(dst.sig) else {
+        cx.write_signal(dst, src);
+        return Ok(());
+    };
+    if st.assign.is_some() {
+        return Ok(()); // 変数全体
+    }
+    let (lo, hi) = match cx.design.signals[dst.sig].ty.width() {
+        Some(fw) => (dst.bit_lo, dst.bit_lo.saturating_add(dst.width).min(fw)),
+        None => (0, 1),
+    };
+    if lo < hi {
+        let ranges = st.unforced_in(dst.off, lo, hi);
+        write_ranges(cx, (dst.sig, dst.off), lo, src, 0, &ranges);
+    }
     Ok(())
 }
 
 /// 上書き中のビットの強度付きの値 (上書き中でなければ `None` = ドライバの解決の値を使う)。
+/// `force` の値は強度 strong (z は HiZ)。
 pub(crate) fn strength_at(
-    _cx: &RtCtx<'_>,
-    _sig: SignalId,
-    _elem: Option<u64>,
-    _bit: u32,
+    cx: &RtCtx<'_>,
+    sig: SignalId,
+    elem: Option<u64>,
+    bit: u32,
 ) -> Option<SVal> {
-    None
+    let st = cx.sched.overrides.get(sig)?;
+    let off = value_offset(cx.design, sig, elem)?;
+    st.forced_in(off, bit, bit + 1).next()?;
+    let v = read_bits(cx.design, cx.arena, sig, elem, bit, 1).bit(0);
+    Some(SVal::from_logic(v, DriveStrength::STRONG))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use svsim_common::Idx;
+    use svsim_mir::{
+        CsrTable, FuncId, GateId, GateInfo, GateKind, LocalSigId, SigPlace, StoreKind,
+    };
+
+    use super::*;
+    use crate::ctx::{Backend, FuncOutcome, Suspend};
+    use crate::frame::FrameRef;
+    use crate::sched::ActiveItem;
+    use crate::sim::{SimOptions, Simulation};
+
+    struct NoBackend;
+    impl Backend for NoBackend {
+        fn run_proc(&mut self, _: ThreadId, _: &mut RtCtx<'_>) -> Suspend {
+            Suspend::Done
+        }
+        fn run_func(
+            &mut self,
+            _: FuncId,
+            _: InstId,
+            _: FrameRef,
+            _: &mut RtCtx<'_>,
+        ) -> Result<FuncOutcome, RuntimeError> {
+            Ok(FuncOutcome::Done)
+        }
+    }
+
+    /// R-2: 4 値の変わらない `force`/`release` でも、強度を読むゲートを起こす (強度は変わりうる)。
+    /// 列に入ることだけを見るので、ゲートの端子の無い (検証器を通らない) 設計を使う。
+    #[test]
+    fn strength_readers_are_woken() {
+        let mut d = crate::net::empty_design();
+        let s0 = SignalId::new(0);
+        d.signals[s0].store = StoreKind::Overridable;
+        let span = d.signals[s0].span;
+        d.nets.gates.push(GateInfo {
+            kind: GateKind::Mos {
+                ctl_high: true,
+                resistive: false,
+            },
+            pins: 0..0,
+            strength: DriveStrength::STRONG,
+            delay: None,
+            inst: InstId::new(0),
+            span,
+        });
+        d.nets.gate_strength_sens =
+            CsrTable::from_lists(&[vec![GateId::new(0)]].into_iter().collect());
+        for spec in d.specs.iter_mut() {
+            spec.overrides.push(OverrideSite {
+                kind: OverrideKind::Force,
+                targets: vec![SigPlace::whole(LocalSigId::new(0))],
+                args: vec![],
+                body: None,
+                sens: None,
+                span,
+            });
+        }
+        let out = Box::new(crate::output::MemorySink::new());
+        let gate = [ActiveItem::Gate(GateId::new(0))];
+        for released in [false, true] {
+            let mut s = Simulation::new(
+                Arc::new(d.clone()),
+                NoBackend,
+                SimOptions::default(),
+                out.clone(),
+            );
+            s.test_init();
+            let (inst, site) = (InstId::new(0), OverrideSiteId::new(0));
+            let x = ValueRef::new(VType::LOGIC1, &[1, 1]); // 今の値と同じ
+            let mut cx = s.test_cx();
+            force(&mut cx, inst, site, x).unwrap();
+            if released {
+                assert_eq!(cx.sched.pop_active(), Some(gate[0]));
+                release(&mut cx, inst, site).unwrap();
+            }
+            assert_eq!(s.sched().active().collect::<Vec<_>>(), gate);
+        }
+    }
 }

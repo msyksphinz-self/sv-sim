@@ -320,6 +320,9 @@ pub struct SchedState {
     pub(crate) fuel: u64,
     /// 実行中のスレッド (無ければ [`ThreadId::NONE`])。
     pub(crate) current: ThreadId,
+    /// 実行中に強制終了されたスレッド (`current` と同じ。無ければ [`ThreadId::NONE`])。backend が
+    /// `Suspend::Done` を返したときに終わる (スロットの境目では必ず `NONE`)。
+    pub(crate) doomed: ThreadId,
     /// 初期化 (§5.5) が済んだか。
     pub(crate) started: bool,
     /// 時刻の溢れの警告を出したか (1 回だけ出す。N-14)。
@@ -367,6 +370,7 @@ impl SchedState {
             comp_reruns: design.nets.comps.iter().map(|_| (0, 0)).collect(),
             fuel,
             current: ThreadId::NONE,
+            doomed: ThreadId::NONE,
             started: false,
             warned_time_overflow: false,
             wake_buf: Vec::new(),
@@ -627,6 +631,9 @@ impl SchedState {
             if !act.frame.is_none() {
                 frames.release(act.frame);
             }
+        }
+        if self.doomed == th {
+            self.doomed = ThreadId::NONE;
         }
         self.gens[th] += 1;
         for &s in &t.registered {

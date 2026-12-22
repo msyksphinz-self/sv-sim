@@ -37,7 +37,7 @@
 use svsim_logic::{Logic, Scratch, words_for};
 use svsim_mir::{
     BlockId, CaseKind, CodeRef, FuncId, InstId, InstLoc, MirDesign, MirScopeId, Operand, Place,
-    SignalId, StrRange, SysArg, SysArgRange, Terminator, VType,
+    SigPlace, SignalId, StrRange, SysArg, SysArgRange, Terminator, VType,
 };
 use svsim_runtime::{
     Activation, Backend, FrameRef, FuncOutcome, RtCtx, RuntimeError, Suspend, SysArgValue, SysOut,
@@ -113,7 +113,7 @@ pub(crate) fn malformed(what: &str) -> RuntimeError {
     }
 }
 
-/// まだ実行できない M2 の MIR の要素 (M2-T3a で定義、M2-T12/T16a で実装。`UN6001`)。
+/// まだ実行できない M2 の MIR の要素 (`%v` の強度付きの引数。M2-T16a で実装。`UN6001`)。
 fn not_yet(what: &str) -> RuntimeError {
     RuntimeError::Other {
         code: codes::UN6001,
@@ -561,16 +561,72 @@ impl Interp {
             }
             Inst::Strobe { func } => cx.strobe(func, act.inst),
             Inst::Monitor { func } => cx.monitor(func, act.inst),
-            Inst::DriveDelayed { .. } => return Err(not_yet("DriveDelayed (M2-T12)")),
+            Inst::DriveDelayed { dst, src, delay } => {
+                self.exec_drive_delayed(cx, act, &dst, &src, &delay)?;
+            }
             Inst::Force { .. }
             | Inst::Release { .. }
             | Inst::ProcAssign { .. }
             | Inst::Deassign { .. }
             | Inst::OverrideWrite { .. } => {
-                return Err(not_yet("force/release/assign/deassign (M2-T12)"));
+                self.exec_override(cx, act, &inst)?;
+                // 追従のスレッドが右辺の関数の中で自分の上書きを外した: フレームはもう使えない。
+                if cx.current_killed() {
+                    return Ok(Some(Suspend::Done));
+                }
             }
         }
         Ok(None)
+    }
+
+    /// 遅延付きの駆動 (§10.3.3、M2 plan §5.4)。遅延の換算は `Terminator::Delay` と同じ (m-9)。
+    #[inline(never)] // 普通の命令の経路を小さく保つ
+    fn exec_drive_delayed(
+        &mut self,
+        cx: &mut RtCtx<'_>,
+        act: &Act,
+        dst: &SigPlace,
+        src: &Operand,
+        delay: &[Option<Operand>; 3],
+    ) -> Result<(), RuntimeError> {
+        let v = self.push_operand(cx, act, src);
+        let mut ticks = [0u64; 3];
+        let mut n = 0;
+        for d in delay.iter().map_while(|d| d.as_ref()) {
+            let dv = self.push_operand(cx, act, d);
+            ticks[n] = delay_ticks(cx.design(), act.code, &self.buf, dv);
+            n += 1;
+        }
+        place::drive_sig(cx, act, dst, v, &mut self.buf, &ticks[..n])
+    }
+
+    /// `force`/`release`/`assign`/`deassign` と追従の書き込み (§10.6、M2 plan §5.1)。
+    #[inline(never)] // 普通の命令の経路を小さく保つ
+    fn exec_override(
+        &mut self,
+        cx: &mut RtCtx<'_>,
+        act: &Act,
+        inst: &svsim_mir::Inst,
+    ) -> Result<(), RuntimeError> {
+        use svsim_mir::Inst;
+        let (site, src) = match inst {
+            Inst::Force { site, src }
+            | Inst::ProcAssign { site, src }
+            | Inst::OverrideWrite { site, src } => (*site, src),
+            Inst::Release { site } => return cx.release(act.inst, *site),
+            Inst::Deassign { site } => return cx.deassign(act.inst, *site),
+            _ => return Err(malformed("not an override instruction")),
+        };
+        let v = self.push_operand(cx, act, src);
+        let val = ValueRef {
+            ty: v.ty,
+            words: &self.buf[v.at..v.at + v.words()],
+        };
+        match inst {
+            Inst::Force { .. } => cx.force(act.inst, site, val),
+            Inst::ProcAssign { .. } => cx.proc_assign(act.inst, site, val),
+            _ => cx.override_write(act.inst, site, val),
+        }
     }
 
     /// 終端命令を評価する (`RtCtx` は読むだけ)。

@@ -10,9 +10,7 @@ use svsim_common::diag::DiagCode;
 pub const RT1001: DiagCode = DiagCode("RT1001");
 
 /// インタプリタがまだ実行できない終端命令・機能。M1-T15b で `Call`/`Return`/`Fork`/`run_func` を
-/// 実装した。M2-T3a から、M2 の MIR の命令 (`DriveDelayed`、`Force`/`Release`/`ProcAssign`/`Deassign`/
-/// `OverrideWrite`。M2-T12 で実装) と `%v` の強度付きの引数 (`SysArg::StrengthOf`。M2-T16a で実装) に使う
-/// (mirgen はまだ作らない)。
+/// 実装した。今は `%v` の強度付きの引数 (`SysArg::StrengthOf`。M2-T16a で実装) だけに使う。
 pub const UN6001: DiagCode = DiagCode("UN6001");
 
 /// この crate の全診断コード。一意性は svsim-driver の単体テストで全 crate の表を集めて検査する (plan.md §2.7)。

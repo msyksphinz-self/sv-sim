@@ -31,6 +31,12 @@ pub const RT0009: DiagCode = DiagCode("RT0009");
 /// 強制終了は M2-T12 が実装するまで。M2-T10 のスタブが返す)。
 pub const RT0010: DiagCode = DiagCode("RT0010");
 
+// ---- M2-T12 (上書き・切り離したスレッド) ----
+/// 切り離したスレッドの引数が本体の automatic 変数と合わない (MIR の不整合。M2 plan §5.3)。
+pub const RT0030: DiagCode = DiagCode("RT0030");
+/// Postponed 領域で切り離したスレッドを起動しようとした (§4.4.2.9、N-7)。
+pub const RT0031: DiagCode = DiagCode("RT0031");
+
 /// (警告) `$readmemh`/`$readmemb` のファイルを開けない。メモリは変えない (§21.4、Q-8 決定)。
 pub const RT0101: DiagCode = DiagCode("RT0101");
 /// (警告) `$readmemh`/`$readmemb` のファイルの書式の誤り・対象がメモリでない等。メモリは変えない (§21.4)。
@@ -57,7 +63,7 @@ pub const UN5001: DiagCode = DiagCode("UN5001");
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
     RT0001, RT0002, RT0003, RT0004, RT0005, RT0006, RT0007, RT0008, RT0009, RT0010, RT0101, RT0102,
-    RT0103, RT0104, RT0105, RT0106, RT0107, RT0108, UN5001,
+    RT0103, RT0104, RT0105, RT0106, RT0107, RT0108, UN5001, RT0030, RT0031,
 ];
 
 #[cfg(test)]

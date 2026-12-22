@@ -660,7 +660,7 @@ impl RtCtx<'_> {
         net::strength_of(self, sig, elem, bit)
     }
 
-    // ---- 上書き (§10.6。中身は M2-T12) ----
+    // ---- 上書き (§10.6。crate::override) ----
 
     /// `force` (§10.6.2): インスタンス `inst` の上書きの位置 `site` の対象を `src` で上書きする
     /// (すぐに効く)。右辺の追従の本体があれば切り離して起動する。
@@ -858,8 +858,9 @@ impl RtCtx<'_> {
         Ok(th)
     }
 
-    /// 切り離したスレッドを起動する (`force` の追従、§9.4.5 の代入内イベントの子。M2 plan §5.1、§5.3。
-    /// 中身は M2-T12)。`init` の値を子の automatic 変数の先頭から順にコピーし、Active の末尾に入れる。
+    /// 切り離したスレッドを起動する (§9.4.5 の代入内イベントの子。M2 plan §5.3)。`init` の値を子の
+    /// automatic 変数の先頭から順にコピーし、Active の末尾に入れる (初期化の最中は時刻 0 に予約する)。
+    /// 親を持たず、`disable` では終わらない。
     pub fn spawn_detached(
         &mut self,
         inst: InstId,
@@ -869,9 +870,24 @@ impl RtCtx<'_> {
         crate::thread::spawn_detached(self, inst, proc, init)
     }
 
-    /// スレッド `th` と、その fork の子孫を強制終了する (M2 plan §5.2。中身は M2-T12)。
+    /// スレッド `th` と、その fork の子孫を強制終了する (M2 plan §5.2)。予約済みの NBA は残る。生きていない
+    /// `th` には何もしない。
+    ///
+    /// 実行中のスレッドが含まれていれば、そのスレッドだけは backend が戻るまで生きている。backend は
+    /// この呼び出し (と `force`/`release`/`proc_assign`/`deassign`。追従のスレッドを終える) の後で
+    /// [`current_killed`](Self::current_killed) を確かめ、真ならすぐに [`Suspend::Done`] を返すこと。
     pub fn kill_thread(&mut self, th: ThreadId) -> Result<(), RuntimeError> {
         crate::thread::kill_thread(self, th)
+    }
+
+    /// スレッド `th` が生きているか (ID は再利用されるので、同じスレッドかどうかは分からない)。
+    pub fn is_alive(&self, th: ThreadId) -> bool {
+        self.sched.thread(th).is_some()
+    }
+
+    /// 実行中のスレッドが強制終了されたか ([`kill_thread`](Self::kill_thread))。
+    pub fn current_killed(&self) -> bool {
+        self.sched.doomed != ThreadId::NONE && self.sched.doomed == self.sched.current
     }
 
     // ---- システムタスク (svsim-runtime::systask に委譲。N-9) ----

@@ -481,6 +481,32 @@ pub fn write_sig(
     }
 }
 
+/// 遅延付きで信号を駆動する (`Inst::DriveDelayed`。§10.3.3、M2 plan §5.4)。書き込み先の評価は [`write_sig`] と
+/// 同じ。`delays` は刻みに換算済みの `[d]`、`[rise, fall]`、`[rise, fall, turnoff]`。
+pub fn drive_sig(
+    cx: &mut RtCtx<'_>,
+    act: &Act,
+    sp: &SigPlace,
+    v: Val,
+    buf: &mut Vec<u64>,
+    delays: &[u64],
+) -> Result<(), RuntimeError> {
+    let loc = resolve_sig(cx, act, sp);
+    let Some((rp, skip)) = resolved_place(&loc) else {
+        return Ok(());
+    };
+    let v = if skip > 0 {
+        drop_low_bits(buf, v, skip)
+    } else {
+        v
+    };
+    let src = ValueRef {
+        ty: v.ty,
+        words: &buf[v.at..v.at + v.words()],
+    };
+    cx.drive_delayed(rp, src, delays)
+}
+
 /// フレームの上の場所 (automatic 変数・一時値) に書く (変化事象を起こさない。plan.md §6.2)。
 pub fn write_frame(cx: &mut RtCtx<'_>, loc: &Loc, v: Val, buf: &[u64]) {
     let Space::Frame(f) = loc.space else {
