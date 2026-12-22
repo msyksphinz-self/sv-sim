@@ -1179,6 +1179,7 @@ fn rail_terminals() {
             expect_msg(&d, N, "opposite value has supply strength");
         }
     }
+    // ゲートの出力の枠はゲートの強度と同じなので、枠の強度だけを見れば足りる (`gate_slot_strength`)。
     // (b) force の対象になりうる電源。
     let mut d = rail_base(ResKind::Supply0).d;
     d.signals[sid(12)].store = StoreKind::Overridable;
@@ -1187,6 +1188,31 @@ fn rail_terminals() {
     let mut d = rail_base(ResKind::Supply0).d;
     d.nets.switches[0].b = rail(1, 0);
     expect_msg(&d, N, "both terminals are rails");
+}
+
+/// ゲートが書く枠の強度はゲートの強度と同じ (枠の形によらない)。MOS は規約で `(strong0, strong1)` (§28.7、§28.13)。
+#[test]
+fn gate_slot_strength() {
+    use VerifyErrorKind::NetTable as N;
+    let su = DriveStrength::uniform(Strength::Supply);
+    let set = |gate: Option<usize>, sl: Option<usize>| {
+        let mut d = net_base().d;
+        if let Some(g) = gate {
+            d.nets.gates[GateId::new(g)].strength = su;
+        }
+        if let Some(k) = sl {
+            d.nets.slots[slot(k)].strength = su;
+        }
+        d
+    };
+    // ゲート 0 は bufif1 (枠 1)、ゲート 1 は nmos (枠 3)。
+    assert_ok(&set(Some(0), Some(1)));
+    let differs = "Strength slot strength differs from the gate";
+    expect_msg(&set(Some(0), None), N, differs);
+    expect_msg(&set(None, Some(1)), N, differs);
+    expect_msg(&set(None, Some(3)), N, differs);
+    let mos = "nmos strength must be (strong0, strong1)";
+    expect_msg(&set(Some(1), Some(3)), N, mos);
 }
 
 #[test]

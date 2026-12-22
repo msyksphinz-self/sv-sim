@@ -22,6 +22,7 @@
 //!   規則 7 の取り出しは要素の種類によらない。スレッドだけの設計の順は M1 と同じ。
 //! - 規則 1: 連続代入・ポート接続 → 全ゲート (`GateId` 順) → 全スイッチ網 (`CompId` 順) → `initial`/`always`。
 //! - 規則 2: 静的な感度 → ゲート → スイッチ網 → 動的な待ち合わせ。
+//! - 規則 2 の例外: 同じ区切りで何度も解き直しているスイッチ網は、FIFO のとき先頭に入れる (`COMP_FRONT_AFTER`)。
 //! - スレッドの要素は世代を持ち、終わった (強制終了した) スレッドの古い要素は取り出したときに捨てる (m-11)。
 
 use std::collections::{BTreeMap, VecDeque};
@@ -343,6 +344,17 @@ pub struct SchedState {
     pub(crate) scratch: NetScratch,
 }
 
+/// 同じ区切りの中での再実行がこの回数を超えたスイッチ網は、[`SchedOrder::Fifo`] のとき Active の先頭に入れる
+/// ([`SchedState::enqueue_comp`])。この回数の倍数の再実行のときだけは末尾に入れる。
+///
+/// - **なぜ先頭か**: スイッチの無いネットは、ドライバの枠を書いたその場で解決する。網の解決は Active の要素なので、
+///   たすき掛けの 2 つのゲート (か連続代入) が並んで Active にあると、どちらも古い値を読み、同時に反転し続ける。
+///   解決を先頭に入れると、次のゲートは解決後の値を読むので、スイッチの無いネットと同じように落ち着く。
+/// - **なぜ最初からでないか**: ふつうの設計の実行順 (挿入順) を変えないため。落ち着く設計の再実行は、ふつう
+///   数回で済む。64 は、それより十分に大きく、既定の上限 (`max_delta`) より十分に小さい値として選んだ。
+/// - **なぜ倍数のときは末尾か**: 自分を起こし続ける網が先頭を占めると、その発振を止めるはずの他の要素が動けない。
+const COMP_FRONT_AFTER: u64 = 64;
+
 /// [`comp_work_unit`] の定数: 1 時刻に、大きさ N の網の作業量を少なくとも `4·N²` まで許す。
 const COMP_DEPTH_WORK: u128 = 4;
 
@@ -589,10 +601,21 @@ impl SchedState {
         }
     }
 
-    /// スイッチ網の再計算を Active の末尾に入れる (既に入っていれば何もしない)。
+    /// スイッチ網の再計算を Active の末尾に入れる (既に入っていれば何もしない)。`Fifo` で、同じ区切りの再実行が
+    /// [`COMP_FRONT_AFTER`] 回を超えた網だけは先頭に入れる。
     pub(crate) fn enqueue_comp(&mut self, c: CompId) {
-        if !self.comp_queued[c] {
-            self.comp_queued[c] = true;
+        if self.comp_queued[c] {
+            return;
+        }
+        self.comp_queued[c] = true;
+        let (phase, reruns) = self.comp_reruns[c];
+        if self.order == SchedOrder::Fifo
+            && phase == self.phase
+            && reruns > COMP_FRONT_AFTER
+            && !reruns.is_multiple_of(COMP_FRONT_AFTER)
+        {
+            self.active.push_front(ActiveItem::Comp(c));
+        } else {
             self.active.push_back(ActiveItem::Comp(c));
         }
     }
@@ -986,7 +1009,7 @@ impl SchedState {
         Ok(())
     }
 
-    /// スイッチ網 `c` を解いた作業量 (節点と辺の延べ数) を足す。区切りの中の最初の実行は再実行ではないので数えない。
+    /// スイッチ網 `c` を解いた作業量 (節点と辺の延べ数。総当たりの分を含む) を足す。区切りの中の最初の実行は再実行ではないので数えない。
     /// 上限は次の [`note_run`](Self::note_run) が調べる。
     pub(crate) fn note_comp_work(&mut self, c: CompId, work: u64) {
         if self.comp_reruns[c].1 > 0 {

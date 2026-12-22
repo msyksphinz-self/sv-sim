@@ -26,7 +26,10 @@
 //! - 強度の面どうし、強度の面と信号の格納は、アリーナの区間が重ならない。
 //! - ゲート: 出力が先頭に並び (TC8 の 9: 出力の端子の `out` が `None` は誤り)、種類ごとの端子の数、
 //!   `reads_strength` は MOS/cmos のデータ入力だけ。曖昧な出力のゲートは `Strength` の枠に書き、`Direct` は
-//!   n 入力ゲートと buf/not だけで、そのビットは単位で管理しない。`Value4` の枠の強度はゲートの強度。
+//!   n 入力ゲートと buf/not だけで、そのビットは単位で管理しない。ゲートが書く枠の強度 (`DriverSlot::strength`)
+//!   は、枠の形によらずゲートの強度と同じ (電源の端子の判定が枠の強度を見るため)。MOS/cmos は駆動強度を指定できず
+//!   (§28.7)、出力の強度はデータで決まるので、どちらの欄も**既定の `(strong0, strong1)`** を規約にする。§28.13、
+//!   §28.14 で supply は strong 以下に下がるため、これは出力の強さの上限でもある (反対の側が supply にならない)。
 //!   `gate_sens`・`gate_strength_sens` は端子から作った表と同じ。
 //! - 網: 節点は `(unit, bit)` の昇順で重複なし、単位の `comp` がその網で、網に入った単位の全ビットが節点。
 //!   スイッチの端子は網の節点の範囲か電源 ([`SwitchTerm::Rail`]) で、両端とも電源のものは無い。制御は `tranif`
@@ -1159,6 +1162,17 @@ impl Verifier<'_> {
                     format!("gate{gi}: {:?} is not a drive strength", g.strength),
                 );
             }
+            if matches!(g.kind, GateKind::Mos { .. } | GateKind::Cmos { .. })
+                && g.strength != DriveStrength::STRONG
+            {
+                self.derr(
+                    N,
+                    format!(
+                        "gate{gi}: {} strength must be (strong0, strong1)",
+                        g.kind.name()
+                    ),
+                );
+            }
             if !range_in(&g.pins, n.gate_pins.len()) {
                 self.derr(R, format!("gate{gi}: pins out of range"));
                 continue;
@@ -1305,13 +1319,17 @@ impl Verifier<'_> {
                                     g.kind.name()
                                 ),
                             ),
-                            SlotFormat::Value4 if sl.strength != g.strength => self.derr(
+                            SlotFormat::Value4 => {}
+                        }
+                        // `rail_ok` は枠の強度だけを見る。
+                        if sl.strength != g.strength {
+                            self.derr(
                                 N,
                                 format!(
-                                    "gate{gi} pin {k}: Value4 slot strength differs from the gate"
+                                    "gate{gi} pin {k}: {:?} slot strength differs from the gate",
+                                    sl.format
                                 ),
-                            ),
-                            SlotFormat::Value4 => {}
+                            );
                         }
                     }
                 }

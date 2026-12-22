@@ -53,6 +53,10 @@ use crate::r#override::forced_unit_bits;
 const ENUMERATION_LIMIT: u64 = 65_536;
 /// 総当たりする制御 x/z のスイッチの数の上限。
 const MAX_ENUMERATED: usize = 16;
+/// 総当たりの作業量を、網を解く作業量 (節点 + 辺の延べ数) に足すときの割り算。総当たりは部分を組み直さないので、
+/// 1 単位の時間がふつうの約 1/10 (実測)。割らずに足すと、時間の掛かっていない、発振しない網まで再実行の上限
+/// (`RT0002`) に早く達する。
+const ENUMERATION_DISCOUNT: u64 = 8;
 
 // ---------------------------------------------------------------------------------------------
 // 設計から決まる表
@@ -219,6 +223,8 @@ struct Part {
     rails: Vec<RailEdge>,
     /// 制御 x/z のスイッチ ([`MAX_ENUMERATED`] + 1 個まで)。位置が辺の `gate`。
     unknown: Vec<u32>,
+    /// 最後の [`Part::solve`] が総当たりで余分に使った作業量 (しなければ 0。[`ENUMERATION_DISCOUNT`] で割る前)。
+    enumerated: u64,
     solved: Vec<Solved>,
     // 作業領域
     lv: Levels,
@@ -587,6 +593,7 @@ impl Part {
             edges,
             rails,
             unknown,
+            enumerated,
             solved,
             lv,
             drive,
@@ -594,6 +601,7 @@ impl Part {
         } = self;
         let n = nodes.len();
         let mut wide = false;
+        *enumerated = 0;
         // 総当たりする組の数 (しなければ `None`)。
         let mut sets = None;
         if !unknown.is_empty()
@@ -605,6 +613,7 @@ impl Part {
             let size = (n + edges.len() + 2 * rails.len()) as u64;
             if unknown.len() <= MAX_ENUMERATED && size << unknown.len() <= limit {
                 sets = Some(1u32 << unknown.len());
+                *enumerated = (size << unknown.len()) - size;
             } else {
                 wide = true;
             }
@@ -679,6 +688,7 @@ impl Part {
                     let q = match v.to_logic() {
                         _ if node.fades => Logic::X,
                         Logic::Z => Logic::X,
+                        // 収束を保証するための保険。乱数の約 60 万網では一度も通らなかった (M2-T11b のレビュー)。
                         l if round > 0 && l != node.charge => Logic::X,
                         l => l,
                     };
@@ -717,11 +727,15 @@ pub(crate) struct SwitchScratch {
     /// 部分の節点 (番号順)。
     order: Vec<u32>,
     todo: Vec<bool>,
+    /// 今 `trireg` の減衰の期限が来て、電荷を x とみなす節点 (値を書いたら外す)。
+    decayed: Vec<bool>,
     dirty: Vec<bool>,
     /// `dirty` の節点 (古い要素を含みうる)。
     queue: BinaryHeap<Reverse<u32>>,
     /// 遅延のある単位の節点の最後の値 (最後にまとめて予約する)。
     late: Vec<SVal>,
+    /// `late` の節点が保持の状態か (減衰のある単位だけ)。
+    late_held: Vec<bool>,
     late_units: Vec<UnitId>,
     vals: Vec<SVal>,
     /// 制御になっている節点の、書く前の 4 値。
@@ -742,7 +756,9 @@ impl PartialEq for SwitchScratch {
 }
 impl Eq for SwitchScratch {}
 
-/// 網 `c` を解いて、節点の単位に書く (`ActiveItem::Comp`)。解いた節点と調べた辺の延べ数を返す。
+/// 網 `c` を解いて、節点の単位に書く (`ActiveItem::Comp`)。解いた節点と調べた辺の延べ数 (総当たりの分を含む) を
+/// 返す。期限の来た `trireg` の減衰も、ここで反映する。電荷を x にして解いた**最後の値だけ**を書くので、つながった
+/// 相手から電荷が戻る節点に x は見えない (plan §4.7、§4.9.5)。
 ///
 /// 初期化 (`CtxMode::Init`、plan M2 §4.12 の 3) でも呼ばれる。そのときは枠・電荷・強度の面が初期値になっていて、
 /// 書き込みは変化事象を起こさない。
@@ -762,6 +778,7 @@ pub(crate) fn solve_released(
         c,
         base: cx.design.nets.comps[c].nodes.start,
         tables: cx.sched.switch_tables.clone(),
+        enumerated: 0,
         w: &mut w,
     }
     .run(cx, released);
@@ -774,6 +791,8 @@ struct Solver<'w> {
     /// 網の最初の節点 (`NetTable::comp_nodes` の番号)。
     base: u32,
     tables: std::sync::Arc<SwitchTables>,
+    /// 総当たりの作業量の合計 (`dirty` の段の上限には数えない)。
+    enumerated: u64,
     w: &'w mut SwitchScratch,
 }
 
@@ -790,10 +809,16 @@ impl Solver<'_> {
     ) -> Result<u64, RuntimeError> {
         let design = cx.design;
         let nodes = design.nets.comp_nodes_of(self.c);
+        self.w.decayed.clear();
+        self.w.decayed.resize(nodes.len(), false);
         // 期限が今の時刻の予約を先に反映する。制御・電荷・今の値はこの後で読む。
         if cx.mode() != CtxMode::Init {
+            let mut at = 0;
             for run in by_unit(nodes) {
-                delay::flush_unit(cx, run[0].unit)?;
+                for b in delay::flush_net_unit(cx, run[0].unit)? {
+                    self.w.decayed[at + b as usize] = true;
+                }
+                at += run.len();
             }
         }
         // 枠と上書きは、解いている間は変わらない。
@@ -806,6 +831,7 @@ impl Solver<'_> {
         fill(&mut w.own, n, SVal::HIZ);
         fill(&mut w.forced, n, None);
         fill(&mut w.late, n, SVal::HIZ);
+        fill(&mut w.late_held, n, false);
         fill(&mut w.local, n, OUTSIDE);
         fill(&mut w.todo, n, true);
         fill(&mut w.dirty, n, false);
@@ -842,6 +868,7 @@ impl Solver<'_> {
             }
         }
         self.publish_late(cx, released)?;
+        let work = work + self.enumerated / ENUMERATION_DISCOUNT;
         #[cfg(test)]
         tests::WORK.with(|w| w.set(w.get() + work));
         Ok(work)
@@ -853,6 +880,7 @@ impl Solver<'_> {
         if self.w.part.solve(ENUMERATION_LIMIT) {
             self.note_wide(cx);
         }
+        self.enumerated += self.w.part.enumerated;
         let design = cx.design;
         let nodes = design.nets.comp_nodes_of(self.c);
         let how = match cx.mode() {
@@ -887,8 +915,14 @@ impl Solver<'_> {
                 // 単位の値がそろってから 1 回だけ予約する。遅延の間は制御の値も変わらない。
                 let at = run[0] as usize;
                 w.late[at..at + run.len()].copy_from_slice(&w.vals);
+                if !held.is_empty() {
+                    w.late_held[at..at + run.len()].copy_from_slice(&held);
+                }
                 w.late_units.push(u);
             } else {
+                for i in run {
+                    w.decayed[*i as usize] = false;
+                }
                 publish_strength(cx, u, lo, &w.vals, how)?;
             }
             if !held.is_empty() {
@@ -931,6 +965,7 @@ impl Solver<'_> {
             local,
             found,
             order,
+            decayed,
             ..
         } = &mut *self.w;
         part.clear();
@@ -947,6 +982,7 @@ impl Solver<'_> {
                 &nodes[i as usize],
                 own[i as usize],
                 forced[i as usize],
+                decayed[i as usize],
             ));
             for l in links {
                 let s = &design.nets.switches[l.switch as usize];
@@ -993,6 +1029,9 @@ impl Solver<'_> {
     }
 
     /// 遅延のある単位の値を、単位ごとに 1 回だけ予約する (`release` したビットはその場で書く)。
+    ///
+    /// 減衰も遅延を使わない: 今減衰したビットは、保持のままなら電荷を分け合った後の値を、同じ時刻に駆動されたなら
+    /// x (駆動の値は遅延の後) を、その場で書く。
     fn publish_late(
         &mut self,
         cx: &mut RtCtx<'_>,
@@ -1008,6 +1047,15 @@ impl Solver<'_> {
             let vals = &self.w.late[at..at + w];
             for &(_, lo, hi) in released.iter().filter(|r| r.0 == u) {
                 publish_strength(cx, u, lo, &vals[lo as usize..hi as usize], How::Release)?;
+            }
+            if let ResKind::Trireg { charge } = cx.design.nets.units[u].kind {
+                for i in (0..w).filter(|i| self.w.decayed[at + i]) {
+                    let v = match self.w.late_held[at + i] {
+                        true => vals[i],
+                        false => charge_of(Logic::X, charge),
+                    };
+                    publish_strength(cx, u, i as u32, &[v], How::Release)?;
+                }
             }
             publish_strength(cx, u, 0, vals, How::Event)?;
         }
@@ -1050,8 +1098,14 @@ fn node_logic(cx: &RtCtx<'_>, n: &CompNode) -> Logic {
     read_logic(cx, m.sig, m.elem, m.bit_lo + n.bit)
 }
 
-/// 節点の入力。電荷は強度の面の今の値 (直前の値。上書き中は上書きの値) から読む。
-fn node_input(cx: &RtCtx<'_>, n: &CompNode, own: SVal, forced: Option<SVal>) -> Node {
+/// 節点の入力。電荷は強度の面の今の値 (直前の値。上書き中は上書きの値) から読む。`decayed` なら x。
+fn node_input(
+    cx: &RtCtx<'_>,
+    n: &CompNode,
+    own: SVal,
+    forced: Option<SVal>,
+    decayed: bool,
+) -> Node {
     let unit = &cx.design.nets.units[n.unit];
     let mut node = Node {
         kind: unit.kind.wired(),
@@ -1064,7 +1118,7 @@ fn node_input(cx: &RtCtx<'_>, n: &CompNode, own: SVal, forced: Option<SVal>) -> 
     if let (ResKind::Trireg { charge }, Some(off)) = (unit.kind, unit.strength_off) {
         node.capacity = Some(charge);
         // 減衰 0 は、保持に入ると同時に x (`resolve_unit_range` と同じ)。z は z の上書きの後だけで、x を保つ。
-        if !node.fades {
+        if !node.fades && !decayed {
             let plane = cx.arena.slice(off, plane_words(unit.width));
             node.charge = match plane_get(plane, n.bit).to_logic() {
                 Logic::Z => Logic::X,

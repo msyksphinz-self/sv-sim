@@ -684,6 +684,31 @@ fn ring_stops_early() {
     }
 }
 
+/// 総当たりの費用も作業量に数える (§4.9.5: 再実行の上限)。総当たりをする部分のある網の発振が、長く続かない。
+#[test]
+fn enumeration_counts_as_work() {
+    // w0 -x- w1 -x- ... -x- w10 (`wor`)。
+    let nodes = vec![RefNetNode::new(RefWired::Wor, RefSVal::at(6)); 11];
+    let work = |ctl| {
+        let sws: Vec<RefSwitch> = (0..10)
+            .map(|i| RefSwitch {
+                kind: RefSwitchKind::Tranif1,
+                a: i,
+                b: i + 1,
+                ctl,
+            })
+            .collect();
+        let nc::reference::Built { nets, prog, .. } = nc::reference::build(&nodes, &sws, false);
+        let mut s = sim(&nets, vec![prog]);
+        run_ok(&mut s);
+        solve(&mut s.test_cx(), <CompId as svsim_common::Idx>::new(0)).unwrap()
+    };
+    // 節点 11 個と、両向きの辺 20 個。
+    assert_eq!(work(RefLogic::One), 31);
+    let size = 31 << 10;
+    assert_eq!(work(RefLogic::X), 31 + (size - 31) / ENUMERATION_DISCOUNT);
+}
+
 /// 1 つながりの網を 1 回解く時間 (完了条件 6: 制御 x のスイッチ 64 個と節点 1,025 個で 1 ms 以内)。
 #[test]
 #[ignore = "measurement; run with --release"]

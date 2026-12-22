@@ -322,7 +322,8 @@ pub struct DriverSlot {
     pub bit_lo: u32,
     /// 値の形。
     pub format: SlotFormat,
-    /// 駆動強度 (`Value4` の静的な強度。`Strength` の枠では由来の記録だけ)。`(highz0, highz1)` は不正。
+    /// 駆動強度 (`Value4` の静的な強度。`Strength` の枠では由来の記録だが、
+    /// ゲートが書く枠なら [`GateInfo::strength`] と一致すること)。`(highz0, highz1)` は不正。
     pub strength: DriveStrength,
     /// [`SlotFormat::Strength`] の強度の面 (アリーナ、1 ビット 1 バイト、枠の幅の `div_ceil(8)` ワード)。
     /// `Strength` なら必ず `Some`、`Value4` なら `None`。

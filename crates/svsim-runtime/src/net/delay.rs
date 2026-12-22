@@ -38,7 +38,7 @@ use svsim_logic::{L64, Logic, words_for};
 use svsim_mir::{DelaySpec, GateId, NetUnit, ResKind, ResMode, SignalId, UnitId, VType};
 
 use super::resolve::{self, charge_of, patch_planar};
-use super::{gate, planar_of, plane_get, plane_set, plane_words, read_bits};
+use super::{gate, planar_of, plane_get, plane_set, plane_words, read_bits, switch};
 use crate::ctx::{CtxMode, ResolvedPlace, RtCtx, RuntimeError, ValueRef, get_bits};
 use crate::sched::{ActiveItem, SimTime, wake_time};
 
@@ -236,7 +236,7 @@ fn cancel(cx: &mut RtCtx<'_>, key: PendingKey) {
 /// 鍵 `key` の予約の期限が今の時刻なら、ここで反映する (残った `ActiveItem::Pending` は世代の不一致で
 /// 捨てられる)。ドライバを評価し直すときは、**今の値を読む前に**呼ぶ (モジュールの doc)。
 ///
-/// 網の単位の減衰を反映しても網は起こさない (呼ぶ側の `switch::solve` がこれから解く)。
+/// 網の単位の減衰には使わない ([`flush_unit`]、[`flush_net_unit`])。
 pub(crate) fn flush_due(cx: &mut RtCtx<'_>, key: PendingKey) -> Result<(), RuntimeError> {
     match due(cx, key) {
         Some(id) => fire_slot(cx, id),
@@ -254,16 +254,49 @@ fn due(cx: &RtCtx<'_>, key: PendingKey) -> Option<PendingId> {
         .then_some(id)
 }
 
-/// 単位 `u` の減衰とネットの遅延の、期限が今の時刻の予約を反映する ([`flush_due`])。
+/// 単位 `u` の減衰とネットの遅延の、期限が今の時刻の予約を反映する ([`flush_due`])。網の単位の減衰なら網を解く。
 pub(crate) fn flush_unit(cx: &mut RtCtx<'_>, u: UnitId) -> Result<(), RuntimeError> {
     let unit = &cx.design.nets.units[u];
     if unit.decay.is_some() {
-        flush_due(cx, PendingKey::Decay(u))?;
+        match unit.comp {
+            Some(c) if due(cx, PendingKey::Decay(u)).is_some() => {
+                switch::solve(cx, c)?;
+            }
+            Some(_) => {}
+            None => flush_due(cx, PendingKey::Decay(u))?,
+        }
     }
     if unit.delay.is_some() {
         flush_due(cx, PendingKey::Unit(u))?;
     }
     Ok(())
+}
+
+/// 網の単位 `u` の、期限が今の時刻の予約を反映する (`switch::solve` の最初)。減衰は x を**書かずに**、減衰した
+/// ビットを返す: 網を解く側が電荷を x とみなして解き、最後の値だけを書く。
+pub(crate) fn flush_net_unit(cx: &mut RtCtx<'_>, u: UnitId) -> Result<Vec<u32>, RuntimeError> {
+    let unit = &cx.design.nets.units[u];
+    let mut fired = Vec::new();
+    if unit.decay.is_some()
+        && let Some(id) = due(cx, PendingKey::Decay(u))
+    {
+        fired = settle_decay(cx, id);
+        // 同じ時刻のネットの遅延の予約は、減衰したビットを書かない (今の値のままにする)。
+        let table = &mut cx.sched.pending;
+        if let Some(&pid) = table.by_key.get(&PendingKey::Unit(u))
+            && let Some(off) = unit.strength_off
+            && table.slots[pid].time.is_some()
+        {
+            let plane = cx.arena.slice(off, plane_words(unit.width));
+            for &b in &fired {
+                plane_set(&mut table.slots[pid].words, b, plane_get(plane, b));
+            }
+        }
+    }
+    if unit.delay.is_some() {
+        flush_due(cx, PendingKey::Unit(u))?;
+    }
+    Ok(fired)
 }
 
 /// 鍵 `key` のドライバの新しい値 `new` を評価した (慣性遅延。モジュールの doc)。
@@ -609,8 +642,8 @@ fn rearm_decay(cx: &mut RtCtx<'_>, id: PendingId) {
     }
 }
 
-/// 期限の来たビットを x (電荷強度) にする。
-fn fire_decay(cx: &mut RtCtx<'_>, id: PendingId, u: UnitId) -> Result<(), RuntimeError> {
+/// 減衰の枠 `id` の期限の来たビット (昇順) を「減衰済み」にして返し、残りのビットの予約を合わせる。
+fn settle_decay(cx: &mut RtCtx<'_>, id: PendingId) -> Vec<u32> {
     let now = cx.sched.now;
     let mut fired: Vec<u32> = Vec::new();
     for (i, w) in cx.sched.pending.slots[id].words.iter_mut().enumerate() {
@@ -620,7 +653,14 @@ fn fire_decay(cx: &mut RtCtx<'_>, id: PendingId, u: UnitId) -> Result<(), Runtim
         }
     }
     rearm_decay(cx, id);
+    fired
+}
+
+/// 網に入っていない単位 `u` の、期限の来たビットを x (電荷強度) にする。
+fn fire_decay(cx: &mut RtCtx<'_>, id: PendingId, u: UnitId) -> Result<(), RuntimeError> {
+    let fired = settle_decay(cx, id);
     let unit: &NetUnit = &cx.design.nets.units[u];
+    debug_assert!(unit.comp.is_none(), "the network solver handles this decay");
     let ResKind::Trireg { charge } = unit.kind else {
         return Ok(());
     };
@@ -653,21 +693,25 @@ pub(crate) fn fire(cx: &mut RtCtx<'_>, id: PendingId, generation: u64) -> Result
         return Ok(());
     }
     let key = cx.sched.pending.slots[id].key;
+    if let PendingKey::Decay(u) = key
+        && let Some(c) = cx.design.nets.units[u].comp
+    {
+        // 網の単位: 電荷を x にして、その場で網を解く (電荷の共有。plan §4.9.5)。
+        let work = switch::solve(cx, c)?;
+        cx.sched.note_comp_work(c, work);
+        return Ok(());
+    }
     if let PendingKey::Unit(u) = key
         && let Some(d) = due(cx, PendingKey::Decay(u))
     {
         // 減衰も同じ時刻なら先に (予約の値の電荷も x になる。`flush_unit` と同じ順)。
         let g = cx.sched.pending.slots[d].generation;
         fire(cx, d, g)?;
+        if !cx.sched.pending.is_live(id, generation) {
+            return Ok(()); // 網を解いたときに、この予約も反映した
+        }
     }
-    fire_slot(cx, id)?;
-    if let PendingKey::Decay(u) = key
-        && let Some(c) = cx.design.nets.units[u].comp
-    {
-        // 電荷が変わったので網を解き直す (電荷の共有。plan §4.9 の 5)。
-        cx.sched.enqueue_comp(c);
-    }
-    Ok(())
+    fire_slot(cx, id)
 }
 
 /// 予約の枠 `id` の予約中の値を反映する。

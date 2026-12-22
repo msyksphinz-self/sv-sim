@@ -7,6 +7,8 @@
 
 #![allow(dead_code, missing_docs, unused_imports)]
 
+/// 名前で書いた回路。
+pub mod circuit;
 #[path = "../common/mod.rs"]
 pub mod common;
 /// 参照モデルの網 (`svsim_logic_ref::switch_net`) を MIR に組む。
@@ -278,10 +280,15 @@ impl Nets {
                 }
             }
             t.gate_pins.extend(pins);
+            // ゲートの強度は、出力の枠の強度 (検証器が一致を確かめる)。
+            let strength = match pins[0].out {
+                Some(GateOut::Slot(k)) => self.slots[k.index()].strength,
+                _ => ST,
+            };
             t.gates.push(GateInfo {
                 kind: *kind,
                 pins: p0..t.gate_pins.len() as u32,
-                strength: ST,
+                strength,
                 delay: *delay,
                 inst: InstId::new(0),
                 span,

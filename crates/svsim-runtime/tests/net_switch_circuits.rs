@@ -5,210 +5,11 @@
 
 mod net_common;
 
+use net_common::circuit::*;
 use net_common::*;
 use svsim_logic::strength::Strength::*;
 use svsim_mir::*;
 use svsim_runtime::*;
-
-const W: ResKind = ResKind::Wire;
-
-/// 節点の並べ方。
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Layout {
-    Scalar,
-    Up,
-    Down,
-}
-
-/// 組んだ回路。名前で信号を引く。
-struct Circuit {
-    nets: Nets,
-    /// 節点と入力の (名前、信号、ビット)。
-    names: Vec<(String, usize, u32)>,
-    /// ドライバの (節点の名前、枠)。
-    drivers: Vec<(String, u32)>,
-}
-
-/// `groups` = 節点の組 (種類、名前の列)、`inputs` = 入力の変数、`drivers` = 強度 strong のドライバを持つ節点、
-/// `devices` = トランジスタ `"<種類> <端子> <端子> <制御>"` の `;` 区切り。種類 `n`/`p` は `tranif1`/`tranif0`、
-/// `N`/`P` は `rtranif1`/`rtranif0`。端子 `vdd`/`gnd` は電源。
-fn circuit(
-    groups: &[(ResKind, &str)],
-    inputs: &str,
-    drivers: &str,
-    devices: &str,
-    layout: Layout,
-) -> Circuit {
-    let mut spec = Spec::default();
-    let mut names = vec![];
-    for i in inputs.split_whitespace() {
-        names.push((i.to_string(), names.len(), 0));
-        spec = spec.var(L1);
-    }
-    let supply = names.len();
-    let mut units = vec![];
-    for sup in [ResKind::Supply0, ResKind::Supply1] {
-        spec = spec.sig(SignalKind::Net, L1);
-        let sig = (supply + units.len()) as u32;
-        units.push(Unit::new(sup, ResMode::Strength, 1, sig, 0));
-    }
-    let mut next = supply + 2;
-    let mut nodes: Vec<(String, usize)> = vec![]; // (名前, 単位)。番号順 = 単位とビットの順
-    for &(kind, group) in groups {
-        let mut group: Vec<&str> = group.split_whitespace().collect();
-        if layout == Layout::Down {
-            group.reverse();
-        }
-        let each = if layout == Layout::Scalar {
-            1
-        } else {
-            group.len()
-        };
-        for net in group.chunks(each) {
-            spec = spec.sig(SignalKind::Net, VType::int(each as u32, false, true));
-            for (bit, name) in net.iter().enumerate() {
-                nodes.push((name.to_string(), units.len()));
-                names.push((name.to_string(), next, bit as u32));
-            }
-            let u = Unit::new(kind, ResMode::Strength, each as u32, next as u32, 0);
-            units.push(u);
-            next += 1;
-        }
-    }
-    let node = |name: &str| nodes.iter().position(|n| n.0 == name);
-    let place = |name: &str| {
-        let n = names.iter().find(|n| n.0 == name);
-        n.map(|n| (n.1, n.2)).unwrap_or_else(|| panic!("{name}"))
-    };
-
-    // 網 = 節点どうしのスイッチと、同じ単位のビットでつながった成分。
-    let devs: Vec<Vec<&str>> = devices
-        .split(';')
-        .map(|d| d.split_whitespace().collect())
-        .collect();
-    let mut comp: Vec<usize> = nodes.iter().map(|n| n.1).collect();
-    for d in &devs {
-        if let (Some(a), Some(b)) = (node(d[1]), node(d[2])) {
-            let (keep, gone) = (comp[a].min(comp[b]), comp[a].max(comp[b]));
-            for c in &mut comp {
-                if *c == gone {
-                    *c = keep;
-                }
-            }
-        }
-    }
-    let mut ids = comp.clone();
-    ids.sort_unstable();
-    ids.dedup();
-    let comp: Vec<usize> = comp.iter().map(|c| ids.binary_search(c).unwrap()).collect();
-    let mut nets = Nets::new(spec.initial());
-    nets.comps = vec![vec![]; ids.len()];
-    for d in &devs {
-        let c = comp[node(d[1]).or(node(d[2])).unwrap()];
-        let term = |name: &str| match name {
-            "gnd" => rail(0, 0),
-            "vdd" => rail(1, 0),
-            _ => {
-                let i = node(name).unwrap_or_else(|| panic!("{name}"));
-                (0..i).filter(|&j| comp[j] == c).count() as u32
-            }
-        };
-        let kind = SwitchKind::Tranif {
-            ctl_high: d[0].eq_ignore_ascii_case("n"),
-            resistive: d[0] == "N" || d[0] == "P",
-        };
-        let (sig, bit) = place(d[3]);
-        let ctl = Some(SwitchCtl {
-            sig: sid(sig),
-            elem: None,
-            bit,
-        });
-        nets.comps[c].push((kind, term(d[1]), term(d[2]), ctl));
-    }
-    for (i, n) in nodes.iter().enumerate() {
-        units[n.1].comp = Some(comp[i] as u32);
-    }
-    let mut slots = vec![];
-    for name in drivers.split_whitespace() {
-        let (sig, bit) = place(name);
-        let k = nets.slot(sig as u32, ST);
-        nets.slots[k as usize].bits = Some((bit, bit + 1));
-        units[nodes[node(name).unwrap()].1].taps.push((k, 0));
-        slots.push((name.to_string(), k));
-    }
-    nets.units = units;
-    Circuit {
-        nets,
-        names,
-        drivers: slots,
-    }
-}
-
-impl Circuit {
-    /// 1 行を実行するステップ: `名前=値` (入力の変数かドライバ) を順に書き、`#1` 進め、`: 名前...` の値を記録する。
-    fn line(&self, t: &Trace, line: &str, strengths: bool) -> Vec<Step> {
-        let (set, get) = line.split_once(':').unwrap_or((line, ""));
-        let mut prog = vec![];
-        for s in set.split_whitespace() {
-            let (name, v) = s.split_once('=').unwrap();
-            let v = v.chars().next().unwrap();
-            let sig = match self.drivers.iter().find(|d| d.0 == name) {
-                Some(d) => self.nets.slot_sig(d.1),
-                None => self.names.iter().find(|n| n.0 == name).unwrap().1,
-            };
-            prog.push(st1(sig, v));
-        }
-        prog.push(delay(1));
-        let get: Vec<(usize, u32)> = get
-            .split_whitespace()
-            .map(|g| {
-                let n = self.names.iter().find(|n| n.0 == g).unwrap();
-                (n.1, n.2)
-            })
-            .collect();
-        let t = t.clone();
-        prog.push(step(move |cx| {
-            let text = |&(sig, bit): &(usize, u32)| {
-                if strengths {
-                    return pv(cx.strength_of(sid(sig), None, bit)) + " ";
-                }
-                let v = bin(cx.design(), cx.arena(), sig);
-                v.chars().rev().nth(bit as usize).unwrap().to_string()
-            };
-            let s: String = get.iter().map(text).collect();
-            if !s.is_empty() {
-                t.borrow_mut().push(s.trim_end().to_string());
-            }
-            None
-        }));
-        prog
-    }
-
-    fn program(&self, t: &Trace, lines: &[&str], strengths: bool) -> Vec<Step> {
-        lines
-            .iter()
-            .flat_map(|l| self.line(t, l, strengths))
-            .collect()
-    }
-
-    /// 全部の順で走らせ、記録した値の列を `check` に渡す。
-    fn run(&self, lines: &[&str], strengths: bool, check: impl Fn(&[String], SchedOrder)) {
-        for order in orders() {
-            let t = trace();
-            let prog = self.program(&t, lines, strengths);
-            run_ok(&mut sim_with(&self.nets, vec![prog], order));
-            check(&t.borrow(), order);
-        }
-    }
-}
-
-fn orders() -> impl Iterator<Item = SchedOrder> {
-    [SchedOrder::Fifo, SchedOrder::Reverse]
-        .into_iter()
-        .chain((0..20).map(|seed| SchedOrder::Shuffle { seed }))
-}
-
-const LAYOUTS: [Layout; 3] = [Layout::Scalar, Layout::Up, Layout::Down];
 
 /// 弱いインバータ (Pu) のたすき掛け (q、qb) と、書き込みのトランジスタ。
 const CELL: &str = "P vdd q qb; N gnd q qb; P vdd qb q; N gnd qb q; n bl q wl; n blb qb wl";
@@ -462,5 +263,198 @@ fn enumeration_limit_is_reported_once() {
         let d = sink.diags();
         assert_eq!(d.len(), notes, "{k}");
         assert!(d.iter().all(|d| d.code == codes::RT0020));
+    }
+}
+
+// ---- 帰還がゲート・連続代入を通る回路 (`sched.rs` の `COMP_FRONT_AFTER`) ----
+
+/// 帰還の素子。
+#[derive(Clone, Copy, Debug)]
+enum Feedback {
+    /// `not (pull0, pull1) (q, qb);`
+    Gate,
+    /// `assign (pull0, pull1) q = ~qb;`
+    Assign,
+}
+
+/// 全体を実行する上限 (`max_delta`)。[`Feedback::Assign`] のプロセスの長さより短いこと。
+const FEW: u64 = 1_000;
+
+/// [`Circuit`] に、`(出力, 入力)` のインバータを足して実行する: (記録した値、終わり方)。
+fn run_feedback(
+    mut c: Circuit,
+    inverters: &[(&str, &str)],
+    feedback: Feedback,
+    lines: &[&str],
+    order: SchedOrder,
+) -> (Vec<String>, ExitReason) {
+    let t = trace();
+    let mut assigns = vec![];
+    for &(out, inp) in inverters {
+        match feedback {
+            Feedback::Gate => c.not_gate(out, inp),
+            Feedback::Assign => assigns.push((c.pull_slot(out), c.place(inp))),
+        }
+    }
+    for (_, inp) in &assigns {
+        c.nets.spec = c.nets.spec.clone().initial();
+        c.nets.spec = c.nets.spec.clone().sens(&[(inp.0 as u32, EdgeFilter::Any)]);
+    }
+    let mut progs = vec![c.program(&t, lines, false)];
+    for (i, &(k, (sig, bit))) in assigns.iter().enumerate() {
+        let slot = c.nets.slot_sig(k);
+        // 入力を読んで書き、次の変化を待つ。
+        let eval = step(move |cx| {
+            let v = bin(cx.design(), cx.arena(), sig);
+            let v = match v.chars().rev().nth(bit as usize).unwrap() {
+                '0' => '1',
+                '1' => '0',
+                _ => 'x',
+            };
+            let (a, b) = bit_of(v);
+            put(cx, slot, 0, 1, a, b);
+            Some(Suspend::Wait {
+                sens: SensId::from_u32(i as u32),
+            })
+        });
+        progs.push(vec![eval; 3 * FEW as usize]);
+    }
+    let mut s = Simulation::new(
+        std::sync::Arc::new(c.nets.build()),
+        StepBackend { progs },
+        SimOptions {
+            sched_order: order,
+            max_delta: FEW,
+            ..SimOptions::default()
+        },
+        Box::new(MemorySink::new()),
+    );
+    let reason = s.run().reason;
+    let v = t.borrow().clone();
+    (v, reason)
+}
+
+/// W-35 のゲート版と連続代入版: 両側を 1 (0) にして同時に放しても落ち着き、その後の書き込みと保持も正しい。
+/// `fifo` では、網の解決が 2 つのインバータの後に回ると、どちらも古い値を読んで同時に反転し続ける。
+#[test]
+fn feedback_through_gates_and_assigns_settles() {
+    const PASS: &str = "n bl q wl; n blb qb wl";
+    for layout in LAYOUTS {
+        for feedback in [Feedback::Gate, Feedback::Assign] {
+            for groups in [&[(W, "q qb"), (W, "bl blb")][..], &[(W, "q qb bl blb")]] {
+                for both in ["1", "0"] {
+                    let start = format!("bl={both} blb={both} wl=1: q qb");
+                    let lines = [
+                        &start,
+                        "wl=0: q qb",
+                        "bl=0 blb=1 wl=1: q qb",
+                        "wl=0: q qb",
+                        "bl=1 blb=0: q qb",
+                        "wl=1: q qb",
+                        "wl=0: q qb",
+                    ];
+                    for order in orders() {
+                        let c = circuit(groups, "wl", "bl blb", PASS, layout);
+                        let nots = [("q", "qb"), ("qb", "q")];
+                        let (v, end) = run_feedback(c, &nots, feedback, &lines, order);
+                        let what = format!("{layout:?} {feedback:?} {order} {v:?}");
+                        assert_eq!(end, ExitReason::NoEvents, "{what}");
+                        assert_eq!(v[0], both.repeat(2), "{what}");
+                        assert!(complementary(&v[1]), "{what}");
+                        assert_eq!(v[2..], ["01", "01", "01", "10", "10"], "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 帰還がゲート・連続代入を通る本当の発振 (奇数段のリング) は、どの順でも `RT0002` で止まる。
+#[test]
+fn ring_through_gates_and_assigns_stops() {
+    for layout in LAYOUTS {
+        for feedback in [Feedback::Gate, Feedback::Assign] {
+            for order in orders() {
+                let c = circuit(&[(W, "a b c d")], "en", "d", "n d a en", layout);
+                let nots = [("b", "a"), ("c", "b"), ("a", "c")];
+                let lines = ["d=0 en=1: a b c", "en=0: a b c"];
+                let (v, end) = run_feedback(c, &nots, feedback, &lines, order);
+                let what = format!("{layout:?} {feedback:?} {order} {v:?}");
+                assert_eq!(v, ["010"], "{what}");
+                let ExitReason::Error(e) = end else {
+                    panic!("{what} {end:?}")
+                };
+                assert_eq!(e.code(), codes::RT0002, "{what}");
+            }
+        }
+    }
+}
+
+/// 自分を起こし続ける網 (リング) も Active を占めない: 同じ時刻に、長い手渡しの後で他のプロセスが止められる。
+#[test]
+fn a_busy_network_does_not_starve_the_others() {
+    let devs = "p vdd a en; p vdd a c; n gnd m en; n m a c; \
+                p vdd b a; n gnd b a; p vdd c b; n gnd c b";
+    for layout in [Layout::Up, Layout::Down] {
+        let mut c = circuit(&[(W, "a b c m")], "en i0 i1", "", devs, layout);
+        let (en, i0, i1) = (c.place("en").0, c.place("i0").0, c.place("i1").0);
+        // 2 つのプロセスが 100 回ずつ手渡した後で en = 0。
+        c.nets.spec = c.nets.spec.clone().initial().initial();
+        for i in [i0, i1] {
+            c.nets.spec = c.nets.spec.clone().sens(&[(i as u32, EdgeFilter::Any)]);
+        }
+        let pass = |s: usize, out: usize| {
+            let flip = step(move |cx| {
+                let v = bin(cx.design(), cx.arena(), out);
+                put(cx, out, 0, 1, u64::from(v != "1"), 0);
+                None
+            });
+            std::iter::repeat_n([wait(s), flip], 100).flatten()
+        };
+        let mut second: Vec<Step> = pass(0, i1).collect();
+        second.push(st1(en, '0'));
+        let t = trace();
+        let lines = ["en=0: a b c", "en=1 i0=1: a b c"];
+        let progs = vec![c.program(&t, &lines, false), second, pass(1, i0).collect()];
+        run_ok(&mut sim(&c.nets, progs));
+        assert_eq!(*t.borrow(), ["101", "101"], "{layout:?}");
+    }
+}
+
+/// 減衰した電荷がつながった相手から戻る節点は、最後の値だけが見える (x も、x → 1 の posedge も起きない。§6.6.4、
+/// §28.16.2)。遅延のあるネットでも、番号の順・実行順によらず同じ。
+#[test]
+fn decayed_charge_restored_by_a_neighbor_has_no_glitch() {
+    let small = ResKind::Trireg { charge: Small };
+    let large = ResKind::Trireg { charge: Large };
+    for (delayed, want) in [(false, ["1 a=1", "29 a=x"]), (true, ["3 a=1", "29 a=x"])] {
+        for order in orders() {
+            let groups = [(small, "a"), (large, "b")];
+            let mut c = circuit(&groups, "g", "b", "n a b g", Layout::Scalar);
+            let a = c.place("a").0;
+            let of = |u: &&mut Unit| u.members[0].0 == a as u32;
+            let unit = c.nets.units.iter_mut().find(of).unwrap();
+            unit.decay = Some(10);
+            unit.delay = delayed.then(|| DelaySpec::uniform(2));
+            c.nets.spec = (c.nets.spec.clone().initial()).sens(&[(a as u32, EdgeFilter::Any)]);
+            let t = trace();
+            // 6 から保持し、16 に減衰する (b の電荷 1 が戻る)。
+            let mut prog = c.program(&t, &["", "g=1 b=1"], false);
+            prog.extend([delay(4), st1(c.nets.slot_sig(0), 'z'), delay(13)]);
+            let g = c.place("g").0;
+            prog.push(step(move |cx| {
+                assert_eq!(pv(cx.strength_of(sid(a), None, 0)), "La1");
+                None
+            }));
+            // 19 に b から駆動し直し、切り離して保持させると、10 後に x になる。
+            let b = c.nets.slot_sig(0);
+            prog.extend([st1(b, '1'), delay(0), st1(g, '0')]);
+            run_ok(&mut sim_with(
+                &c.nets,
+                vec![prog, watcher(&t, "a", a, 0, 9)],
+                order,
+            ));
+            assert_eq!(*t.borrow(), want, "{order} delayed {delayed}");
+        }
     }
 }
