@@ -1,5 +1,5 @@
 // vcs_check_ce.v -- one-case-per-run items of the VCS check set (M1-T32:
-// V-43 and later, M1 plan 12; M2-T20: V-80 and later, M2 plan 11).
+// V-43 and later, M1 plan 12; M2-T20, M2-T20b: V-80 and later, M2 plan 11).
 //
 // Each case is a separate compile, chosen with +define+VCSCHK_CE<case>,
 // because the point of most cases is whether the construct compiles at
@@ -41,6 +41,16 @@
 //   ce119a, ce119b (-sverilog), ce119c: V-119 variable on a gate output
 //   ce120a, ce120b: V-120 gate terminal wider than 1 bit
 //   ce121a..ce121d: V-121 force/release/assign/deassign in a function
+// M2-T20b (V-84, V-89, V-90 additions, V-122 and later; README 2.5):
+//   ce84k, m, n: V-84 weak x, force to z, decay after charge sharing
+//   ce89: also an output port wider than the net   ce90d: V-90 one net twice
+//   ce122a, ce122c: V-122 delay / charge strength of the inner declaration
+//   ce123a..ce123c: V-123 forms outside the standard
+//   ce124a, c, d: V-124 force that reads or names its own target (ce124d
+//     may not end by itself: needs a time limit)
+//   ce125a, g, j, m, o, p: V-125 force and release in switch networks
+//   ce129: V-129   ce130: V-130 conflict of charges
+//   (V-126..V-128, V-130, V-131 without trireg: vcs_check_sw.v)
 // Cases whose provisional result is a compile error print
 // "svsim=(compile error)" and DIFF when they do compile (like k37c).
 // Clause numbers are IEEE 1800-2023 from memory (not verified).
@@ -490,7 +500,8 @@ module vcs_check_ce;
   //      upper half of the net in the parent  23.3.3 / M1-T12.
   //      sv-sim treats the port as a continuous assignment to the whole
   //      net, so the upper half has two drivers: an error in M1 (UN0302,
-  //      resolution is M2; it would give "x5").  The value is recorded
+  //      resolution is M2; sv-sim gives "X5" since
+  //      M2-T14a: some of the upper bits agree).  The value is recorded
   //      only (NOEXP).
   // ==================================================================
   wire [7:0] ce55_b;
@@ -1115,6 +1126,126 @@ module vcs_check_ce;
   endtask
 `endif
 
+`ifdef VCSCHK_CE84K
+  // ==================================================================
+  // V-84 trireg (large) driven to x by an assignment of strength weak
+  //      6.6.4 / M2 4.7 (Q9-2).   k: strength
+  //      LaX = the charge (stronger than the driver) counts as well;
+  //      WeX = only the driver counts.  The value is x either way.
+  // ==================================================================
+  trireg (large) ce84_t;
+  reg ce84_d;
+  assign (weak0, weak1) ce84_t = ce84_d;
+
+  task ce_case;
+    begin
+      ce84_d = 1'bx;
+      #1;
+      $sformat(got, "%v", ce84_t);
+      vc_check("e84k", "V-84", got, "LaX");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE84M
+  // ==================================================================
+  // V-84, V-125(d) trireg holding 1 (no driver): force to z, then release
+  //      6.6.4, 10.6.2 / M2 4.7, 4.9.6.
+  //      m: values before, during and after the force
+  //         "1 z x": the 1 is lost      "1 z 1": the 1 comes back
+  //         "1 z z": the net stays z    "1 1 1": the force to z only
+  //         turns the drivers off
+  // ==================================================================
+  trireg ce84_t;
+  reg ce84_d, ce84_e;
+  reg ce84_v0, ce84_v1;
+  bufif1 g84 (ce84_t, ce84_d, ce84_e);
+
+  task ce_case;
+    begin
+      ce84_d = 1'b1;
+      ce84_e = 1'b1;
+      #1;
+      ce84_e = 1'b0;
+      #1;
+      ce84_v0 = ce84_t;
+      force ce84_t = 1'bz;
+      #1;
+      ce84_v1 = ce84_t;
+      release ce84_t;
+      #1;
+      $sformat(got, "%b %b %b", ce84_v0, ce84_v1, ce84_t);
+      vc_check("e84m", "V-84", got, "1 z x");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE84N
+  // ==================================================================
+  // V-84 start of the charge decay of a trireg whose charge was changed
+  //      by charge sharing  6.6.4, 28.16.2 / M2 4.9.2, 4.9.6.
+  //      s = trireg (small) #(0, 0, 50), l = trireg (large) without
+  //      decay, joined by a tranif1.
+  //      n: s holds 0, its driver goes off at +0; the switch is on from
+  //         +20 to +30 and gives s the 1 of l.  Time of the change of s to
+  //         x: 50 = counted from the driver off, 70 = from the start of
+  //         the sharing, 80 = from its end, none = no decay any more.
+  //      o: value of s at +40 (reference: 1 = the sharing worked)
+  //      p: s decays to x, then the switch is on for 10 ns and s is 1
+  //         again.  Time from switch-on to the next change to x:
+  //         none = it does not decay a second time, 50 / 60 = it does,
+  //         counted from the start / the end of the sharing.
+  //      q: value of s 5 ns after the switch is off again (reference: 1)
+  // ==================================================================
+  trireg (small) #(0, 0, 50) ce84_s;
+  trireg (large) ce84_l;
+  reg ce84_ds, ce84_dl, ce84_e, ce84_c;
+  reg ce84_v;
+  integer ce84_tx, ce84_t0;
+  bufif1 g84s (ce84_s, ce84_ds, ce84_e);
+  bufif1 g84l (ce84_l, ce84_dl, ce84_e);
+  tranif1 g84t (ce84_l, ce84_s, ce84_c);
+  always @(ce84_s) if (ce84_s === 1'bx) ce84_tx = $time;
+
+  task ce_case;
+    begin
+      ce84_c = 1'b0;
+      ce84_ds = 1'b0;
+      ce84_dl = 1'b1;
+      ce84_e = 1'b1;
+      #10;
+      ce84_tx = -1;
+      ce84_t0 = $time;
+      ce84_e = 1'b0;                    // +0
+      #20;
+      ce84_c = 1'b1;                    // +20
+      #10;
+      ce84_c = 1'b0;                    // +30
+      #10;
+      ce84_v = ce84_s;                  // +40
+      #160;                             // +200
+      if (ce84_tx < 0) got = "none";
+      else $sformat(got, "%0d", ce84_tx - ce84_t0);
+      vc_check("e84n", "V-84", got, "50");
+      $sformat(got, "%b", ce84_v);
+      vc_check("e84o", "V-84", got, "1");
+      ce84_t0 = $time;
+      ce84_c = 1'b1;
+      #10;
+      ce84_c = 1'b0;
+      ce84_tx = -1;
+      #5;
+      ce84_v = ce84_s;
+      #200;
+      if (ce84_tx < 0) got = "none";
+      else $sformat(got, "%0d", ce84_tx - ce84_t0);
+      vc_check("e84p", "V-84", got, "none");
+      $sformat(got, "%b", ce84_v);
+      vc_check("e84q", "V-84", got, "1");
+    end
+  endtask
+`endif
+
 `ifdef VCSCHK_CE85
   // ==================================================================
   // V-85 charge sharing: trireg (large) holding 1 and trireg (small)
@@ -1367,23 +1498,77 @@ module vcs_check_ce;
 
 `ifdef VCSCHK_CE89
   // ==================================================================
-  // V-89 an 8-bit input port on a 4-bit net driven with pull strength
-  //      23.3.3 / M2 4.5 (U-5: the port is an alias of the net).
-  //      a: strength of bit 0 in the child   b: bits 7:4 in the child
+  // V-89, V-117 ports wider than the net connected to them  23.3.3 /
+  //      M2 4.5 (v1.4: such ports are continuous assignments, as in M1,
+  //      until the result of this case is known).
+  //      input port: 8 bits, on a 4-bit net driven with pull strength
+  //      a: strength of bit 0 in the child: St1 = the port is a separate
+  //         net driven by a continuous assignment, Pu1 = the port is the
+  //         same net (alias) and keeps the strength
+  //      b: bits 7:4 in the child: 0000 = extended with 0,
+  //         zzzz = not connected
+  //      e: the same question as a, by value: in the child, bit 0 goes
+  //         through an nmos to a net with a pulldown:
+  //         1 = the port is strong, x = the port kept the pull strength
+  //      output port: 8 bits, with a pullup on bit 0, on a 4-bit net
+  //      c: strength of bit 0 in the parent (St1 / Pu1 as in a)
+  //      d: by value, as in e, in the parent
+  //      f: bit 1 (no driver in the child) in the parent (reference: z)
   // ==================================================================
   wire [3:0] ce89_n;
   reg [3:0] ce89_d;
+  reg ce89_on;
   assign (pull0, pull1) ce89_n = ce89_d;
-  vcs_check_ce_m89 u89 (.i(ce89_n));
+  vcs_check_ce_m89 u89 (.i(ce89_n), .on(ce89_on));
+  wire [3:0] ce89_w;
+  wire ce89_y;
+  vcs_check_ce_m89o u89o (.o(ce89_w));
+  nmos g89 (ce89_y, ce89_w[0], ce89_on);
+  pulldown g89p (ce89_y);
 
   task ce_case;
     begin
       ce89_d = 4'b0001;
+      ce89_on = 1'b1;
       #1;
       $sformat(got, "%v", u89.i[0]);
-      vc_check("e89a", "V-89", got, "Pu1");
+      vc_check("e89a", "V-89", got, "St1");
       $sformat(got, "%b", u89.i[7:4]);
-      vc_check("e89b", "V-89", got, "zzzz");
+      vc_check("e89b", "V-89", got, "0000");
+      $sformat(got, "%v", ce89_w[0]);
+      vc_check("e89c", "V-89", got, "St1");
+      $sformat(got, "%b", ce89_y);
+      vc_check("e89d", "V-89", got, "1");
+      $sformat(got, "%b", u89.y);
+      vc_check("e89e", "V-89", got, "1");
+      $sformat(got, "%b", ce89_w[1]);
+      vc_check("e89f", "V-89", got, "z");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE90D
+  // ==================================================================
+  // V-90, V-124 force of a concatenation that names one net twice, by two
+  //      names: the parent net w and the input port i of the child that w
+  //      is connected to (scalar, by name)  10.6.2, 23.3.3 / M2 5.1.
+  //      d: force {w, u.i} = 2'b10; prints w and u.i
+  //         "0 0": one net, the rightmost bit of the right side wins
+  //         "1 1": one net, the leftmost bit wins   "1 0": two nets
+  // ==================================================================
+  wire ce90_w;
+  reg ce90_d;
+  assign ce90_w = ce90_d;
+  vcs_check_ce_m90 u90 (.i(ce90_w));
+
+  task ce_case;
+    begin
+      ce90_d = 1'bx;
+      #1;
+      force {ce90_w, u90.i} = 2'b10;
+      #1;
+      $sformat(got, "%b %b", ce90_w, u90.i);
+      vc_check("e90d", "V-90", got, "0 0");
     end
   endtask
 `endif
@@ -1819,6 +2004,563 @@ module vcs_check_ce;
   endtask
 `endif
 
+`ifdef VCSCHK_CE122A
+  // ==================================================================
+  // V-122 a net delay in the declaration inside the child, on nets of the
+  //      same type joined by an inout port  23.3.3.7, 6.7 / M2 4.5.
+  //      The parent drives the net.  Prints the time from the change of
+  //      the driver to the change of the parent net and of the child net.
+  //      a: wire (parent), wire #3 (child):
+  //         "3 3" = one net, the inner delay is used
+  //         "0 0" = one net, the inner delay is ignored
+  //         "0 3" = two nets
+  //      b: wire #5 (parent), wire #3 (child):
+  //         "5 5" = the outer delay is used   "3 3" = the inner one
+  //         "5 8" = two nets                  "8 8" = the sum
+  // ==================================================================
+  wire ce122_n;
+  wire #5 ce122_m;
+  reg ce122_d;
+  integer ce122_t0, ce122_tn, ce122_tm;
+  assign ce122_n = ce122_d;
+  assign ce122_m = ce122_d;
+  vcs_check_ce_m122 u122n (.p(ce122_n));
+  vcs_check_ce_m122 u122m (.p(ce122_m));
+  always @(ce122_n) ce122_tn = $time;
+  always @(ce122_m) ce122_tm = $time;
+
+  task ce_case;
+    begin
+      ce122_d = 1'b0;
+      #30;
+      ce122_t0 = $time;
+      ce122_d = 1'b1;
+      #30;
+      $sformat(got, "%0d %0d", ce122_tn - ce122_t0, u122n.t - ce122_t0);
+      vc_check("e122a", "V-122", got, "3 3");
+      $sformat(got, "%0d %0d", ce122_tm - ce122_t0, u122m.t - ce122_t0);
+      vc_check("e122b", "V-122", got, "5 5");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE122C
+  // ==================================================================
+  // V-122 the charge strength in the declaration inside the child, on
+  //      trireg nets joined by an inout port  23.3.3.7, 6.6.4 / M2 4.5.
+  //      Prints the held strength of the parent net and the child net.
+  //      c: trireg (parent), trireg (small) (child):
+  //         "Sm1 Sm1" = the inner one is used, "Me1 Me1" = the default
+  //         medium of the outer one is used, "Me1 Sm1" = two nets
+  //      d: trireg (large) (parent), trireg (small) (child):
+  //         "La1 La1" = the outer one is used
+  // ==================================================================
+  trireg ce122_n;
+  trireg (large) ce122_m;
+  reg ce122_d, ce122_e;
+  bufif1 g122n (ce122_n, ce122_d, ce122_e);
+  bufif1 g122m (ce122_m, ce122_d, ce122_e);
+  vcs_check_ce_m122 u122n (.p(ce122_n));
+  vcs_check_ce_m122 u122m (.p(ce122_m));
+
+  task ce_case;
+    begin
+      ce122_d = 1'b1;
+      ce122_e = 1'b1;
+      #1;
+      ce122_e = 1'b0;
+      #1;
+      $sformat(got, "%v %v", ce122_n, u122n.p);
+      vc_check("e122c", "V-122", got, "Sm1 Sm1");
+      $sformat(got, "%v %v", ce122_m, u122m.p);
+      vc_check("e122d", "V-122", got, "La1 La1");
+    end
+  endtask
+`endif
+
+  // ==================================================================
+  // V-123 forms outside the standard that Icarus accepts
+  //      10.6, 28.10 / M2 11.  Provisional: errors.
+  //      a: force of a bit-select of a variable (SM0030)
+  //      b: procedural assign to a bit-select of a variable (SM0030)
+  //      c: pullup with two terminals (SM0028)
+  //      (An instance with "#1" without parentheses: V-72, run ce72.)
+  //      If it compiles, got shows what it does: a, b: the variable
+  //      (4'b0000 before; bit 1 is set to 1), c: the two nets.
+  // ==================================================================
+`ifdef VCSCHK_CE123A
+  reg [3:0] ce123_r;
+
+  task ce_case;
+    begin
+      ce123_r = 4'b0000;
+      #1;
+      force ce123_r[1] = 1'b1;
+      #1;
+      $sformat(got, "%b", ce123_r);
+      vc_check("e123a", "V-123", got, "(compile error)");
+    end
+  endtask
+`endif
+`ifdef VCSCHK_CE123B
+  reg [3:0] ce123_r;
+
+  task ce_case;
+    begin
+      ce123_r = 4'b0000;
+      #1;
+      assign ce123_r[1] = 1'b1;
+      #1;
+      $sformat(got, "%b", ce123_r);
+      vc_check("e123b", "V-123", got, "(compile error)");
+    end
+  endtask
+`endif
+`ifdef VCSCHK_CE123C
+  wire ce123_a, ce123_b;
+  pullup g123 (ce123_a, ce123_b);
+
+  task ce_case;
+    begin
+      #1;
+      $sformat(got, "%b %b", ce123_a, ce123_b);
+      vc_check("e123c", "V-123", got, "(compile error)");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE124A
+  // ==================================================================
+  // V-124 force {a, b} = {b, c}: the right side reads a net that the same
+  //      force drives  10.6.2 / M2 5.1.  a and b are driven to 0; prints
+  //      a and b.
+  //      a: 1 ns after the force with c = 1
+  //         "1 1" = evaluated again until nothing changes
+  //         "0 1" = evaluated once (a keeps the old b)
+  //      b: 1 ns after c changes to 0
+  //         "0 0" = follows c completely   "1 0" = a is one step behind
+  //         "1 1" = the force does not follow c at all
+  // ==================================================================
+  wire ce124_a, ce124_b;
+  reg ce124_c, ce124_d;
+  assign ce124_a = ce124_d;
+  assign ce124_b = ce124_d;
+
+  task ce_case;
+    begin
+      ce124_d = 1'b0;
+      ce124_c = 1'b1;
+      #1;
+      force {ce124_a, ce124_b} = {ce124_b, ce124_c};
+      #1;
+      $sformat(got, "%b %b", ce124_a, ce124_b);
+      vc_check("e124a", "V-124", got, "1 1");
+      ce124_c = 1'b0;
+      #1;
+      $sformat(got, "%b %b", ce124_a, ce124_b);
+      vc_check("e124b", "V-124", got, "0 0");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE124C
+  // ==================================================================
+  // V-124 the same net twice on the left side: force {a, a} = 2'b10
+  //      10.6.2 / M2 5.1.   c: value of a
+  //      0 = the rightmost bit of the right side is used, 1 = the leftmost
+  //      bit, x = the two bits conflict
+  // ==================================================================
+  wire ce124_a;
+  reg ce124_d;
+  assign ce124_a = ce124_d;
+
+  task ce_case;
+    begin
+      ce124_d = 1'bz;                   // neither 0 nor 1 without the force
+      #1;
+      force {ce124_a, ce124_a} = 2'b10;
+      #1;
+      $sformat(got, "%b", ce124_a);
+      vc_check("e124c", "V-124", got, "0");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE124D
+  // ==================================================================
+  // V-124 force a = ~a: endless loop, error, or evaluated once?
+  //      10.6.2 / M2 5.1.  This run MAY NOT END BY ITSELF: use a time
+  //      limit (run_vcs.sh stops it after 60 s, exit=124 or 137).
+  //      Raw lines (the VCSCHK line comes first, before the force):
+  //        VCSRAW e124d before 0     always
+  //        VCSRAW e124d after <a>    only if the simulator goes on
+  //      Provisional: only the first line; sv-sim stops with a runtime
+  //      error (RT0002).
+  // ==================================================================
+  reg ce124_a;
+
+  task ce_case;
+    begin
+      ce124_a = 1'b0;
+      #1;
+      vc_raw_chk("e124d", "V-124", "before 0");
+      $display("VCSRAW e124d before %b", ce124_a);
+`ifndef VCSCHK_NOFFLUSH
+      $fflush;
+`endif
+      #1;
+      force ce124_a = ~ce124_a;
+      #1;
+      $display("VCSRAW e124d after %b", ce124_a);
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE125A
+  // ==================================================================
+  // V-125 (a), (b), (c) force of a net that is joined to other nets by
+  //      tran  10.6.2, 28.8 / M2 4.9.6 (test-plan W-26).
+  //      a: force n = 1; values of n and of four other nets:
+  //           w (tran, no driver), r (rtran, no driver),
+  //           d (tran, driven St0), p (tran, pulldown)
+  //         expected "1 1 1 x 1".  0/z at w and r = the force does not
+  //         pass the switch; 0 at d = only the driver counts;
+  //         1 at d = the force itself reaches d
+  //      b: the strengths of the same nets
+  //      c: St1 (net s) -tran- m -tran- Pu0 (net q), force m = z;
+  //         values s m q: "1 z 0" = the force cuts the path,
+  //         "1 z 1" or "1 1 1" = the St1 still reaches q
+  //      d: St1 (net s) -tran- m -tran- v (no driver), force m = 0;
+  //         values s m v (reference: "x 0 0")
+  //      e: the same nets in the statement right after "release m;"
+  //         "1 1 1" = the network is solved at once
+  //      f: the same nets 1 ns later (reference: "1 1 1")
+  // ==================================================================
+  wire ce125_n1, ce125_n2, ce125_n3, ce125_n4;
+  wire ce125_w, ce125_r, ce125_d, ce125_p;
+  wire ce125_s, ce125_m, ce125_q;
+  wire ce125_s2, ce125_m2, ce125_v;
+  reg ce125_0, ce125_1;
+  tran g125a (ce125_n1, ce125_w);
+  rtran g125b (ce125_n2, ce125_r);
+  tran g125c (ce125_n3, ce125_d);
+  assign ce125_d = ce125_0;
+  tran g125d (ce125_n4, ce125_p);
+  pulldown g125e (ce125_p);
+  assign ce125_s = ce125_1;
+  tran g125f (ce125_s, ce125_m);
+  tran g125g (ce125_m, ce125_q);
+  assign (pull0, pull1) ce125_q = ce125_0;
+  assign ce125_s2 = ce125_1;
+  tran g125h (ce125_s2, ce125_m2);
+  tran g125i (ce125_m2, ce125_v);
+
+  task ce_case;
+    reg [2:0] v0, v1;
+    begin
+      ce125_0 = 1'b0;
+      ce125_1 = 1'b1;
+      #1;
+      force ce125_n1 = 1'b1;
+      force ce125_n2 = 1'b1;
+      force ce125_n3 = 1'b1;
+      force ce125_n4 = 1'b1;
+      #1;
+      $sformat(got, "%b %b %b %b %b", ce125_n1, ce125_w, ce125_r, ce125_d,
+               ce125_p);
+      vc_check("e125a", "V-125", got, "1 1 1 x 1");
+      $sformat(got, "%v %v %v %v %v", ce125_n1, ce125_w, ce125_r, ce125_d,
+               ce125_p);
+      vc_check("e125b", "V-125", got, "St1 St1 Pu1 StX St1");
+      force ce125_m = 1'bz;
+      #1;
+      $sformat(got, "%b %b %b", ce125_s, ce125_m, ce125_q);
+      vc_check("e125c", "V-125", got, "1 z 0");
+      force ce125_m2 = 1'b0;
+      #1;
+      v0 = {ce125_s2, ce125_m2, ce125_v};
+      release ce125_m2;
+      v1 = {ce125_s2, ce125_m2, ce125_v};
+      #1;
+      $sformat(got, "%b %b %b", v0[2], v0[1], v0[0]);
+      vc_check("e125d", "V-125", got, "x 0 0");
+      $sformat(got, "%b %b %b", v1[2], v1[1], v1[0]);
+      vc_check("e125e", "V-125", got, "1 1 1");
+      $sformat(got, "%b %b %b", ce125_s2, ce125_m2, ce125_v);
+      vc_check("e125f", "V-125", got, "1 1 1");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE125G
+  // ==================================================================
+  // V-125 (e) force of a supply0 net that is joined to a net by tran
+  //      6.6.6, 10.6.2, 28.8 / M2 4.9.4, 4.9.6 (test-plan W-42).
+  //      g: values of the supply net and of the other net, force to 1
+  //         "1 1" = the forced value passes   "1 0" = the other net still
+  //         gets the supply value   "0 0" = the force has no effect
+  //      h: strengths of the same
+  //      i: values after the release (reference: "0 0")
+  // ==================================================================
+  supply0 ce125_g;
+  wire ce125_c;
+  tran g125 (ce125_g, ce125_c);
+
+  task ce_case;
+    begin
+      #1;
+      force ce125_g = 1'b1;
+      #1;
+      $sformat(got, "%b %b", ce125_g, ce125_c);
+      vc_check("e125g", "V-125", got, "1 1");
+      $sformat(got, "%v %v", ce125_g, ce125_c);
+      vc_check("e125h", "V-125", got, "St1 St1");
+      release ce125_g;
+      #1;
+      $sformat(got, "%b %b", ce125_g, ce125_c);
+      vc_check("e125i", "V-125", got, "0 0");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE125J
+  // ==================================================================
+  // V-125 (d) force and release of a trireg without a driver, no switch
+  //      6.6.4, 10.6.2 / M2 4.7, 4.9.6 (test-plan W-30).
+  //      j: t holds 0; force t = 1; release.  Values before, during and
+  //         after the force: "0 1 1" = the forced value stays as the
+  //         charge, "0 1 0" = back to the charge before the force
+  //      k: strength after the release
+  //      l: u = trireg #(0, 0, 50) holds 0, its driver goes off at +0;
+  //         force u = 1 at +20, release at +40.  Time of the change of u
+  //         to x: 90 = counted from the release, 50 = from the driver off,
+  //         70 = from the force, none = no decay any more
+  //      (force to z: run ce84m)
+  // ==================================================================
+  trireg ce125_t;
+  trireg #(0, 0, 50) ce125_u;
+  reg ce125_d, ce125_e;
+  reg ce125_v0, ce125_v1;
+  integer ce125_tx, ce125_t0;
+  bufif1 g125t (ce125_t, ce125_d, ce125_e);
+  bufif1 g125u (ce125_u, ce125_d, ce125_e);
+  always @(ce125_u) if (ce125_u === 1'bx) ce125_tx = $time;
+
+  task ce_case;
+    begin
+      ce125_d = 1'b0;
+      ce125_e = 1'b1;
+      #10;
+      ce125_tx = -1;
+      ce125_t0 = $time;
+      ce125_e = 1'b0;                   // +0
+      #20;
+      ce125_v0 = ce125_t;
+      force ce125_t = 1'b1;             // +20
+      force ce125_u = 1'b1;
+      #20;
+      ce125_v1 = ce125_t;
+      release ce125_t;                  // +40
+      release ce125_u;
+      #10;
+      $sformat(got, "%b %b %b", ce125_v0, ce125_v1, ce125_t);
+      vc_check("e125j", "V-125", got, "0 1 1");
+      $sformat(got, "%v", ce125_t);
+      vc_check("e125k", "V-125", got, "Me1");
+      #150;
+      if (ce125_tx < 0) got = "none";
+      else $sformat(got, "%0d", ce125_tx - ce125_t0);
+      vc_check("e125l", "V-125", got, "90");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE125M
+  // ==================================================================
+  // V-125 (d) the same in a switch network: t = trireg (medium) and
+  //      u = trireg (small), both holding 0 and joined by tran; force
+  //      t = 1; release  6.6.4, 10.6.2, 28.8 / M2 4.9.6 (W-30).
+  //      m: values of t and u after the release: "1 1" = the forced value
+  //         stays as the charge, "0 0" = back to the charge before it
+  //      n: strengths of the same
+  // ==================================================================
+  trireg (medium) ce125_t;
+  trireg (small) ce125_u;
+  reg ce125_d, ce125_e;
+  bufif1 g125t (ce125_t, ce125_d, ce125_e);
+  tran g125 (ce125_t, ce125_u);
+
+  task ce_case;
+    begin
+      ce125_d = 1'b0;
+      ce125_e = 1'b1;
+      #1;
+      ce125_e = 1'b0;
+      #1;
+      force ce125_t = 1'b1;
+      #1;
+      release ce125_t;
+      #1;
+      $sformat(got, "%b %b", ce125_t, ce125_u);
+      vc_check("e125m", "V-125", got, "1 1");
+      $sformat(got, "%v %v", ce125_t, ce125_u);
+      vc_check("e125n", "V-125", got, "Me1 Me1");
+    end
+  endtask
+`endif
+
+  // ==================================================================
+  // V-125 release of a net with a net delay (wire #5)  6.7, 10.6.2 /
+  //      M2 4.9.6, 4.11.
+  //      ce125o: the net alone (items o, q)
+  //      ce125p: the net joined to another net by tran (items p, r)
+  //      o, p: the driver is 0 all the time, the net is forced to 1.
+  //         Time from the release to the change of the net to 0:
+  //         0 = the release does not use the net delay, 5 = it does
+  //      q, r: the driver changes from 0 to 1, 2 ns later the net (forced
+  //         to x) is released.  Prints the value of the net in the
+  //         statement after the release, and the time from the release to
+  //         the change of the net to 1:
+  //         "0 3" = back to the old value, the delay goes on as if there
+  //                 had been no force
+  //         "1 0" = back to the value of the driver at once
+  //         "x 3" / "x 5" = x until the delay (from the change of the
+  //                 driver / from the release) is over
+  // ==================================================================
+`ifdef VCSCHK_CE125O
+`define CE125_ID1 "e125o"
+`define CE125_ID2 "e125q"
+`define CE125_EXP2 "0 3"
+`endif
+`ifdef VCSCHK_CE125P
+`define CE125_ID1 "e125p"
+`define CE125_ID2 "e125r"
+`define CE125_EXP2 "1 0"
+`endif
+`ifdef CE125_ID1
+  wire #5 ce125_n;
+  reg ce125_d, ce125_v;
+  integer ce125_t0, ce125_t1, ce125_tr; // changes to 0, to 1; the release
+  assign ce125_n = ce125_d;
+`ifdef VCSCHK_CE125P
+  wire ce125_c;
+  tran g125 (ce125_n, ce125_c);
+`endif
+  always @(ce125_n) begin
+    if (ce125_n === 1'b0) ce125_t0 = $time;
+    if (ce125_n === 1'b1) ce125_t1 = $time;
+  end
+
+  task ce_case;
+    begin
+      ce125_d = 1'b0;
+      #20;
+      force ce125_n = 1'b1;
+      #20;
+      ce125_t0 = -1;
+      ce125_tr = $time;
+      release ce125_n;
+      #20;
+      if (ce125_t0 < 0) got = "none";
+      else $sformat(got, "%0d", ce125_t0 - ce125_tr);
+      vc_check(`CE125_ID1, "V-125", got, "0");
+      force ce125_n = 1'bx;
+      #20;
+      ce125_d = 1'b1;
+      #2;
+      ce125_t1 = -1;
+      ce125_tr = $time;
+      release ce125_n;
+      ce125_v = ce125_n;
+      #20;
+      if (ce125_t1 < 0) $sformat(got, "%b none", ce125_v);
+      else $sformat(got, "%b %0d", ce125_v, ce125_t1 - ce125_tr);
+      vc_check(`CE125_ID2, "V-125", got, `CE125_EXP2);
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE129
+  // ==================================================================
+  // V-129 charge sharing with a net behind it: t1 = trireg (medium)
+  //      holding 1 -tranif1- t2 = trireg (small) holding 0 -rtran- w
+  //      6.6.4.1, 28.8, 28.14 / M2 4.9.2 (W-18).  Order: t1 t2 w.
+  //      a, b: values and strengths with the switch on
+  //         w = 1: only the winning charge passes t2
+  //         w = x: the losing 0 of t2 reaches w as well
+  //      c, d: values and strengths after the switch is off again
+  //         t2 = 1: t2 keeps the value it got, with its own size
+  // ==================================================================
+  trireg (medium) ce129_t1;
+  trireg (small) ce129_t2;
+  wire ce129_w;
+  reg ce129_d1, ce129_d2, ce129_e, ce129_c;
+  bufif1 g129a (ce129_t1, ce129_d1, ce129_e);
+  bufif1 g129b (ce129_t2, ce129_d2, ce129_e);
+  tranif1 g129c (ce129_t1, ce129_t2, ce129_c);
+  rtran g129d (ce129_t2, ce129_w);
+
+  task ce_case;
+    begin
+      ce129_c = 1'b0;
+      ce129_d1 = 1'b1;
+      ce129_d2 = 1'b0;
+      ce129_e = 1'b1;
+      #1;
+      ce129_e = 1'b0;
+      #1;
+      ce129_c = 1'b1;
+      #1;
+      $sformat(got, "%b %b %b", ce129_t1, ce129_t2, ce129_w);
+      vc_check("e129a", "V-129", got, "1 1 1");
+      $sformat(got, "%v %v %v", ce129_t1, ce129_t2, ce129_w);
+      vc_check("e129b", "V-129", got, "Me1 Me1 Sm1");
+      ce129_c = 1'b0;
+      #1;
+      $sformat(got, "%b %b %b", ce129_t1, ce129_t2, ce129_w);
+      vc_check("e129c", "V-129", got, "1 1 1");
+      $sformat(got, "%v %v %v", ce129_t1, ce129_t2, ce129_w);
+      vc_check("e129d", "V-129", got, "Me1 Sm1 Sm1");
+    end
+  endtask
+`endif
+
+`ifdef VCSCHK_CE130
+  // ==================================================================
+  // V-130 a conflict of two charges with a wor behind it: t1 = trireg
+  //      holding 1 -tranif1- t2 = trireg holding 0 -tran- w (wor)
+  //      6.6.4.1, 28.8, 28.12.4 / M2 4.9.1 (P2), 4.9.2.  Order: t1 t2 w.
+  //      i, j: values and strengths with the switch on
+  //         w = x: the conflict (x) passes; w = 1: the wor gets 0 and 1
+  //      (the conflicts of drivers: run sw, n130a-h)
+  // ==================================================================
+  trireg (medium) ce130_t1, ce130_t2;
+  wor ce130_w;
+  reg ce130_d1, ce130_d2, ce130_e, ce130_c;
+  bufif1 g130a (ce130_t1, ce130_d1, ce130_e);
+  bufif1 g130b (ce130_t2, ce130_d2, ce130_e);
+  tranif1 g130c (ce130_t1, ce130_t2, ce130_c);
+  tran g130d (ce130_t2, ce130_w);
+
+  task ce_case;
+    begin
+      ce130_c = 1'b0;
+      ce130_d1 = 1'b1;
+      ce130_d2 = 1'b0;
+      ce130_e = 1'b1;
+      #1;
+      ce130_e = 1'b0;
+      #1;
+      ce130_c = 1'b1;
+      #1;
+      $sformat(got, "%b %b %b", ce130_t1, ce130_t2, ce130_w);
+      vc_check("e130i", "V-130", got, "x x x");
+      $sformat(got, "%v %v %v", ce130_t1, ce130_t2, ce130_w);
+      vc_check("e130j", "V-130", got, "MeX MeX MeX");
+    end
+  endtask
+`endif
+
   initial begin
     vc_begin("vcs_check_ce.v");
     #10;
@@ -1934,9 +2676,26 @@ endmodule
 `endif
 
 `ifdef VCSCHK_CE89
-module vcs_check_ce_m89 (i);
+module vcs_check_ce_m89 (i, on);
   input [7:0] i;
+  input on;
   wire [7:0] use_i;
+  wire y;
+  assign use_i = i;
+  nmos g (y, i[0], on);
+  pulldown p (y);
+endmodule
+
+module vcs_check_ce_m89o (o);
+  output [7:0] o;
+  pullup g (o[0]);
+endmodule
+`endif
+
+`ifdef VCSCHK_CE90D
+module vcs_check_ce_m90 (i);
+  input i;
+  wire use_i;
   assign use_i = i;
 endmodule
 `endif
@@ -1978,5 +2737,21 @@ module vcs_check_ce_m117 (i, d);
   input i;
   input d;
   assign i = d;
+endmodule
+`endif
+
+`ifdef VCSCHK_CE122A
+module vcs_check_ce_m122 (p);
+  inout p;
+  wire #3 p;
+  integer t;
+  always @(p) t = $time;
+endmodule
+`endif
+
+`ifdef VCSCHK_CE122C
+module vcs_check_ce_m122 (p);
+  inout p;
+  trireg (small) p;
 endmodule
 `endif

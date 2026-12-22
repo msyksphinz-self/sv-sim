@@ -1,7 +1,31 @@
-# VCS 確認用テスト集 (M1-T8、M1-T32・M2-T20 で追加)
+# VCS 確認用テスト集 (M1-T8、M1-T32・M2-T20・M2-T20b で追加)
+
+## まず実行してほしいもの
+
+**実行できる回数で選んでください。どちらも `tests/vcs-check` で実行し、返すのは `summary.txt` 1 つです。**
+
+| 場合 | コマンド | 量 |
+|---|---|---|
+| **1 回だけ** | `sh run_vcs.sh` → `vcs_logs/summary.txt` | 全部 (コンパイル 136 回)。優先組が最初に流れます |
+| **2 回できる** | 先に `VCSCHK_ONLY=first sh run_vcs.sh first_logs` → `first_logs/summary.txt` を先に返す。後で上の全部 | 優先組はコンパイル 9 回 |
+
+**優先組** (`first`)。M2a の実装の判断がこの結果を待っています。上ほど優先です。V-132 は業務の設計で起こりうる書き方で、sv-sim の暫定では出力が x のままになるので、特に確かめたい項目です。時間が無ければ `VCSCHK_ONLY="net sw ce89" sh run_vcs.sh first_logs` のように実行名で選べます。
+
+| 順 | 実行 | 何が決まるか | いちばん見たい行 |
+|---|---|---|---|
+| 1 | `net` | 強度の組み合わせの定義 (V-81、V-82、V-110、V-113、V-114)、`%v` の書式 (V-80) | n81a–g、n82a–b、n113a、n114a、n80e–h |
+| 2 | `sw` | **電源を `wire vdd = 1'b1;` と書いた `tranif` のインバータの鎖で、時刻 0 の x が消えるか (V-132)**。スイッチ網の値の決め方: ネットで負けた値がその先に通るか (V-87、V-126〜V-128、V-130、V-131) | **n132b**、**n132c**、**n87e**、n126a、n126c、n127b–c、n128b–c |
+| 3 | `ce89`、`ce55` | 幅の違うポートのつなぎ方: 余りのビットが 0 か z か、強度が通るか (V-89、V-117、V-55)。RTL でよくある形です | **e89b**、e89d、e89e、e55a |
+| 4 | `ce125a` | `force` した値が `tran` の先に伝わるか、`release` の直後の値 (V-125) | e125a、e125c、e125e |
+| 5 | `ce85`、`ce86`、`ce129` | `trireg` の電荷の共有 (V-85、V-86、V-129) | e85a、e129a、e129c |
+| 6 | `ce124a` | 右辺が自分の対象を読む `force` (V-124) | e124a、e124b |
+
+- 結果の行の読み方は §4、項目ごとの「この値ならこういう意味」は §2.5 の表です。`DIFF` は失敗ではなく「sv-sim の暫定と違う」という情報です。
+- 値の項目 (`%b`) と強度の項目 (`%v`) を分けてあります。`%v` の書式だけが違うとき (V-80) も、値の項目で判断できます。
+- `ce124d` (`force a = ~a`) だけは、**自分では終わらない可能性**があります。`run_vcs.sh` は最後に、60 秒の制限付きで流します (`timeout` コマンドが無ければ飛ばします)。手で流す場合も必ず制限を付けてください。
 
 IEEE 1800 で決まっていない挙動や、実装によって分かれる挙動を、業務環境の VCS で実行して確かめるためのテスト集です (M0 の決定 U-7)。
-対象は M0 の V-1〜V-18 (M0 test-plan 付録 A の A-1〜A-18) と、M1 で追加した V-19〜V-41、M1 の作業中に決定事項ログに増えた V-42〜V-60 と番号の無かった候補 (V-61〜V-78 を振った) です (`docs/milestones/M0/plan.md` §11、`docs/milestones/M1/plan.md` §11・§12)。M1-T32 で足した分の説明は §2.3 にまとめています。M2-T20 で、ネットと強度などの V-79〜V-121 (M2a の分) を足しました (§2.4)。
+対象は M0 の V-1〜V-18 (M0 test-plan 付録 A の A-1〜A-18) と、M1 で追加した V-19〜V-41、M1 の作業中に決定事項ログに増えた V-42〜V-60 と番号の無かった候補 (V-61〜V-78 を振った) です (`docs/milestones/M0/plan.md` §11、`docs/milestones/M1/plan.md` §11・§12)。M1-T32 で足した分の説明は §2.3 にまとめています。M2-T20 で、ネットと強度などの V-79〜V-121 (M2a の分) を足しました (§2.4)。M2-T20b で V-122〜V-132 と、V-84・V-87・V-89・V-90 の追加を足しました (§2.5)。
 
 各項目は「VCS で実行した値 (`got`)」と「sv-sim の暫定の値 (`svsim`)」を 1 行に並べ、一致すれば `MATCH`、違えば `DIFF` を出します。
 ログをそのまま返してもらえば、どの項目が違うかがログだけで分かります。
@@ -19,7 +43,8 @@ sh run_vcs.sh                 # 出力は vcs_logs/ に入る
 # → vcs_logs/summary.txt を返してください
 ```
 
-- 1 回の実行で全項目 (コンパイル 115 回、simv の単独実行 2 回) が流れ、`vcs_logs/summary.txt` に必要な行が全部まとまります。M1-T32 でコンパイルが 41 回増えました (1 実行 1 項目の `ce*` が 36 回、VCD が 2 回、ライブラリが 3 回。§2.3)。M2-T20 で 51 回増えました (`net`・`net_sv` と、1 実行 1 ケースの `ce80a`〜`ce121d` が 49 回。§2.4)。
+- 1 回の実行で全項目 (コンパイル 136 回、simv の単独実行 3 回) が流れ、`vcs_logs/summary.txt` に必要な行が全部まとまります。M1-T32 でコンパイルが 41 回増えました (1 実行 1 項目の `ce*` が 36 回、VCD が 2 回、ライブラリが 3 回。§2.3)。M2-T20 で 51 回増えました (`net`・`net_sv` と、1 実行 1 ケースの `ce80a`〜`ce121d` が 49 回。§2.4)。M2-T20b でコンパイルが 21 回、simv の単独実行が 1 回増えました (`sw` と、`ce84k`〜`ce130`。§2.5)。
+- `summary.txt` の先頭の `## overview` に、実行ごとの終了コード・エラーの数・`VCSCHK-END` の行が並びます。`(no VCSCHK-END)` はコンパイルエラーか途中で止まった実行です (それが結果である実行もあります)。
 - 普段のオプションを使う場合は環境変数で渡します (U-7。ユーザに確認中の事項です)。
   ```sh
   VCS_OPTS="-full64 +v2k" sh run_vcs.sh
@@ -31,6 +56,7 @@ sh run_vcs.sh                 # 出力は vcs_logs/ に入る
   | `VCS_OPTS` | `-full64` | すべての vcs コマンドに付けるオプション |
   | `VCS_UCLI_OPTS` | `-debug_access` | `$stop` を UCLI で流すときのコンパイルオプション (版が古く `-debug_access` が無ければ `-debug_pp` 等に) |
   | `VCSCHK_TIMEOUT` | `600` | 1 コマンドの制限時間 (秒)。`timeout` コマンドがある場合だけ |
+  | `VCSCHK_ONLY` | (なし = 全部) | `first` で優先組だけ、実行名を空白区切りで並べるとその実行だけ |
   | `VCSCHK_NO_MDIR` | (なし) | `1` にすると `-Mdir=` を付けない (この版で `-Mdir=` が通らない場合) |
 - 各実行の成果物は出力先に置きます: `<run>.log` (`-l` のログ)、`<run>.out` (標準出力・標準エラー)、`<run>.exit` (終了コード)、`<run>.cmd` (実際のコマンド)。`simv` と `csrc` も `-o`・`-Mdir=` で出力先に作るので、このディレクトリは汚れません。V-49 の VCD も plusarg (`+vcdfile=<出力先>/vcd.vcd`) で出力先に書きます。
 - シミュレーションの標準入力は全部 `/dev/null` です。`$stop` で入力待ちになっても止まりません (R-19)。
@@ -46,6 +72,7 @@ sh run_vcs.sh                 # 出力は vcs_logs/ に入る
 | `v_sv` | `vcs -full64 -sverilog vcs_check_v.v -R -l v_sv.log` | 同じファイルを SV モードで |
 | `sv` | `vcs -full64 -sverilog vcs_check_sv.sv -R -l sv.log` | SV が要る項目 |
 | `net` / `net_sv` | `vcs -full64 vcs_check_net.v -R -l net.log` / `vcs -full64 -sverilog vcs_check_net.v -R -l net_sv.log` | V-79〜V-118 のうちネット・強度・遅延・`force` (§2.4) |
+| `sw` | `vcs -full64 vcs_check_sw.v -R -l sw.log` | V-87 (追加)、V-126〜V-128、V-130〜V-132 のスイッチ網 (§2.5) |
 | `warn` | `vcs -full64 +lint=all vcs_check_warn.v -R -l warn.log` | V-18, V-11 の警告 (コンパイルログを見る) |
 | `warn_w10` | `vcs -full64 +lint=all +define+VCSCHK_W10 vcs_check_warn.v -R -l warn_w10.log` | V-10 (定数式の `$clog2(x)`) |
 | `stop_null` | `vcs -full64 vcs_check_stop.v -R -l stop_null.log < /dev/null ; echo "exit=$?"` | V-24 (方法 1) |
@@ -66,6 +93,8 @@ sh run_vcs.sh                 # 出力は vcs_logs/ に入る
 | `fl_env1` / `fl_env2` | `VCSCHK_F39ENV=$PWD/vcs_check_filelist/env vcs -full64 +define+F39_MODE_ENV1 -f vcs_check_filelist/list_env1.f -R -l fl_env1.log` (env2 は `ENV2`、`list_env2.f`) | V-39 (`$VAR`・`${VAR}`) |
 | `ce<case>` (35 回) | `vcs -full64 [-sverilog] +define+VCSCHK_CE<CASE> vcs_check_ce.v -R -l ce<case>.log` (`<CASE>` は実行名の `ce` の後ろを大文字にしたもの。例: `ce47a` → `VCSCHK_CE47A`、`ce43_sv` → `-sverilog` + `VCSCHK_CE43`) | V-43〜V-78 (§2.3 の表) |
 | `ce80a`〜`ce121d` (49 回) | 上と同じ形。`ce91`・`ce112a`・`ce112b`・`ce119b` は `-sverilog`、`ce107min`・`ce107nmin` は `+mindelays`、`ce107typ`・`ce107ntyp` は `+typdelays`、`ce107max`・`ce107nmax` は `+maxdelays` を付ける (例: `vcs -full64 +mindelays +define+VCSCHK_CE107MIN vcs_check_ce.v -R -l ce107min.log`) | V-80〜V-121 (§2.4 の表) |
+| `ce84k`〜`ce130` (§2.5 の表の 19 回。`ce124d` を除く) | 上と同じ形。追加のオプションは無し | V-84・V-90 の追加、V-122〜V-125、V-129、V-130 |
+| `ce124d` | `vcs -full64 +define+VCSCHK_CE124D vcs_check_ce.v -o ce124d.simv -l ce124d_c.log` のあと `timeout -k 10 60 ./ce124d.simv -l ce124d.log < /dev/null ; echo "exit=$?"` | V-124 (**終わらない可能性あり。必ず時間制限を付ける**) |
 | `ce74` | `vcs -full64 +define+VCSCHK_CE74 vcs_check_ce.v -R +v74=0xff -l ce74.log` | V-74 (plusarg は `-R` の後ろ = simv に渡す) |
 | `vcd` / `vcd_sv` | `vcs -full64 vcs_check_vcd.v -R +vcdfile=vcd.vcd -l vcd.log` / `vcs -full64 -sverilog +define+VCSCHK_VCD_SV vcs_check_vcd.v -R +vcdfile=vcd_sv.vcd -l vcd_sv.log` | V-49 / V-76 (VCD のヘッダを見る) |
 | `lib58` | `vcs -full64 +define+VCSCHK_L58 -v vcs_check_lib/l58lib.v vcs_check_lib/lib_top.v -R -l lib58.log` | V-58 |
@@ -112,7 +141,7 @@ M1 の作業中に決定事項ログ (`docs/STATUS.md`) と ivtest の調査 (`d
 | V-52 | `ce52` | 括弧の無いサイズ付きの遅延 `#4'd5 ;` | 構文エラー |
 | V-53 | `ce53a`、`ce53b` | 書式の引数の不足 (`"%d %d", a`)、知らない変換 (`%q`) のコンパイル時の扱いと実行時の表示 | 警告、実行する (不足は何も出さない、`%q` はそのまま出して引数を既定の書式で後ろに出す) |
 | V-54 | `ce54` | 連結の中のサイズなし定数 `{1, a}` | エラー |
-| V-55 | `ce55` | 4 ビットの出力ポートを 8 ビットのネットにつなぎ、親で上位 4 ビットに代入 | 多重ドライバ (M1 は `UN0302` でエラー。M2-T14a からは `x5`)。値は NOEXP |
+| V-55 | `ce55` | 4 ビットの出力ポートを 8 ビットのネットにつなぎ、親で上位 4 ビットに代入 | 多重ドライバ (M1 は `UN0302` でエラー。M2-T14a からは `X5`: 上位 4 ビットは 0 と a の衝突)。値は NOEXP |
 | V-56 | `v` (v56a) | パラメータの上書きの式 `8'hFF + 8'h01` の幅 (範囲のあるパラメータ、型の無いパラメータ) | 範囲があれば 9 ビットで 256、無ければ自己決定で 0 |
 | V-57 | `v` (v57a) | 時刻 0 の連続代入を `initial` より先に評価するか (関数の呼び出しを記録して見る) | 先に X で評価し、`initial` の後にもう一度 (`000000x3`)。**時刻 0 の競合そのものを見る項目**で、sv-sim の値は既定の実行順 (fifo) のもの |
 | V-58 | `lib58` (l58a, l58b) | `-v` のライブラリのファイルが、先に読んだ入力ファイルのマクロと `` `timescale`` を引き継ぐか | 引き継がない (マクロは未定義、時間の単位は既定の 1s) |
@@ -148,12 +177,7 @@ M2 (ネットと inout) の計画 (`docs/milestones/M2/plan.md` §11) の確認�
 
 新しいオプションは `+mindelays`・`+typdelays`・`+maxdelays` (`ce107*`) だけです。
 
-**先に結果が欲しい項目**: 強度の組み合わせとスイッチの V-81、V-82、V-85、V-86、V-87、V-110、V-113、V-114 です (sv-sim の実装 M2-T11 の前にあると助かります)。`net`、`ce85`、`ce86` の 3 回で全部出ます。
-```sh
-vcs -full64 vcs_check_net.v -R -l net.log
-vcs -full64 +define+VCSCHK_CE85 vcs_check_ce.v -R -l ce85.log
-vcs -full64 +define+VCSCHK_CE86 vcs_check_ce.v -R -l ce86.log
-```
+先に結果が欲しい項目は、この README の先頭の優先組にまとめ直しました。
 
 `%v` の読み方 (暫定): `St1` のような 2 文字 + 値が普通の強度、`StL`/`StH` は「St0 か z」/「St1 か z」、`65X` のような数字 2 つは強度の範囲の両端 (7 = supply、6 = strong、5 = pull、4 = large、3 = weak、2 = medium、1 = small) です。最後の 1 文字が値を表します。
 
@@ -170,7 +194,7 @@ vcs -full64 +define+VCSCHK_CE86 vcs_check_ce.v -R -l ce86.log
 | V-87 | `net` (n87a–d) | 制御が x・z の `tranif1` と x の `rtranif1` の両側 | HiZ までの範囲 (`56X`、`PuH`)。駆動側は St1 のまま |
 | V-88a–g | `ce88a1`〜`ce88f2` | ネット型の違う `inout` の接続 (12 通り。表は `vcs_check_ce.v` の V-88 の注釈)。`got` は「親の値 子の値」。V-88g は警告の有無 (コンパイルのログ) | 支配する型、無ければ親の型 + 警告 |
 | V-88 | `ce88w1`、`ce88w2` | 幅の違う `inout` の接続 | 下位の揃うビットだけつなぐ |
-| V-89 | `ce89` | 幅の広い入力ポートを通った pull の強度、余りの上位ビット | Pu1、`zzzz` |
+| V-89 | `ce89` (e89a–f) | 幅の広い入力・出力ポートを通った pull の強度、余りの上位ビット (M2-T20b で c–f を追加し、a・b の暫定を変更。§2.5) | St1、`0000` (連続代入として扱う) |
 | V-90 | `net` (n90a–c) | 子のポートの名前への `force` が親から見えるか (入力、`inout`、`release` の後) | 見える (`0`、`0`、`1`) |
 | V-91 | `net` (n91a–b)、`ce91` (`-sverilog`) | 変数の `release` の後の値 (単独、`assign` 中、出力ポートで駆動) | 値を保つ、`assign` の値、ドライバの値 |
 | V-92 | `ce92` | ネットの部分選択の `force`、その間のドライバの変化、`release` | `ac`、`3c`、`3a` |
@@ -194,12 +218,65 @@ vcs -full64 +define+VCSCHK_CE86 vcs_check_ce.v -R -l ce86.log
 | V-120 | `ce120a`、`ce120b` | 2 ビットのネットをゲートの入力・出力の端子に | 最下位のビットを使い、警告 |
 | V-121 | `ce121a`〜`ce121d` | 関数の中の `force`・`release`・`assign`・`deassign` | エラー |
 
+### 2.5 M2-T20b で足した項目 (V-84・V-87・V-89・V-90 の追加、V-122〜V-132)
+1. **`vcs_check_sw.v` (新規、実行 `sw`)**: `trireg` も `force` も使わないスイッチ網。どのツールでもコンパイルが通るはずのもの。
+2. **`vcs_check_ce.v` に追加** (下の表の `ce*`): `trireg`・ネットの遅延・スイッチ網の `force` など、通らない可能性のあるもの。`ce89` は既存の実行に項目を足しました。
+
+表の「値の意味」に無い値が出た場合も、そのまま返してください。複数の値は、項目の説明の順に空白で区切ってあります。`St1 –tran– x` は「St1 のドライバを持つネットと x を `tran` でつなぐ」の意味です。
+
+| V-ID | 実行 (項目) | 何を見るか | 値の意味 (**太字**が sv-sim の暫定) |
+|---|---|---|---|
+| V-87 | `sw` (n87e) | `St0 –tran– Pu1 –tranif1(x)– Pu0` の右端の値 | **`0`** = 途中で負けた Pu1 は通らない / `x` = 通る、または制御 x なので諦める (Icarus 12 は `65X`) |
+| V-87 | `sw` (n87f–h) | 同じ網の制御 z、制御 0 と 1 (比較用)、強度 (左・中・右) | **`0`** / **`0 0`** / **`St0 St0 650`**。n87g が `0 0` で n87e が `x` なら、違いは制御 x の扱いだけ |
+| V-126 | `sw` (n126a–b) | `St1 –tran– supply0 –tran– (なし)` (左・中・右) | 右端が **`0`** (**`x 0 0`**) = 電源は値を中継しない / 右端が `x` = 左の 1 が電源を通り抜ける。強度は **`StX Su0 St0`** |
+| V-126 | `sw` (n126c–f) | `supply1 –tran– supply0 –tran– (なし)`、`rtran` の形 | **`1 0 0`**、**`Su1 Su0 St0`** / **`1 0 0`**、**`St1 Su0 Pu0`** |
+| V-127 | `sw` (n127a–e) | 電源を共有する CMOS インバータ 2 個の出力。入力 (0,1)、(x,1)、(x,0) | **`1 0`**、**`x 0`**、**`x 1`** / b・c の 2 つ目が `x` = 片方の x が電源を通って他方に漏れる。d・e は b・c の強度 (**`StX St0`**、**`StX St1`**) |
+| V-128 | `sw` (n128a–c) | そのインバータの 3 段の鎖の出力。入力 x → 0 → 1 | **`x x x`**、**`1 0 1`**、**`0 1 0`** / b・c に `x` が残る = 時刻 0 の x が消えない |
+| V-130 | `sw` (n130a–d) | `St1 –tran– m –tran– St0`、m の先に c (順に St1 側・m・St0 側・c)。m が `wand` (a, b)、`wor` (c, d) | **`x 0 0 0`**、**`StX St0 St0 St0`** / **`1 1 x 1`**、**`St1 St1 StX St1`** |
+| V-130 | `sw` (n130e–h) | 衝突の先の `wand`: スイッチの先で出会う衝突 (e, f)、1 本のネットの 2 ドライバの衝突 (g, h) | e の最後の値 **`0`** (**`x x x 0`**、**`StX StX StX St0`**)、g の最後の値 **`x`** (**`x x`**、**`StX StX`**)。sv-sim では 2 つが違う。VCS で両方同じなら、その値にそろえる |
+| V-130 | `ce130` (e130i–j) | 1 と 0 の電荷の衝突の先の `wor` | w が **`x`** (**`x x x`**、**`MeX MeX MeX`**) / w が `1` = `wor` に 0 と 1 の両方が届く |
+| V-131 | `sw` (n131a–c) | 値 1 の 2 つのネットを、同じ制御 s の `tranif1`・`tranif0` で 1 つの出力へ。s = 0 と 1、s = x、その強度 | **`1 1`** (比較用) / **`x`** = スイッチごとに独立 (`1` = どちらかがオンと分かる) / **`StH`** |
+| V-132 | `sw` (n132b, c) | 電源を `wire vdd = 1'b1; wire gnd = 1'b0;` と書いた `tranif0`/`tranif1` のインバータの 2 段 (b)・3 段 (c) の鎖。入力 x → 0 → 1 → 0 の順に 4 組。1 組は 1 段目、2 段目 (、3 段目) | **`xx xx xx xx`**、**`xxx xxx xxx xxx`** = 時刻 0 の x が残り続ける (電源のネット自身が x になる) / `xx 10 01 10`、`xxx 101 010 101` = 正しく反転する (VCS は x の制御でも電源を x にしない。sv-sim の定義の見直しが要る) |
+| V-132 | `sw` (n132d) | c の鎖の vdd・gnd (4 組) | **`xx xx xx xx`** = 電源が x / `xx 10 10 10` = 入力が決まると戻る / `10 10 10 10` = 一度も x にならない |
+| V-132 | `sw` (n132g) | b と同じ鎖で、入力が時刻 0 から 0 (x になったことが無い)。1 組 | **`xx`** = ネットの最初の x だけで起きる / `10` = 起きない |
+| V-132 | `sw` (n132a, e, f) | 対照: `tranif` の 1 段 (a)、`pmos`/`nmos` (一方向) の 2 段 (e)・3 段 (f) | **`x 1 0 1`**、**`xx 10 01 10`**、**`xxx 101 010 101`** (どれも正しく反転するはず)。a・e・f も違う場合は、b・c の結果を V-132 の答えにしない |
+| V-89、V-117 | `ce89` (a, c) | 4 ビットのネットにつないだ 8 ビットの入力ポート (a)・出力ポート (c) を通った pull の強度 | **`St1`** = 連続代入 (強度は strong に変わる) / `Pu1` = 同じネット (強度を保つ) |
+| V-89、V-117 | `ce89` (e, d) | 同じことを値で見る: `nmos` を通して pulldown と戦わせた値。入力 (e)、出力 (d) | **`1`** = strong / `x` = pull のまま。a・c の `%v` より、この値を優先して判断する |
+| V-89 | `ce89` (b, f) | 入力ポートの余りのビット 7:4 (b)、子にドライバの無い出力ビット (f、比較用) | **`0000`** = 0 で拡張 / `zzzz` = 未接続。f は **`z`** |
+| V-90、V-124 | `ce90d` (e90d) | `force {w, u.i} = 2'b10` (w と u.i は、ポートでつながった同じネット) | **`0 0`** = 1 つのネットで、右端のビットが勝つ / `1 1` = 左端が勝つ / `1 0` = 別々のネット |
+| V-84 | `ce84k` (e84k) | `trireg (large)` を weak の x で駆動したときの強度 | **`LaX`** = 電荷も合わさる / `WeX` = ドライバだけ |
+| V-84、V-125(d) | `ce84m` (e84m) | 1 を保持した `trireg` を z に `force` して `release` (前・途中・後) | **`1 z x`** = 1 は失われる / `1 z 1` = 前の電荷に戻る / `1 z z` = z のまま / `1 1 1` = z への `force` は保持の状態にするだけ |
+| V-84 | `ce84n` (e84n, o) | 減衰 50 の `trireg`。+0 でドライバが切れ、+20〜+30 で電荷を共有して値が変わる。x になる時刻と、+40 の値 (比較用) | **`50`** = ドライバが切れた時刻から / `70` = 共有の始めから / `80` = 共有の終わりから / `none` = 減衰しない。o は **`1`** |
+| V-84 | `ce84n` (e84p, q) | 減衰して x になった後、共有で 1 に戻った `trireg` が、もう一度減衰するか。共有の始めからの時間と、切った 5 ns 後の値 (比較用) | **`none`** = しない / `50`・`60` = 共有の始め・終わりから数えてもう一度減衰する。q は **`1`** |
+| V-122 | `ce122a` (e122a) | `inout` でつないだ同じ型のネットで、内側だけ `wire #3`。外側のドライバの変化から、外側・内側が変わるまでの時間 | **`3 3`** = 1 つのネットで内側の遅延が効く / `0 0` = 内側の遅延を無視 / `0 3` = 別々のネット |
+| V-122 | `ce122a` (e122b) | 外側 `wire #5`、内側 `wire #3` | **`5 5`** = 外側が効く / `3 3` = 内側 / `5 8` = 別々のネット / `8 8` = 和 |
+| V-122 | `ce122c` (e122c–d) | 電荷強度。外側が指定なし・内側が `small` (c)、外側が `large`・内側が `small` (d) (外側・内側の順) | c **`Sm1 Sm1`** = 内側 / `Me1 Me1` = 外側の既定 / `Me1 Sm1` = 別々。d **`La1 La1`** = 外側 |
+| V-123 | `ce123a`、`ce123b`、`ce123c` | 変数のビット選択への `force` (a)・手続きの `assign` (b)、端子が 2 個の `pullup` (c) | **コンパイルエラー**。通った場合は `got` に動作が出る (a・b は `0010` なら効いている、c は `1 1` なら両方に効く)。括弧の無い `#1` は `ce72` (V-72) と同じなので足していない |
+| V-124 | `ce124a` (e124a–b) | `force {a,b} = {b,c}` の後の a・b。c = 1 で `force` した後 (a)、c を 0 に変えた後 (b) | **`1 1`** / **`0 0`** = 落ち着くまで評価。a が `0 1` = 1 回だけ評価。b が `1 0` = a は 1 段遅れ、`1 1` = c に追従しない |
+| V-124 | `ce124c` (e124c) | `force {a,a} = 2'b10` | **`0`** = 右端のビット / `1` = 左端のビット / `x` = 衝突 |
+| V-124 | `ce124d` (e124d) | `force a = ~a` で止まるか | `VCSRAW e124d before 0` だけで終わり、exit が `124`・`137` = 無限ループ (時間制限で止めた)。exit がそれ以外 = VCS がエラーで止めた (**sv-sim は `RT0002` で止める**)。`after 0`・`after 1` の行がある = 有限回で終わった |
+| V-125(a) | `ce125a` (e125a–b) | `force n = 1` の n と、その先の 4 つ: `tran` (ドライバなし)、`rtran` (なし)、`tran` (St0)、`tran` (pulldown) | **`1 1 1 x 1`** = strong の駆動として伝わる。2・3 番目が `z` = 伝わらない。4 番目が `0` = 伝わらず St0 だけ、`1` = `force` のまま伝わる。強度 **`St1 St1 Pu1 StX St1`** |
+| V-125(b) | `ce125a` (e125c) | `St1 –tran– m –tran– Pu0` で `force m = z` (左・m・右) | **`1 z 0`** = そこで切れる / 右が `1` = 切れない |
+| V-125(c) | `ce125a` (e125d–f) | `St1 –tran– m –tran– (なし)` で `force m = 0` の間 (d)、`release m` の次の文 (e)、1 ns 後 (f) | **`x 0 0`** / **`1 1 1`** = すぐ解決の値 / **`1 1 1`**。e だけ違うなら、反映が後になるだけ |
+| V-125(d) | `ce125j` (e125j–k) | 0 を保持した `trireg` (ドライバなし) を 1 に `force` して `release` (前・途中・後)、後の強度 | **`0 1 1`** = 上書きの値が電荷として残る / `0 1 0` = 前の電荷に戻る。強度 **`Me1`** |
+| V-125(d) | `ce125j` (e125l) | 減衰 50 の `trireg`。+0 でドライバが切れ、+20 で `force`、+40 で `release`。x になる時刻 | **`90`** = `release` から / `50` = ドライバが切れた時刻から / `70` = `force` から / `none` = 減衰しない |
+| V-125(d) | `ce125m` (e125m–n) | `tran` でつないだ 2 つの `trireg` (medium・small、どちらも 0) の片方を 1 に `force` して `release` | **`1 1`**、**`Me1 Me1`** = 上書きの値が残る / `0 0` = 前の電荷に戻る |
+| V-125(e) | `ce125g` (e125g–i) | `supply0` のネットを 1 に `force` したときの、そのネットと `tran` の先。`release` の後 (i、比較用) | **`1 1`** = 伝わる / `1 0` = 先は電源の値のまま / `0 0` = `force` が効かない。強度 **`St1 St1`**。i は **`0 0`** |
+| V-125 (遅延) | `ce125o` (e125o)、`ce125p` (e125p) | ドライバが 0 の `wire #5` を 1 に `force` して `release`。0 になるまでの時間 (o は単独、p は `tran` につながる) | **`0`** = `release` は遅延を使わない / `5` = 使う |
+| V-125 (遅延) | `ce125o` (e125q)、`ce125p` (e125r) | ドライバが 0 → 1 に変わった 2 ns 後に `release` (それまで x に `force`)。次の文の値と、1 になるまでの時間 | `0 3` (**単独の暫定**) = 遅延を通った値に戻る / `1 0` (**`tran` につながる形の暫定**) = 今のドライバの値になる / `x 3`・`x 5` = 遅延が過ぎるまで x。sv-sim では 2 つの形で違う。VCS で同じなら、その値にそろえる |
+| V-129 | `ce129` (e129a–b) | `trireg (medium)` の 1 –tranif1– `trireg (small)` の 0 –rtran– w。オンの後の値と強度 | **`1 1 1`**、**`Me1 Me1 Sm1`** / w が `x` = 負けた 0 も w に届く |
+| V-129 | `ce129` (e129c–d) | その後スイッチを切ったとき | **`1 1 1`**、**`Me1 Sm1 Sm1`** / 2 番目が `0` = 元の電荷に戻る |
+
+- **sv-sim での確認の状態** (2026-12-22): この表の全項目を sv-sim で実行して、暫定と一致することを確かめました。スイッチを使う実行 (`sw`、`ce84n`、`ce125a`、`ce125g`、`ce125m`、`ce125p`、`ce129`、`ce130`) は M2-T14b-2 を含む版が要ります (それより前の版は `UN0499`)。暫定は計画 (`docs/milestones/M2/plan.md` §4.9) から決めた値で、時刻を見る `ce84n`・`ce125p` と V-132 以外は参照モデル (`svsim_logic_ref::switch_net`) の値とも一致しています。
+- **V-132 の逃げ道**: 同じ鎖の電源を `supply1`/`supply0` で書いた形が V-128 (`n128a`–`c`) で、こちらは反転します。b・c が x のままで V-128 が反転するなら、違いは電源の強さだけです。
+- **e89a・e89b の暫定の変更**: M2-T20 では `Pu1`・`zzzz` (別名) でしたが、計画 §4.5 (v1.4) で「幅の違う入力・出力ポートは、この結果が出るまで連続代入」と決まったので、`St1`・`0000` に直しました。
+
 ## 3. 返してほしいもの
 `run_vcs.sh` を使った場合は **`vcs_logs/summary.txt` 1 つ**です。中身は次のとおりです。手で流した場合は、同じものを集めてください。
 - VCS の版: `vcs -ID` の出力のうち `version` を含む行だけ (ホスト名などは不要)。
 - 各実行の終了コードと、ログの `VCSCHK` と `VCSRAW` で始まる行全部。
 - コンパイルの警告とエラー (`Error-[...]`、`Warning-[...]`、`Lint-[...]` とその後の数行)。特に `warn.log` の警告が **どの行に出たか** (下の 5.1 のタグとの対応)。
-- `net*`、`stop_*`、`nots_*`、`kw*`、`inc`、`fl_*`、`ce*`、`lib*`、`vcd*` の各ログの最後の十数行。
+- `net*`、`sw`、`stop_*`、`nots_*`、`kw*`、`inc`、`fl_*`、`ce*`、`lib*`、`vcd*` の各ログの最後の十数行。
 - `vcd`・`vcd_sv` の VCD のヘッダ (`summary.txt` に入ります)。
 - `$stop` をどちらの方法で実行したか、入力待ちで止まったか。
 - 普段使っているオプションと違うものを付けた・外した場合は、その内容。
@@ -229,9 +306,10 @@ VCSCHK-END total=<項目数> diff=<DIFF の数> noexp=<NOEXP の数> raw=<RAW �
 |---|---|
 | `README.md` | この説明 |
 | `run_vcs.sh` | 全部を流してログを集めるスクリプト (POSIX sh) |
-| `provisional.txt` | sv-sim の暫定の結果 (全 352 項目、機械可読。M1-T32 で 75 項目、M2-T20 で 153 項目を追加) |
+| `provisional.txt` | sv-sim の暫定の結果 (全 437 項目、機械可読。M1-T32 で 75 項目、M2-T20 で 153 項目、M2-T20b で 85 項目を追加) |
 | `vcs_check_v.v` | Verilog-2005 の範囲の項目 (sv-sim は M1b から実行) |
 | `vcs_check_net.v` | ネット・強度・遅延・`force` (V-79〜V-118 の M2a の分。Verilog-2005) |
+| `vcs_check_sw.v` | `trireg`・`force` の無いスイッチ網 (V-87 の追加、V-126〜V-128、V-130〜V-132。Verilog-2005) |
 | `vcs_check_sv.sv` | SV が要る項目 (`int`、`bit`、`logic`、`string`、`==?`。sv-sim は M3 から) |
 | `vcs_check_warn.v` | コンパイル時の警告 (V-18、V-11、V-10) |
 | `vcs_check_stop.v`、`stop.tcl` | `$stop` (V-24) |
@@ -241,7 +319,7 @@ VCSCHK-END total=<項目数> diff=<DIFF の数> noexp=<NOEXP の数> raw=<RAW �
 | `vcs_check_inc/`、`v36a.vh` | `include` の探索順 (V-36)。`v36a.vh` はカレントディレクトリ側の同名ヘッダなのでここに置いています |
 | `vcs_check_filelist/`、`f39_where.v`、`f39inc/` | filelist (V-39)。`f39_where.v` と `f39inc/` はカレントディレクトリ側の同名ファイルです。**直接 vcs に渡さないでください** |
 | `vcs_check_data/` | `$readmemh` のデータ (V-35) |
-| `vcs_check_ce.v` | 1 実行 1 ケース (V-43〜V-121 のうちコンパイルの可否を見るもの、通らない可能性のあるもの等。`+define+VCSCHK_CE<case>`) |
+| `vcs_check_ce.v` | 1 実行 1 ケース (V-43〜V-130 のうちコンパイルの可否を見るもの、通らない可能性のあるもの等。`+define+VCSCHK_CE<case>`) |
 | `vcs_check_vcd.v` | VCD の `$var` (V-49、V-76) |
 | `vcs_check_lib/` | `-v`/`-y` の探索 (V-58、V-59)。`lib_top.v` だけが入力で、`l58lib.v`・`l59v.v`・`l59y/` は `-v`/`-y` で渡すライブラリです |
 
@@ -296,9 +374,10 @@ VCSCHK-END total=<項目数> diff=<DIFF の数> noexp=<NOEXP の数> raw=<RAW �
 | V-41 | v41a | `@(posedge a[i])` で `i` だけが変わる場合 (§9.4.2)。起きる |
 | V-42〜V-78 | (§2.3 の表) | M1-T32 で追加。V-11 の v11d と V-20 の v20d も §2.3 |
 | V-79〜V-121 | (§2.4 の表) | M2-T20 で追加 (M2a の分) |
+| V-122〜V-132 | (§2.5 の表) | M2-T20b で追加。V-84 (e84k–q)、V-87 (n87e–h)、V-89 (e89c–f)、V-90 (e90d) も §2.5 |
 
 ## 6. sv-sim の側での使い方
-- `vcs_check_v.v` を M1b で、`vcs_check_sv.sv` を M3 で sv-sim で実行し、`DIFF` が 0 (= `provisional.txt` と一致) であることを確かめます (M1 plan §11.1、B-10)。照合は `crates/svsim-cli/tests/vcs_check.rs` で、M1-T32 から `ce*`・`vcd`・`lib*` も流し、`CHK` の行の `svsim=` が provisional.txt と同じことも確かめます。sv-sim で流さない実行は `sv`・`kw_sv*`・`kw37_2`・`stop_simv`・`stop_ucli` と、`ce64` (generate は M2)・`vcd_sv` (SV の名前の無いブロックの宣言は M3) です。M2-T20 の実行 (`net`・`net_sv`・`ce80a`〜`ce121d`) は、M2a の実装 (ネットの解決など) が入ってから sv-sim で流します。`vcs_check_warn.v` などの `WARN`/`COMPILE` の項目は、sv-sim の診断と `provisional.txt` を比べます。
+- `vcs_check_v.v` を M1b で、`vcs_check_sv.sv` を M3 で sv-sim で実行し、`DIFF` が 0 (= `provisional.txt` と一致) であることを確かめます (M1 plan §11.1、B-10)。照合は `crates/svsim-cli/tests/vcs_check.rs` で、M1-T32 から `ce*`・`vcd`・`lib*` も流し、`CHK` の行の `svsim=` が provisional.txt と同じことも確かめます。sv-sim で流さない実行は `sv`・`kw_sv*`・`kw37_2`・`stop_simv`・`stop_ucli` と、`ce64` (generate は M2)・`vcd_sv`・`ce119b` (SV は M3) です。M2-T20・M2-T20b の実行 (`net`・`net_sv`・`sw`・`ce80a`〜`ce130`) も全部流します。`ce124d` を sv-sim で流すときは `+define+VCSCHK_NOFFLUSH` を付けます (`$fflush` は M2b から)。`vcs_check_warn.v` などの `WARN`/`COMPILE` の項目は、sv-sim の診断と `provisional.txt` を比べます。
 - VCS の結果が届いたら、`DIFF` の項目ごとに、マネージャが「暫定を VCS に合わせるか、`--compat=vcs` に回すか」を判断します (M0 の方針)。`NOEXP` の項目は、そのときに暫定を決めて `provisional.txt` と各ファイルの `svsim=` を更新します。
 - `provisional.txt` を変えたときは、対応するテストファイルの `vc_check(...)` の最後の引数も同じ値に直してください (2 か所が同じであることが前提です)。
 
@@ -326,7 +405,7 @@ VCSCHK-END total=<項目数> diff=<DIFF の数> noexp=<NOEXP の数> raw=<RAW �
 - **V-36**: VCS が include する側のディレクトリを全く探さない場合、i36b が `incdir` になります (探さないのか順位が低いのかは、このテストでは区別しません。区別するにはヘッダが includer にだけある場合が必要ですが、見つからないとコンパイルエラーになるため入れていません)。
 - **V-39 (fl_hash)**: `#` の行が注釈でない場合はコンパイルエラーになり、f39c の行は出ません (そのこと自体が結果です)。
 - **V-57 (v57a)**: 時刻 0 の競合そのものを見る項目です。sv-sim の値は既定の実行順 (fifo) のもので、`--sched-order reverse` などでは `00000003` になります。VCS の値は「VCS が時刻 0 にどの順で評価するか」の記録として扱ってください。
-- **V-55 (e55a)**: sv-sim は M1 では多重ドライバを解決しなかった (`UN0302`) ので、値は NOEXP にしました (M2-T14a からは `x5`)。
+- **V-55 (e55a)**: sv-sim は M1 では多重ドライバを解決しなかった (`UN0302`) ので、値は NOEXP にしました (M2-T14a からは `X5`。上位は、ポートの拡張の 0 と `4'ha` の衝突で `x0x0`)。上位が `a` なら、余りのビットは接続されていない。
 - **V-65**: 1800 で許されるかが問題なので `-sverilog` でだけ流します。`-sverilog` なしの結果も欲しい場合は、`run_vcs.sh` の `ce65a`・`ce65b` の行から `-sverilog` を外して流してください。
 - **V-67**: `wire real` も `-sverilog` でだけ流します (1364 の文法には無いため)。
 - **V-76 (d76a)**: 名前の無いブロックの変数を外側のスコープのどこに並べるかは決めていません (provisional.txt では `w4` の後に置いた)。sv-sim の側では流していないので、並びは M3 で実装するときに決めます。
@@ -338,6 +417,11 @@ VCSCHK-END total=<項目数> diff=<DIFF の数> noexp=<NOEXP の数> raw=<RAW �
 - **V-119 (e119b)**: sv-sim は `logic` が M3 からなので、M2 の間は別の理由 (`UN0001`) でエラーになる。
 - **M2-T20 の構文**: VCS でも Icarus でも手元では確かめていない (sv-sim の `parse` だけ)。Icarus は CI の `icarus-vcs-check` で流す。Icarus が対応していない構文 (`trireg` など) のケースは、そこでコンパイルエラーになりうる。
 - 条番号はすべて記憶によるもので、規格の本文と照合していません。
+
+- **M2-T20b**: VCS でも Icarus でも実行していない (sv-sim での検査と実行だけ)。CI の `icarus-vcs-check` で流れるのは、スクリプトに実行を足してから。Icarus 12 は `trireg` とネットの遅延に対応していないので、`ce84k`・`m`・`n`、`ce122*`、`ce125j`・`m`・`o`・`p`、`ce129`、`ce130` はコンパイルエラーになる見込み。
+- **V-128 (n128a)**: `x x x` は、入力を一度も代入していない状態の値。VCS が 2 値で初期化するオプションを付けていると変わる。
+- **V-122 (e122a、b)**: 時間は、外側のネットと子の中のポートの名前のそれぞれで、`always @` が最後に起きた時刻から求める。
+- **V-84 (e84n、p)、V-125 (e125l)**: 共有や `force` の後の減衰の起点は、規格の記憶にも決まりが無い。計画の「駆動が切れた時刻、上書きなら `release` の時刻」から導いた値。
 
 ### 7.3 VCS のオプションについての未確認事項 (U-7)
 - `-Mdir=`、`-debug_access`、`+lint=all`、`+systemverilogext+`、`-F`、`-ucli -do` の綴りと意味は、VCS の版によって違う可能性があります。通らない場合は環境変数 (`VCS_UCLI_OPTS`、`VCSCHK_NO_MDIR`) で外すか、手で流してください。

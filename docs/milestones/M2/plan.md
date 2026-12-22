@@ -21,6 +21,7 @@
 | v1.8 | 2026-12-22 | §4.9: 総当たりの単位と上限 (部分ごとに 8 個)、上限を超えたときの保証の訂正、電荷のある網は 1 回の `solve` の中で収束させる (M2-T10-fix の結果) |
 | v1.9 | 2026-12-22 | **§4.9 のスイッチ網の作り直し** (T11 のコードレビュー B-1・M-1・M-2・m-2)。節点の値を性質 (P1)〜(P3) で定義し直し、「負けた値は通らない」にした。計算は下端・上端の 2 回で、制御 x/z の総当たりは `wand`/`wor` のある部分だけ (作業量で上限)。supply を境界にして網を切る (`SwitchTerm::Rail`)。網の中の `force` の規則 (V-125)。電荷を新しい定義の上で書き直し、単独の trireg の `release` 後の電荷を「直前の値」に統一。参照モデルを性質から作り直す (§3.8)。V-125〜V-131、タスク M2-T11b-ref・M2-T11b・M2-T11c・M2-T20b を追加。v1.7・v1.8 の §4.9 の決定のうち、残るのは電荷の収束だけ |
 | v1.10 | 2026-12-22 | v1.9 のレビュー (R9-1〜R9-5、m9-1〜m9-8、Q9-1・Q9-2) の反映。対応表は §15.2。網の中を**部分ごとに、制御を読み直しながら**順に解く (§4.9.5)。定義に上書きの値 x の世界・鎖の始点・空でない側を追加 (§4.9.1)。`Rail` は値が `Su0`/`Su1` に確定する電源だけにし、`rail_sens` をやめる (§4.9.4)。疑似コードの訂正 (§4.9.3)。ドライバの枠を「駆動するビットの範囲」に (§4.1、T14a-slot)。CI の Icarus との照合 M2-T11b-icarus、T14a-slot → T11b の直列、test-plan の W-31〜W-42 (§13) |
+| v1.10.1 | 2026-12-22 | マネージャ: V-132 の追加、V-84・V-87・V-89・V-124・V-125 の暫定の追記、VC-2 の範囲を V-132 までに (M2-T20b) |
 
 ### v1.1 レビュー対応表 (照合用)
 | 指摘 | 対応 | 主な節 | 時期の条件 (タスクの依存に入れた) |
@@ -1170,7 +1171,7 @@ M1-T9b と同じく、sv-sim の実装を読まない別の実装エージェン
   あわせて、復元直後の `SchedState` が取ったときと `==` (m-17)。
 - **PERF-2** 32 ビットのバスに 8 個のトライステートのドライバ (`Res4`) で 100 万回のドライバの変化が release で 5 秒以内、
   `pullup` + open-drain 4 個 (`Strength`) で 100 万回が 10 秒以内 (病的な遅さの検出用。実測値を記録)。PERF-3 の (1)。
-- **VC-2** V-79〜V-118 のうち M2a の項目がテスト集にあり、Icarus で流れ (差は記録だけ)、sv-sim の実行で全行 `MATCH`。
+- **VC-2** V-79〜V-132 のうち M2a の項目がテスト集にあり、Icarus で流れ (差は記録だけ)、sv-sim の実行で全行 `MATCH`。
 
 ### 10.3 M2b
 - **H-1** generate: ループ・条件・case・入れ子・名前の無いブロックの名前・直接の入れ子、genvar の重複のエラー、generate ブロックの中の項目への階層名、
@@ -1187,7 +1188,7 @@ M1-T9b と同じく、sv-sim の実装を読まない別の実装エージェン
 
 ---
 
-## 11. VCS 確認リスト (V-79〜V-118 は確定。マネージャ決定 2026-12-15。V-119〜V-121 は M2-T5、V-122 は M2-T8 のレビュー、V-123 は M2-T4-fix、V-124 は M2-T12 のレビュー、V-125〜V-131 は v1.9 (M2-T11 のレビュー) で追加)
+## 11. VCS 確認リスト (V-79〜V-118 は確定。マネージャ決定 2026-12-15。V-119〜V-121 は M2-T5、V-122 は M2-T8 のレビュー、V-123 は M2-T4-fix、V-124 は M2-T12 のレビュー、V-125〜V-131 は v1.9 (M2-T11 のレビュー)、V-132 は M2-T14b-2 で追加)
 M1 plan §12 の V-1〜V-78 はそのまま有効。v1 の V-79〜V-112 と M2-R の仮番号 V-113〜V-118 をこの順で確定した。実装中に増えたものは M1 と同じく決定事項ログから拾う。
 「区分」は M2a/M2b (テスト集に入れるタスク: M2a は T20、M2b は T22)。
 
@@ -1198,12 +1199,12 @@ M1 plan §12 の V-1〜V-78 はそのまま有効。v1 の V-79〜V-112 と M2-R
 | V-81 | 曖昧な強度どうし・曖昧と曖昧でないものの組み合わせ (bufif の制御 x 2 つ + pull、StL + We1) | §3.2 の集合の定義 | §3.2 | M2a |
 | V-82 | `wand`/`wor` の強度の違うドライバ (weak0 と strong1)、同じ強度の逆の値 | 強い方 / 同じ強度は AND・OR | §3.2 | M2a |
 | V-83 | `tri0`/`tri1` に weak のドライバ | pull が勝つ | §3.3 | M2a |
-| V-84 | trireg の保持の値・`%v` (medium)、減衰で X になる時刻と強度、保持に入ったのが X の場合、**制御 x の bufif で駆動した trireg の `%v`** (m-3 で追加)。`trireg (large)` の `assign (weak0, weak1) t = 1'bx;` の `%v` (Q9-2。暫定は `LaX`) | §4.7 | §4.7 | M2a |
+| V-84 | trireg の保持の値・`%v` (medium)、減衰で X になる時刻と強度、保持に入ったのが X の場合、**制御 x の bufif で駆動した trireg の `%v`** (m-3 で追加)。`trireg (large)` の `assign (weak0, weak1) t = 1'bx;` の `%v` (Q9-2。暫定は `LaX`) | §4.7。減衰の起点は駆動が切れた時刻で、電荷の共有では動かない。減衰した後に共有で戻った電荷はもう減衰しない。z の `force` → `release` は x (`ce84k`〜`ce84n`) | §4.7 | M2a |
 | V-85 | tran でつないだ容量の違う 2 つの trireg の電荷の共有 | 大きい容量が勝つ | §4.9 | M2a |
 | V-86 | `rtran` の連鎖での強度の減衰 (Table 28-8 の各段) | §3.5 | §3.5 | M2a |
-| V-87 | `tranif` の制御が x/z のときの両側の値 | 範囲 (HiZ まで) | §4.9 | M2a |
+| V-87 | `tranif` の制御が x/z のときの両側の値 | 範囲 (HiZ まで)。`St0 –tran– Pu1 –tranif1(x)– Pu0` の右端は値 0・強度 `650` (W-23。Icarus 12 は `65X`) | §4.9 | M2a |
 | V-88 | `inout` のネット型の違う接続 (D-3 で組ごとに分けた): V-88a `wire`+`wand`、V-88b `wand`+`wor`、V-88c `tri0`+`tri1`、V-88d `trireg`+`wire`、V-88e `supply0`+`wand`、V-88f `tri0`+`wire`、V-88g 支配関係の無い組の警告。あわせて幅の違う `inout` の接続 | §4.5 (支配する型、無ければ外側の型 + 警告。余りのビットは未接続) | §4.5 | M2a |
-| V-89 | コラプスしない入力ポート (幅の違い) を通った pull の値の強度 | U-5 の回答に合わせる ((a) 強度を保つ / (b) strong) | §4.5 | M2a |
+| V-89 | コラプスしない入力ポート (幅の違い) を通った pull の値の強度 | U-5 の回答に合わせる ((a) 強度を保つ / (b) strong)。幅の違うポートは連続代入 (§4.5 v1.4) なので `St1`、余りは `0000`。VCS が x や `zzzz` なら別名に変える | §4.5 | M2a |
 | V-90 | コラプスしたポートの子の名前への `force` が親から見えるか | 見える (共有) | §5.1 | M2a |
 | V-91 | 変数の `force` → `release` 後の値、`assign` 中の `force` → `release`、**連続代入 (出力ポート) で駆動される変数の `force` → `release`** (m-21 で追加) | 値を保つ / `assign` の値に戻る / ドライバの値に戻る | §5.1 | M2a |
 | V-92 | ネットの部分 `force` (`force w[3:0]`) と `release` | §5.1 | §5.1 | M2a |
@@ -1238,14 +1239,15 @@ M1 plan §12 の V-1〜V-78 はそのまま有効。v1 の V-79〜V-112 と M2-R
 | V-121 | 関数の中の `force`/`release`/`assign`/`deassign` (1364-2005 §10.4.4 の関数の制限、1800 の関数の制限。記憶) | エラー (`SM0034`) | §5.1 (M2-T5-fix) | M2a |
 | V-122 | 同じ型のネットをポートでつなぎ、内側の宣言だけに遅延 (`trireg` の電荷強度) があるとき、それが効くか (§23.3.3.7 推定) | 効く (外側にあれば外側) | §4.5 (M2-T8 のレビュー) | M2a |
 | V-123 | Icarus が受け入れ、規格の文法・制限に無い書き方を VCS が受け入れるか: (a) 変数のビット・部分選択への `force`/`assign` (§10.6、記憶)、(b) 端子が 2 個以上の `pullup`/`pulldown` (§28.10 推定)、(c) 括弧の無い `foo #1 u(...)` (§23.10.2.1 推定) | いずれもエラー (`SM0030`、`SM0028`、`SM0011`) | ivtest の 11 ケース (M2-T4-fix) | M2a |
-| V-124 | 右辺が対象自身を読む上書き: `force {a,b} = {b,c};` の後に c を変えたときの a・b、`force a = ~a;` (止まる・ループ・1 回だけ)、左辺に同じネットが 2 回現れる `force {a,a} = 2'b10;` | 収束するまで追従 / 再実行の上限で止まる / 右辺の最下位側のビット | §5.1 (M2-T12 のレビュー) | M2a |
-| V-125 | スイッチ網の中のネットへの `force`: (a) `force n = 1;` の値が `tran`・`rtran` の先に伝わるか (先にドライバが無い / `St0` がある / `pulldown` がある) と `%v`、(b) `force n = 1'bz;` で先の値、(c) `release` の直後の文での n と先の値、(d) `trireg` への `force` → `release` (ドライバなし。網の中と単独) の値と、減衰の起点。`force t = 1'bz` → `release` の値も、(e) `supply0` のネットへの `force` と `tran` の先 | (a) 強度 strong の値として伝わる (`tran` の先 `St1`、`St0` があれば x、`pulldown` があれば 1)、(b) そこで切れる、(c) すぐに解決の値、(d) 上書きの最後の値を保ち、`release` から減衰。z だったら x、(e) 上書きの値が伝わる | §4.9.6 (v1.9) | M2a |
+| V-124 | 右辺が対象自身を読む上書き: `force {a,b} = {b,c};` の後に c を変えたときの a・b、`force a = ~a;` (止まる・ループ・1 回だけ)、左辺に同じネットが 2 回現れる `force {a,a} = 2'b10;` | 収束するまで追従 / 再実行の上限で止まる / 右辺の最下位側のビット。左辺の重複は V-90 の `ce90d` でも見る | §5.1 (M2-T12 のレビュー) | M2a |
+| V-125 | スイッチ網の中のネットへの `force`: (a) `force n = 1;` の値が `tran`・`rtran` の先に伝わるか (先にドライバが無い / `St0` がある / `pulldown` がある) と `%v`、(b) `force n = 1'bz;` で先の値、(c) `release` の直後の文での n と先の値、(d) `trireg` への `force` → `release` (ドライバなし。網の中と単独) の値と、減衰の起点。`force t = 1'bz` → `release` の値も、(e) `supply0` のネットへの `force` と `tran` の先 | (a) 強度 strong の値として伝わる (`tran` の先 `St1`、`St0` があれば x、`pulldown` があれば 1)、(b) そこで切れる、(c) すぐに解決の値、(d) 上書きの最後の値を保ち、`release` から減衰。z だったら x、(e) 上書きの値が伝わる。遅延のあるネットの `release` は、単独なら `0 3`、網の中なら `1 0` | §4.9.6 (v1.9) | M2a |
 | V-126 | `St1 –tran– supply0 –tran– c` と `supply1 –tran– supply0 –tran– c` の全節点の `%b`・`%v` | c は `St0` (a は `StX`、電源は `Su0`/`Su1`) | §4.9.1 (B-1) | M2a |
 | V-127 | 電源を共有する CMOS インバータ 2 個 (`tranif0` と `tranif1`) で、片方の入力が x、もう片方が 0 / 1 | 片方だけ `StX`、もう片方は `St1` / `St0` | §4.9.1、§4.9.4 | M2a |
 | V-128 | V-127 のインバータの 3 段の鎖: 時刻 0 の x から、入力を 0 → 1 にしたときの各段の値 | xxx → 101 → 010 | §4.9.1 | M2a |
 | V-129 | `trireg (medium)` 保持 1 –tranif1– `trireg (small)` 保持 0 –rtran– w のスイッチをオンにした後の全節点の `%v`、その後スイッチを切ったときの 2 番目の節点 | `Me1 Me1 Sm1`、切った後は `Sm1` | §4.9.2 | M2a |
 | V-130 | スイッチの間の `wand`/`wor`: (a) `St1 –tran– m (wand) –tran– St0`、m –tran– c の全節点、(b) m を `wor` に、(c) `St0`・`St1` が `tran` で出会う `wire` の先の `wand`、(d) 1 本の `wire` に `St0`・`St1` の両方をつなぎ、`tran` の先に `wand` (Q9-1。(c) と一緒に決める)。電荷の衝突の先: `trireg Me1 –tran– trireg Me0 –tran– wor` | (a) `StX St0 St0`、c `St0`、(b) `St1 St1 StX`、c `St1`、(c) `St0`、(d) `StX`。電荷の衝突は `MeX MeX MeX` | §4.9.1 (P2) (推定) | M2a |
 | V-131 | 同じ制御 s = x の `tranif1` と `tranif0` で、値 1 の 2 つのネットを 1 つの出力につなぐ (マルチプレクサ) | スイッチごとに独立とみなし `StH` (x) | §4.9.1 | M2a |
+| V-132 | 電源を `wire vdd = 1'b1; wire gnd = 1'b0;` と書いた `tranif0`/`tranif1` の CMOS インバータの 2 段・3 段の鎖 (対照: 1 段、`pmos`/`nmos` の鎖、V-128 の `supply1`/`supply0`) | 2 段以上は入力を 0/1 にしても全段と電源のネットが x のまま。対照は反転する | §4.9.1 | M2a |
 
 ---
 
@@ -1300,7 +1302,7 @@ M1 plan §12 の V-1〜V-78 はそのまま有効。v1 の V-79〜V-112 と M2-R
 | **M2-T11b-icarus** | 定義を外部と照合する (R9-4)。旧定義と新定義で **4 値が変わる網**の設計を 1 本足し、CI の `icarus-designs` で期待出力を取り、§4.9.7 と参照モデルの値と網ごとに照合する。内容と判断の手順は §13.3 | `tests/designs/m2a_switch_networks/**` (新) | T7 (済)。T11b-ref と並列でよい。**T11b の実装の前に結果を照合する** | v1.10 | S |
 | **M2-T11b** | スイッチ網の作り直し (§4.9): MIR の `SwitchTerm` と検証器・テキスト表示、`net::switch::solve` (部分ごとの順と制御の読み直し (§4.9.5)、下端・上端の 2 回、電荷の段、収束、`wand`/`wor` の総当たりと作業量の上限)、再実行の数え方、網の中と電源への `force`/`release`、単独の trireg の `release` 後の電荷 (§4.9.6)、差分テストと固定のテスト。古い `solve_network_bruteforce` とそのテストを消す | `crates/svsim-mir/src/{net.rs, verify_net.rs, print.rs}`、`crates/svsim-mir/tests/net.rs`、`crates/svsim-runtime/src/{net/switch.rs, net/resolve.rs, net/delay.rs, net/mod.rs, override.rs, sched.rs}`、`crates/svsim-runtime/tests/{net_common/mod.rs, net_switch*.rs, net_trireg.rs, override.rs}`、`crates/svsim-logic-ref/src/{switch.rs, lib.rs}` (削除だけ) | T11、T12-fix (済)、**T14a-slot**、T11b-ref、T11b-icarus (結果の照合まで) | v1.10 | L |
 | **M2-T11c** (後のタスク、性能) | M-3: `gate_sens`/`gate_strength_sens`/`comp_sens` を (信号, ビット範囲) 単位にする (ベクタ 1 本の上のゲートの連鎖で、1 ビットの変化が全ゲートを起こす二次の計算量をなくす)。計測して必要なら、大きい網の 1 段目 (§4.9.5 の `todo`) を「変わった節点とつながる部分だけ」にする改善も入れる (ベクタの鎖の二次の計算量は §4.9.5 で解決済みなので、ここでは扱わない)。値は変えない | `crates/svsim-mir/src/{net.rs, verify_net.rs}`、`crates/svsim-runtime/src/{sched.rs, net/*}`、`crates/svsim-mirgen/src/**` (表の構築) | T14b。M2a の受け入れは待たせない (マネージャが時期を決める) | — | M |
-| **M2-T20b** | VCS 確認用テスト集に V-125〜V-131 を足す | `tests/vcs-check/**` | T20 | v1.9 | S |
+| **M2-T20b** | VCS 確認用テスト集に V-122〜V-132 を足す | `tests/vcs-check/**` | T20 | v1.9 | S |
 | **M2-T12** | runtime + interp: 上書き (§5.1: `override.rs`、`(InstId, OverrideSiteId)` の鍵 (R-8)、`store` のマスク、`release` の解き直し、連続のドライバを持つ変数 (m-21))、スレッドの強制終了 `kill_thread` (§5.2 の土台、Active の要素の世代 (m-11) を使う)、`spawn_detached` (§5.3。T15 が使い回す)、interp の新しい命令 (`DriveDelayed` (M1 の `Delay` と同じ換算、m-9)、`Force`/`Release`/`ProcAssign`/`Deassign`/`OverrideWrite`) | `crates/svsim-runtime/src/{override.rs, thread.rs, sched.rs (kill の部分)}`、`crates/svsim-interp/src/{exec.rs, place.rs}`、`tests/*` | T10 | R-8、m-11 (済) | M |
 | **M2-T14a** | mirgen (M2a 1): 解決単位の判定と構築 (§4.2、ビット範囲・要素ごと)、変数を含むコラプスの判定 (R-4、§4.5 の判定の順序)、ドライバの枠の信号、局所番号の規則 (5) (§4.3、配列の要素を指す)、`StoreKind`、pull・`unconnected_drive`・暗黙のドライバ、遅延の表、初期化 (§4.12)、`UN0401` を外す。本体側: 連続代入・ポート接続の `Store` を規則 (5) に、遅延付きの連続代入を `DriveDelayed` に。**単位の判定と表の構築を、M2b で generate の節点 (T17) からも呼べる関数にする** (R-9) | `crates/svsim-mirgen/src/{nets.rs (新), design.rs, init.rs, slots.rs, layout.rs, body.rs (連続代入の部分)}`、`tests/*` | T3a, T8 | R-4、R-7、R-9 (済) | L |
 | **M2-T14a-slot** | ドライバの枠を「駆動するビットの範囲」の幅にする (§4.1、v1.10): `DriverSlot.bit_lo`、`UnitTap` の範囲、部分選択の駆動の位置ごとのビットの表、検証器、`own_strength`・ゲートの出力・遅延の読み書き。`rule5` の不要になった条件を消す | `crates/svsim-mir/src/**`、`crates/svsim-mirgen/src/**`、`crates/svsim-runtime/src/net/**`、`crates/svsim-interp/src/{exec.rs, place.rs}`、`tests/*` | T14a、T14a-fix、T12-fix (すべて済)。T11b・T14b の前に必須 | v1.10 | L |

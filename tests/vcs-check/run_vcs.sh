@@ -1,13 +1,16 @@
 #!/bin/sh
 # run_vcs.sh -- run the whole VCS check set and collect the logs (M1-T8,
-# M1-T32, M2-T20).
+# M1-T32, M2-T20, M2-T20b).
 #
 # Usage:  sh run_vcs.sh [output-directory]        (default: vcs_logs)
+#         VCSCHK_ONLY=first sh run_vcs.sh first_logs   (the priority set)
 # Environment (all optional):
 #   VCS               VCS command                          (default: vcs)
 #   VCS_OPTS          options added to every vcs command    (default: -full64)
 #   VCS_UCLI_OPTS     compile options for the UCLI $stop run (default: -debug_access)
 #   VCSCHK_TIMEOUT    seconds per command when "timeout" exists (default: 600)
+#   VCSCHK_ONLY       run only a part: "first" (the priority set, see below)
+#                     or a list of run names ("net ce89")   (default: all)
 #   VCSCHK_NO_MDIR    set to 1 to drop -Mdir=... (per-run csrc directory)
 # Output: <output-directory>/<run>.log (VCS -l log), <run>.out (stdout and
 # stderr), <run>.exit (exit code), <run>.cmd (the command), vcd.vcd and
@@ -35,6 +38,22 @@ else
   TMO=""
 fi
 
+# The priority set (README, top): the answers sv-sim M2 waits for.  These
+# runs also come first in a full run.
+FIRST="net sw ce85 ce86 ce129 ce55 ce89 ce125a ce124a"
+ONLY=${VCSCHK_ONLY:-}
+[ "$ONLY" = first ] && ONLY=$FIRST
+
+# selected <name>: is this run wanted?  DONE keeps the order of the runs.
+DONE=""
+selected() {
+  case " $DONE " in *" $1 "*) return 1 ;; esac
+  if [ -n "$ONLY" ]; then
+    case " $ONLY " in *" $1 "*) ;; *) return 1 ;; esac
+  fi
+  DONE="$DONE $1"
+}
+
 # V-39: absolute path used by vcs_check_filelist/list_env*.f
 VCSCHK_F39ENV="$HERE/vcs_check_filelist/env"
 export VCSCHK_F39ENV
@@ -44,6 +63,7 @@ export VCSCHK_F39ENV
 run() {
   name=$1
   shift
+  selected "$name" || return 0
   if [ "${VCSCHK_NO_MDIR:-0}" = 1 ]; then
     mdir=""
   else
@@ -63,6 +83,7 @@ runsim() {
   name=$1
   simv=$2
   shift 2
+  selected "$name" || return 0
   echo "[run_vcs] $name"
   echo "$simv $* -l $OUT/$name.log" > "$OUT/$name.cmd"
   # shellcheck disable=SC2086
@@ -70,13 +91,32 @@ runsim() {
   echo $? > "$OUT/$name.exit"
 }
 
+# ce <run name> <case define suffix> [extra vcs arguments...]
+#   One case of vcs_check_ce.v per compile (V-43 and later).
+ce() {
+  cname=$1
+  cdef=$2
+  shift 2
+  run "$cname" "$@" +define+VCSCHK_CE"$cdef" vcs_check_ce.v -R
+}
+
+# ---- the priority set, first (keep in step with FIRST above) ----
+run net        vcs_check_net.v -R
+run sw         vcs_check_sw.v -R
+ce ce85      85
+ce ce86      86
+ce ce129     129
+ce ce55      55
+ce ce89      89
+ce ce125a    125A
+ce ce124a    124A
+
 # ---- main sets ----
 run v          vcs_check_v.v -R
 run v_sv       -sverilog vcs_check_v.v -R
 run sv         -sverilog vcs_check_sv.sv -R
 
-# ---- nets and strengths (V-79 and later, M2-T20) ----
-run net        vcs_check_net.v -R
+# ---- nets and strengths (V-79 and later, M2-T20; net, sw: above) ----
 run net_sv     -sverilog vcs_check_net.v -R
 
 # ---- compile-time warnings (V-18, V-11, V-10) ----
@@ -117,13 +157,6 @@ run fl_env1    +define+F39_MODE_ENV1 -f vcs_check_filelist/list_env1.f -R
 run fl_env2    +define+F39_MODE_ENV2 -f vcs_check_filelist/list_env2.f -R
 
 # ---- one case per compile (V-43 and later, M1-T32; vcs_check_ce.v) ----
-# ce <run name> <case define suffix> [extra vcs arguments...]
-ce() {
-  cname=$1
-  cdef=$2
-  shift 2
-  run "$cname" "$@" +define+VCSCHK_CE"$cdef" vcs_check_ce.v -R
-}
 ce ce43    43
 ce ce43_sv 43  -sverilog
 ce ce43r   43R -sverilog
@@ -137,7 +170,6 @@ ce ce52    52
 ce ce53a   53A
 ce ce53b   53B
 ce ce54    54
-ce ce55    55
 ce ce60    60
 ce ce61    61
 ce ce62    62
@@ -168,8 +200,6 @@ ce ce84d     84D
 ce ce84f     84F
 ce ce84h     84H
 ce ce84j     84J
-ce ce85      85
-ce ce86      86
 ce ce88a1    88A1
 ce ce88a2    88A2
 ce ce88b1    88B1
@@ -184,7 +214,6 @@ ce ce88f1    88F1
 ce ce88f2    88F2
 ce ce88w1    88W1
 ce ce88w2    88W2
-ce ce89      89
 ce ce91      91      -sverilog
 ce ce92      92
 ce ce100     100
@@ -209,6 +238,23 @@ ce ce121a    121A
 ce ce121b    121B
 ce ce121c    121C
 ce ce121d    121D
+# M2-T20b (V-84, V-90 additions, V-122 and later; README 2.5)
+ce ce84k     84K
+ce ce84m     84M
+ce ce84n     84N
+ce ce90d     90D
+ce ce122a    122A
+ce ce122c    122C
+ce ce123a    123A
+ce ce123b    123B
+ce ce123c    123C
+ce ce124c    124C
+ce ce125g    125G
+ce ce125j    125J
+ce ce125m    125M
+ce ce125o    125O
+ce ce125p    125P
+ce ce130     130
 # V-74: the plusarg goes to simv (after -R)
 run ce74       +define+VCSCHK_CE74 vcs_check_ce.v -R +v74=0xff
 
@@ -221,26 +267,41 @@ run lib58      +define+VCSCHK_L58 -v vcs_check_lib/l58lib.v vcs_check_lib/lib_to
 run lib59a     -v vcs_check_lib/l59v.v -y vcs_check_lib/l59y +libext+.v vcs_check_lib/lib_top.v -R
 run lib59b     +define+VCSCHK_L59B -y vcs_check_lib/l59y +libext+.v -v vcs_check_lib/l59v.v vcs_check_lib/lib_top.v -R
 
-# ---- summary ----
-RUNS="v v_sv sv net net_sv warn warn_w10 stop_null stop_simv stop_dbg stop_ucli
-nots_alone nots_mix kw_v kw_v_sv kw_sv kw_sv_ext kw_sv_sv kw37_1 kw37_2 kw37_3
-inc fl_f fl_F fl_hash fl_env1 fl_env2
-ce43 ce43_sv ce43r ce45 ce47a ce47b ce48 ce50 ce51 ce52 ce53a ce53b ce54 ce55
-ce60 ce61 ce62 ce64 ce65a ce65b ce66 ce67 ce68 ce69 ce70a ce70b ce70c ce71
-ce72 ce73 ce74 ce77a ce77b ce77c ce77d ce78
-ce80a ce80b ce84a ce84c ce84d ce84f ce84h ce84j ce85 ce86 ce88a1 ce88a2
-ce88b1 ce88b2 ce88c1 ce88c2 ce88d1 ce88d2 ce88e1 ce88e2 ce88f1 ce88f2 ce88w1
-ce88w2 ce89 ce91 ce92 ce100 ce107min ce107typ ce107max ce107nmin ce107ntyp
-ce107nmax ce109 ce111 ce112a ce112b ce116 ce117d ce119a ce119b ce119c ce120a
-ce120b ce121a ce121b ce121c ce121d
-vcd vcd_sv lib58 lib59a lib59b"
+# ---- V-124 force a = ~a: may loop forever, so it is the last run, with a
+#      limit of 60 s of its own, and it is skipped without "timeout" ----
+run ce124d_c   +define+VCSCHK_CE124D vcs_check_ce.v
+if timeout -k 1 5 true >/dev/null 2>&1; then
+  TMO="timeout -k 10 60"
+  runsim ce124d "$OUT/ce124d_c.simv"
+elif [ -n "$TMO" ]; then
+  TMO="timeout 60"
+  runsim ce124d "$OUT/ce124d_c.simv"
+elif selected ce124d; then
+  echo "[run_vcs] ce124d skipped (no timeout command)"
+  echo "skipped: no timeout command" > "$OUT/ce124d.cmd"
+  : > "$OUT/ce124d.log"
+  : > "$OUT/ce124d.out"
+  echo "skipped" > "$OUT/ce124d.exit"
+fi
 
+for name in $ONLY; do
+  case " $DONE " in *" $name "*) ;; *) echo "[run_vcs] unknown run name in VCSCHK_ONLY: $name" ;; esac
+done
+
+# ---- summary ----
 {
   echo "VCSCHK-SUMMARY version=1"
   echo "## vcs -ID (version lines only)"
   $VCS -ID 2>&1 | grep -i 'version' | head -n 5
   echo "## VCS_OPTS=$VCS_OPTS VCS_UCLI_OPTS=$VCS_UCLI_OPTS"
-  for name in $RUNS; do
+  echo "## VCSCHK_ONLY=${VCSCHK_ONLY:-(all)}"
+  echo "## overview: run, exit code, number of Error- lines, VCSCHK-END line"
+  for name in $DONE; do
+    end=$(cat "$OUT/$name.log" "$OUT/$name.out" 2>/dev/null | grep '^VCSCHK-END' | head -n 1)
+    err=$(grep -c 'Error-\[' "$OUT/$name.log" 2>/dev/null)
+    echo "## $name exit=$(cat "$OUT/$name.exit" 2>/dev/null) errors=${err:-?} ${end:-(no VCSCHK-END)}"
+  done
+  for name in $DONE; do
     echo
     echo "################ $name exit=$(cat "$OUT/$name.exit" 2>/dev/null)"
     echo "# cmd: $(cat "$OUT/$name.cmd" 2>/dev/null)"
@@ -259,7 +320,7 @@ vcd vcd_sv lib58 lib59a lib59b"
     echo "# diagnostics from $(basename "$dsrc") (Error/Warning/Lint, 4 lines of context):"
     grep -E -A4 '(Error|Warning|Lint)-\[' "$dsrc" 2>/dev/null | head -n 150
     case $name in
-      net*|stop_*|nots_*|kw*|fl_*|inc|ce*|lib*|vcd*)
+      net*|sw|stop_*|nots_*|kw*|fl_*|inc|ce*|lib*|vcd*)
         echo "# last 15 lines of $(basename "$src"):"
         tail -n 15 "$src" 2>/dev/null
         ;;

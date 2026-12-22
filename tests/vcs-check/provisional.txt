@@ -20,7 +20,7 @@
 # Sources: docs/milestones/M0/plan.md 3.9, 11 (V-1..V-18),
 # docs/milestones/M0/test-plan.md appendix A, docs/milestones/M1/plan.md
 # 11, 12 (V-19..V-41; V-42..V-78 added by M1-T32), docs/milestones/M2/plan.md
-# 11 (V-79..V-121, the M2a items; added by M2-T20).
+# 11 (V-79..V-132, the M2a items; added by M2-T20 and M2-T20b).
 # Kind VCD (M1-T32): the header of the VCD file written by the run
 # (vcs_check_vcd.v); <svsim> lists one entry per $scope / $var / $upscope
 # ("scope <type> <name>", "var <type> <size> <name>[ <range>]",
@@ -362,8 +362,12 @@ e88f1 | V-88f | CHK     | ce88f1   | 0 0
 e88f2 | V-88f | CHK     | ce88f2   | 0 0
 e88w1 | V-88  | CHK     | ce88w1   | 5 a5
 e88w2 | V-88  | CHK     | ce88w2   | z5 5
-e89a  | V-89  | CHK     | ce89     | Pu1
-e89b  | V-89  | CHK     | ce89     | zzzz
+e89a  | V-89  | CHK     | ce89     | St1
+e89b  | V-89  | CHK     | ce89     | 0000
+e89c  | V-89  | CHK     | ce89     | St1
+e89d  | V-89  | CHK     | ce89     | 1
+e89e  | V-89  | CHK     | ce89     | 1
+e89f  | V-89  | CHK     | ce89     | z
 e91c  | V-91  | CHK     | ce91     | 1
 e92a  | V-92  | CHK     | ce92     | ac
 e92b  | V-92  | CHK     | ce92     | 3c
@@ -408,3 +412,87 @@ e121c | V-121 | CHK     | ce121c   | (compile error)
 c121c | V-121 | COMPILE | ce121c   | error
 e121d | V-121 | CHK     | ce121d   | (compile error)
 c121d | V-121 | COMPILE | ce121d   | error
+#
+# ---- M2-T20b (M2 plan 11, V-84/V-87/V-90 additions, V-122..V-132) ----
+# Checked on 2026-12-22 with sv-sim: every value below.
+n87e  | V-87  | CHK     | sw       | 0
+n87f  | V-87  | CHK     | sw       | 0
+n87g  | V-87  | CHK     | sw       | 0 0
+n87h  | V-87  | CHK     | sw       | St0 St0 650
+n126a | V-126 | CHK     | sw       | x 0 0
+n126b | V-126 | CHK     | sw       | StX Su0 St0
+n126c | V-126 | CHK     | sw       | 1 0 0
+n126d | V-126 | CHK     | sw       | Su1 Su0 St0
+n126e | V-126 | CHK     | sw       | 1 0 0
+n126f | V-126 | CHK     | sw       | St1 Su0 Pu0
+n127a | V-127 | CHK     | sw       | 1 0
+n127b | V-127 | CHK     | sw       | x 0
+n127c | V-127 | CHK     | sw       | x 1
+n127d | V-127 | CHK     | sw       | StX St0
+n127e | V-127 | CHK     | sw       | StX St1
+n128a | V-128 | CHK     | sw       | x x x
+n128b | V-128 | CHK     | sw       | 1 0 1
+n128c | V-128 | CHK     | sw       | 0 1 0
+n130a | V-130 | CHK     | sw       | x 0 0 0
+n130b | V-130 | CHK     | sw       | StX St0 St0 St0
+n130c | V-130 | CHK     | sw       | 1 1 x 1
+n130d | V-130 | CHK     | sw       | St1 St1 StX St1
+n130e | V-130 | CHK     | sw       | x x x 0
+n130f | V-130 | CHK     | sw       | StX StX StX St0
+n130g | V-130 | CHK     | sw       | x x
+n130h | V-130 | CHK     | sw       | StX StX
+n131a | V-131 | CHK     | sw       | 1 1
+n131b | V-131 | CHK     | sw       | x
+n131c | V-131 | CHK     | sw       | StH
+n132a | V-132 | CHK     | sw       | x 1 0 1
+n132b | V-132 | CHK     | sw       | xx xx xx xx
+n132c | V-132 | CHK     | sw       | xxx xxx xxx xxx
+n132d | V-132 | CHK     | sw       | xx xx xx xx
+n132e | V-132 | CHK     | sw       | xx 10 01 10
+n132f | V-132 | CHK     | sw       | xxx 101 010 101
+n132g | V-132 | CHK     | sw       | xx
+e84k  | V-84  | CHK     | ce84k    | LaX
+e84m  | V-84  | CHK     | ce84m    | 1 z x
+e84n  | V-84  | CHK     | ce84n    | 50
+e84o  | V-84  | CHK     | ce84n    | 1
+e84p  | V-84  | CHK     | ce84n    | none
+e84q  | V-84  | CHK     | ce84n    | 1
+e90d  | V-90  | CHK     | ce90d    | 0 0
+e122a | V-122 | CHK     | ce122a   | 3 3
+e122b | V-122 | CHK     | ce122a   | 5 5
+e122c | V-122 | CHK     | ce122c   | Sm1 Sm1
+e122d | V-122 | CHK     | ce122c   | La1 La1
+e123a | V-123 | CHK     | ce123a   | (compile error)
+c123a | V-123 | COMPILE | ce123a   | error
+e123b | V-123 | CHK     | ce123b   | (compile error)
+c123b | V-123 | COMPILE | ce123b   | error
+e123c | V-123 | CHK     | ce123c   | (compile error)
+c123c | V-123 | COMPILE | ce123c   | error
+e124a | V-124 | CHK     | ce124a   | 1 1
+e124b | V-124 | CHK     | ce124a   | 0 0
+e124c | V-124 | CHK     | ce124c   | 0
+e124d | V-124 | RAW     | ce124d   | before 0
+e125a | V-125 | CHK     | ce125a   | 1 1 1 x 1
+e125b | V-125 | CHK     | ce125a   | St1 St1 Pu1 StX St1
+e125c | V-125 | CHK     | ce125a   | 1 z 0
+e125d | V-125 | CHK     | ce125a   | x 0 0
+e125e | V-125 | CHK     | ce125a   | 1 1 1
+e125f | V-125 | CHK     | ce125a   | 1 1 1
+e125g | V-125 | CHK     | ce125g   | 1 1
+e125h | V-125 | CHK     | ce125g   | St1 St1
+e125i | V-125 | CHK     | ce125g   | 0 0
+e125j | V-125 | CHK     | ce125j   | 0 1 1
+e125k | V-125 | CHK     | ce125j   | Me1
+e125l | V-125 | CHK     | ce125j   | 90
+e125m | V-125 | CHK     | ce125m   | 1 1
+e125n | V-125 | CHK     | ce125m   | Me1 Me1
+e125o | V-125 | CHK     | ce125o   | 0
+e125q | V-125 | CHK     | ce125o   | 0 3
+e125p | V-125 | CHK     | ce125p   | 0
+e125r | V-125 | CHK     | ce125p   | 1 0
+e129a | V-129 | CHK     | ce129    | 1 1 1
+e129b | V-129 | CHK     | ce129    | Me1 Me1 Sm1
+e129c | V-129 | CHK     | ce129    | 1 1 1
+e129d | V-129 | CHK     | ce129    | Me1 Sm1 Sm1
+e130i | V-130 | CHK     | ce130    | x x x
+e130j | V-130 | CHK     | ce130    | MeX MeX MeX

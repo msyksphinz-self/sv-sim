@@ -25,7 +25,7 @@
 //! M1-T32 で足した実行: `ce*` (`vcs_check_ce.v` の 1 実行 1 項目。V-43〜V-78)、`vcd` (V-49)、
 //! `lib58`・`lib59a`・`lib59b` (`-v`/`-y`。V-58、V-59)。`ce74` は plusarg (`+v74=0xff`) を渡す。
 //!
-//! M2-T20 で足したネット・強度の実行 ([`NOT_RUN_M2A`]) は、sv-sim の M2a ができるまで流さない。
+//! M2-T20・M2-T20b で足したネット・強度・スイッチの実行は、M2-T19a で全部流すようにした。
 //!
 //! [`PENDING`] は暫定と違うことが分かっている項目 (マネージャに報告済み。直すのは各担当)。
 
@@ -186,6 +186,105 @@ const RUNS: &[(&str, &[&str])] = &[
     ("ce77c", &["+define+VCSCHK_CE77C", "vcs_check_ce.v"]),
     ("ce77d", &["+define+VCSCHK_CE77D", "vcs_check_ce.v"]),
     ("ce78", &["+define+VCSCHK_CE78", "vcs_check_ce.v"]),
+    // ---- M2-T20b (V-84、V-90、V-122〜V-125 のうちスイッチを使わない形) ----
+    ("ce84k", &["+define+VCSCHK_CE84K", "vcs_check_ce.v"]),
+    ("ce84m", &["+define+VCSCHK_CE84M", "vcs_check_ce.v"]),
+    ("ce90d", &["+define+VCSCHK_CE90D", "vcs_check_ce.v"]),
+    ("ce122a", &["+define+VCSCHK_CE122A", "vcs_check_ce.v"]),
+    ("ce122c", &["+define+VCSCHK_CE122C", "vcs_check_ce.v"]),
+    ("ce123a", &["+define+VCSCHK_CE123A", "vcs_check_ce.v"]),
+    ("ce123b", &["+define+VCSCHK_CE123B", "vcs_check_ce.v"]),
+    ("ce123c", &["+define+VCSCHK_CE123C", "vcs_check_ce.v"]),
+    ("ce124a", &["+define+VCSCHK_CE124A", "vcs_check_ce.v"]),
+    ("ce124c", &["+define+VCSCHK_CE124C", "vcs_check_ce.v"]),
+    ("ce125j", &["+define+VCSCHK_CE125J", "vcs_check_ce.v"]),
+    ("ce125o", &["+define+VCSCHK_CE125O", "vcs_check_ce.v"]),
+    // V-124: `force a = ~a;` は再実行の上限 (RT0002) で止まる。`$fflush` は M2b (M2-T13) までは使えないので外す。
+    (
+        "ce124d",
+        &[
+            "+define+VCSCHK_CE124D",
+            "+define+VCSCHK_NOFFLUSH",
+            "vcs_check_ce.v",
+        ],
+    ),
+    // ---- M2-T20・M2-T20b: ネット・強度・スイッチ (V-79〜V-132) ----
+    ("ce100", &["+define+VCSCHK_CE100", "vcs_check_ce.v"]),
+    (
+        "ce107max",
+        &["+define+VCSCHK_CE107MAX", "+maxdelays", "vcs_check_ce.v"],
+    ),
+    (
+        "ce107min",
+        &["+define+VCSCHK_CE107MIN", "+mindelays", "vcs_check_ce.v"],
+    ),
+    (
+        "ce107nmax",
+        &["+define+VCSCHK_CE107NMAX", "+maxdelays", "vcs_check_ce.v"],
+    ),
+    (
+        "ce107nmin",
+        &["+define+VCSCHK_CE107NMIN", "+mindelays", "vcs_check_ce.v"],
+    ),
+    (
+        "ce107ntyp",
+        &["+define+VCSCHK_CE107NTYP", "+typdelays", "vcs_check_ce.v"],
+    ),
+    (
+        "ce107typ",
+        &["+define+VCSCHK_CE107TYP", "+typdelays", "vcs_check_ce.v"],
+    ),
+    ("ce109", &["+define+VCSCHK_CE109", "vcs_check_ce.v"]),
+    ("ce111", &["+define+VCSCHK_CE111", "vcs_check_ce.v"]),
+    ("ce112a", &["+define+VCSCHK_CE112A", "vcs_check_ce.v"]),
+    ("ce112b", &["+define+VCSCHK_CE112B", "vcs_check_ce.v"]),
+    ("ce116", &["+define+VCSCHK_CE116", "vcs_check_ce.v"]),
+    ("ce117d", &["+define+VCSCHK_CE117D", "vcs_check_ce.v"]),
+    ("ce119a", &["+define+VCSCHK_CE119A", "vcs_check_ce.v"]),
+    ("ce119c", &["+define+VCSCHK_CE119C", "vcs_check_ce.v"]),
+    ("ce120a", &["+define+VCSCHK_CE120A", "vcs_check_ce.v"]),
+    ("ce120b", &["+define+VCSCHK_CE120B", "vcs_check_ce.v"]),
+    ("ce121a", &["+define+VCSCHK_CE121A", "vcs_check_ce.v"]),
+    ("ce121b", &["+define+VCSCHK_CE121B", "vcs_check_ce.v"]),
+    ("ce121c", &["+define+VCSCHK_CE121C", "vcs_check_ce.v"]),
+    ("ce121d", &["+define+VCSCHK_CE121D", "vcs_check_ce.v"]),
+    ("ce125a", &["+define+VCSCHK_CE125A", "vcs_check_ce.v"]),
+    ("ce125g", &["+define+VCSCHK_CE125G", "vcs_check_ce.v"]),
+    ("ce125m", &["+define+VCSCHK_CE125M", "vcs_check_ce.v"]),
+    ("ce125p", &["+define+VCSCHK_CE125P", "vcs_check_ce.v"]),
+    ("ce129", &["+define+VCSCHK_CE129", "vcs_check_ce.v"]),
+    ("ce130", &["+define+VCSCHK_CE130", "vcs_check_ce.v"]),
+    ("ce80a", &["+define+VCSCHK_CE80A", "vcs_check_ce.v"]),
+    ("ce80b", &["+define+VCSCHK_CE80B", "vcs_check_ce.v"]),
+    ("ce84a", &["+define+VCSCHK_CE84A", "vcs_check_ce.v"]),
+    ("ce84c", &["+define+VCSCHK_CE84C", "vcs_check_ce.v"]),
+    ("ce84d", &["+define+VCSCHK_CE84D", "vcs_check_ce.v"]),
+    ("ce84f", &["+define+VCSCHK_CE84F", "vcs_check_ce.v"]),
+    ("ce84h", &["+define+VCSCHK_CE84H", "vcs_check_ce.v"]),
+    ("ce84j", &["+define+VCSCHK_CE84J", "vcs_check_ce.v"]),
+    ("ce84n", &["+define+VCSCHK_CE84N", "vcs_check_ce.v"]),
+    ("ce85", &["+define+VCSCHK_CE85", "vcs_check_ce.v"]),
+    ("ce86", &["+define+VCSCHK_CE86", "vcs_check_ce.v"]),
+    ("ce88a1", &["+define+VCSCHK_CE88A1", "vcs_check_ce.v"]),
+    ("ce88a2", &["+define+VCSCHK_CE88A2", "vcs_check_ce.v"]),
+    ("ce88b1", &["+define+VCSCHK_CE88B1", "vcs_check_ce.v"]),
+    ("ce88b2", &["+define+VCSCHK_CE88B2", "vcs_check_ce.v"]),
+    ("ce88c1", &["+define+VCSCHK_CE88C1", "vcs_check_ce.v"]),
+    ("ce88c2", &["+define+VCSCHK_CE88C2", "vcs_check_ce.v"]),
+    ("ce88d1", &["+define+VCSCHK_CE88D1", "vcs_check_ce.v"]),
+    ("ce88d2", &["+define+VCSCHK_CE88D2", "vcs_check_ce.v"]),
+    ("ce88e1", &["+define+VCSCHK_CE88E1", "vcs_check_ce.v"]),
+    ("ce88e2", &["+define+VCSCHK_CE88E2", "vcs_check_ce.v"]),
+    ("ce88f1", &["+define+VCSCHK_CE88F1", "vcs_check_ce.v"]),
+    ("ce88f2", &["+define+VCSCHK_CE88F2", "vcs_check_ce.v"]),
+    ("ce88w1", &["+define+VCSCHK_CE88W1", "vcs_check_ce.v"]),
+    ("ce88w2", &["+define+VCSCHK_CE88W2", "vcs_check_ce.v"]),
+    ("ce89", &["+define+VCSCHK_CE89", "vcs_check_ce.v"]),
+    ("ce91", &["+define+VCSCHK_CE91", "vcs_check_ce.v"]),
+    ("ce92", &["+define+VCSCHK_CE92", "vcs_check_ce.v"]),
+    ("net", &["vcs_check_net.v"]),
+    ("net_sv", &["-sverilog", "vcs_check_net.v"]),
+    ("sw", &["vcs_check_sw.v"]),
     // ---- M1-T32: VCD (V-49)。VCD は作業ディレクトリの vcs_check_vcd.vcd ----
     ("vcd", &["vcs_check_vcd.v"]),
     // ---- M1-T32: -v / -y (V-58, V-59) ----
@@ -234,63 +333,7 @@ const NOT_RUN: &[&str] = &[
     "stop_ucli",
     "ce64",
     "vcd_sv",
-];
-
-/// M2a のネット・強度の実行 (M2-T20 で追加)。sv-sim の M2a (M2-T8〜T16a) が入るまで実行できない
-/// (`UN0302`/`UN0499`) ので流さない。**M2-T19a で `RUNS` に移し、この一覧を消す** (`ce119b` は SV の
-/// `logic` を使うので `NOT_RUN` へ)。
-const NOT_RUN_M2A: &[&str] = &[
-    "ce100",
-    "ce107max",
-    "ce107min",
-    "ce107nmax",
-    "ce107nmin",
-    "ce107ntyp",
-    "ce107typ",
-    "ce109",
-    "ce111",
-    "ce112a",
-    "ce112b",
-    "ce116",
-    "ce117d",
-    "ce119a",
-    "ce119b",
-    "ce119c",
-    "ce120a",
-    "ce120b",
-    "ce121a",
-    "ce121b",
-    "ce121c",
-    "ce121d",
-    "ce80a",
-    "ce80b",
-    "ce84a",
-    "ce84c",
-    "ce84d",
-    "ce84f",
-    "ce84h",
-    "ce84j",
-    "ce85",
-    "ce86",
-    "ce88a1",
-    "ce88a2",
-    "ce88b1",
-    "ce88b2",
-    "ce88c1",
-    "ce88c2",
-    "ce88d1",
-    "ce88d2",
-    "ce88e1",
-    "ce88e2",
-    "ce88f1",
-    "ce88f2",
-    "ce88w1",
-    "ce88w2",
-    "ce89",
-    "ce91",
-    "ce92",
-    "net",
-    "net_sv",
+    "ce119b", // SV の logic 型 (M3)
 ];
 
 /// `vcs_check_warn.v` で `// <tag>` の付いた行の番号 (1 始まり)。
@@ -481,9 +524,7 @@ fn vcs_check_verilog_runs_match_provisional() {
     for it in &items {
         for r in &it.runs {
             assert!(
-                RUNS.iter().any(|(n, _)| n == r)
-                    || NOT_RUN.contains(&r.as_str())
-                    || NOT_RUN_M2A.contains(&r.as_str()),
+                RUNS.iter().any(|(n, _)| n == r) || NOT_RUN.contains(&r.as_str()),
                 "{}: unknown run {r}",
                 it.id
             );
@@ -554,7 +595,6 @@ fn vcs_check_verilog_runs_match_provisional() {
         report,
         "not run (SV data types / generate / VCS-only): {NOT_RUN:?}"
     );
-    let _ = writeln!(report, "not run until M2a: {NOT_RUN_M2A:?}");
     println!("{report}");
     for (id, _) in PENDING {
         assert!(

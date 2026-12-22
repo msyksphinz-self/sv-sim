@@ -91,6 +91,7 @@ both sv         -g2012 vcs_check_sv.sv
 # ---- nets and strengths (V-79 and later, M2-T20) ----
 both net        -g2005 vcs_check_net.v
 both net_sv     -g2012 vcs_check_net.v
+both sw         -g2005 vcs_check_sw.v
 
 # ---- compile-time warnings (V-18, V-11, V-10) ----
 both warn       -g2005 -Wall vcs_check_warn.v
@@ -219,6 +220,31 @@ both ce121a     -g2005 -DVCSCHK_CE121A vcs_check_ce.v
 both ce121b     -g2005 -DVCSCHK_CE121B vcs_check_ce.v
 both ce121c     -g2005 -DVCSCHK_CE121C vcs_check_ce.v
 both ce121d     -g2005 -DVCSCHK_CE121D vcs_check_ce.v
+# M2-T20b: V-84, V-90 additions, V-122 and later (same runs as run_vcs.sh)
+both ce84k      -g2005 -DVCSCHK_CE84K vcs_check_ce.v
+both ce84m      -g2005 -DVCSCHK_CE84M vcs_check_ce.v
+both ce84n      -g2005 -DVCSCHK_CE84N vcs_check_ce.v
+both ce90d      -g2005 -DVCSCHK_CE90D vcs_check_ce.v
+both ce122a     -g2005 -DVCSCHK_CE122A vcs_check_ce.v
+both ce122c     -g2005 -DVCSCHK_CE122C vcs_check_ce.v
+both ce123a     -g2005 -DVCSCHK_CE123A vcs_check_ce.v
+both ce123b     -g2005 -DVCSCHK_CE123B vcs_check_ce.v
+both ce123c     -g2005 -DVCSCHK_CE123C vcs_check_ce.v
+both ce124a     -g2005 -DVCSCHK_CE124A vcs_check_ce.v
+both ce124c     -g2005 -DVCSCHK_CE124C vcs_check_ce.v
+both ce125a     -g2005 -DVCSCHK_CE125A vcs_check_ce.v
+both ce125g     -g2005 -DVCSCHK_CE125G vcs_check_ce.v
+both ce125j     -g2005 -DVCSCHK_CE125J vcs_check_ce.v
+both ce125m     -g2005 -DVCSCHK_CE125M vcs_check_ce.v
+both ce125o     -g2005 -DVCSCHK_CE125O vcs_check_ce.v
+both ce125p     -g2005 -DVCSCHK_CE125P vcs_check_ce.v
+both ce129      -g2005 -DVCSCHK_CE129 vcs_check_ce.v
+both ce130      -g2005 -DVCSCHK_CE130 vcs_check_ce.v
+# V-124: force a = ~a may loop forever; stop it after 20 s
+TMO_SAVED=$TMO
+[ -n "$TMO" ] && TMO="timeout 20"
+both ce124d     -g2005 -DVCSCHK_CE124D vcs_check_ce.v
+TMO=$TMO_SAVED
 # plusargs go after the .vvp file, so these call vvp directly
 run_plus() {
   n=$1
