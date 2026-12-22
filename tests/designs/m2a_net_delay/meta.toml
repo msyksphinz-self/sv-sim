@@ -1,0 +1,9 @@
+# M2-T7-fix。M2a 必須項目 (12) のうちネットの遅延 (m2a_inertial_delay から分けた)。
+# V-100 (assign の遅延とネットの遅延を足す: nd は 45/55) が VCS で決着したら見直す。
+top = "top"
+description = "net delays: wire #4 with a zero-delay driver (short pulse filtered, long pulse passed), assign #2 onto wire #3 (delays add up); $monitor output"
+known_diff = ["ICARUS:NET_DELAY", "V-100"]
+known_diff_reason = "Icarus 12 does not support net delays (elaboration stops with 'sorry: Net delays not supported'), so there is no Icarus reference. expected.svsim.txt is derived by hand from docs/milestones/M2/plan.md §4.11 (basis of each time in top.v). The nd changes at 45 and 55 depend on the provisional answer to V-100 (continuous-assign delay and net delay add up)"
+covers = ["m2a-req-12", "net-delay", "inertial-delay", "continuous-assign-delay", "monitor"]
+# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
+svsim_pending = "M2a"

@@ -2,10 +2,11 @@
 # M2a 必須項目 (7) の曖昧な値、(8) tran の強度、(9) MOS の強度を %v で見る。
 # known_diff の候補 (Icarus の出力が届いてから、行ごとに判断する。sv-sim の暫定は top.v の各行のコメント):
 #   V-80 (%v の書式: 両端の強さが違う範囲 65X/561/650/63X、ベクタの区切り)、V-79 (L/H の %b)、
-#   V-81 (StL + We1)、V-113 (付録 A-6)、V-114 (付録 A-7)、V-84 (trireg の保持の強度、制御 x の bufif1 で駆動した trireg)、
-#   V-86 (rtran の減衰)、V-87 (tranif の制御 x)。Icarus の trireg・tranif の制御 x の未対応なら ICARUS:<種類>。
+#   V-81 (StL + We1)、V-113 (付録 A-6)、V-114 (付録 A-7)、
+#   V-86 (rtran の減衰)、V-87 (tranif の制御 x)。Icarus の tranif の制御 x の未対応なら ICARUS:<種類>。
+# trireg は Icarus 12 が未対応なので m2a_trireg_strength に分けた (M2-T7-fix)。
 top = "top"
-description = "strength corner cases with %v and %b: ambiguous combinations (open-drain x, bufif1 control x with pull, appendix A-6/A-7, StL+StH, StL+We1), trireg held strengths, tran/rtran chains and tranif control x, MOS control x and resistive switches, vector %v"
-covers = ["m2a-req-7", "m2a-req-8", "m2a-req-9", "format-v", "ambiguous-strength", "trireg", "tran", "rtran", "tranif1", "rtranif1", "mos-switch", "resistive-switch", "vector-format-v"]
+description = "strength corner cases with %v and %b: ambiguous combinations (open-drain x, bufif1 control x with pull, appendix A-6/A-7, StL+StH, StL+We1), tran/rtran chains and tranif control x, MOS control x and resistive switches, vector %v"
+covers = ["m2a-req-7", "m2a-req-8", "m2a-req-9", "format-v", "ambiguous-strength", "tran", "rtran", "tranif1", "rtranif1", "mos-switch", "resistive-switch", "vector-format-v"]
 # sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
 svsim_pending = "M2a"

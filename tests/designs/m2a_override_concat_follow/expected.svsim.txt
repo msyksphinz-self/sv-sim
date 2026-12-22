@@ -1,0 +1,10 @@
+2 A ra=1 rb=0
+3 B ra=1 rb=0
+4 C ra=1 rb=0
+5 D ra=1 rb=1
+6 E w=1 w4=0101
+7 F w=0 w4=1010
+8 G w=0 w4=1010
+9 H w=1 w4=0011
+10 I w=1 w4=0011
+$finish called at 11 (top.v:49)

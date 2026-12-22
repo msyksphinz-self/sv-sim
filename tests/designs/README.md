@@ -78,10 +78,20 @@ order_dependent_reason = "..."       # order_dependent = true のとき必須
 | `display_formats` | `V-7` | `%2h`/`%3b` で N が自動の幅より小さい: sv-sim は N 桁、Icarus は自動の幅 |
 | `sformat_swrite` | `V-7` | `%5o` で N が自動の幅より大きい: sv-sim は 0 で埋める、Icarus は空白で埋める |
 | `monitor_strobe` | `ICARUS:SORRY` | Icarus が式を引数にした `$monitor`/`$strobe` に未対応 (期待出力が SORRY 行だけ) |
+| `m2a_trireg_hold` | `ICARUS:TRIREG` | Icarus 12 が `trireg` に未対応 (Icarus の期待出力なし) |
+| `m2a_trireg_strength` | `ICARUS:TRIREG`、`V-84`、`V-80` | 同上。曖昧な駆動の `26X` は V-84/V-80 の暫定 |
+| `m2a_net_delay` | `ICARUS:NET_DELAY`、`V-100` | Icarus 12 がネットの遅延に未対応 (期待出力なし) |
+| `m2a_force_partial_follow` | `ICARUS:FORCE_PARTSEL`、`V-92`、`V-93` | Icarus 12 が信号を右辺にした部分選択への force に未対応 (期待出力なし) |
+| `m2a_override_concat_follow` | `ICARUS:CRASH`、`V-93` | 連結の左辺 + 信号の右辺の force/assign で Icarus 12 が異常終了 (期待出力なし) |
+| `m2a_force_release` | `ICARUS:FORCE_RHS_EXPR` | Icarus は式を右辺にした force を 1 回しか評価しない (時刻 16 の `w`: Icarus 1、sv-sim 0) |
+| `m2a_strength_display` | `ICARUS:NOTIF_STRENGTH` | 制御 x の `notif1` の `%v`: Icarus `StX`、Table 28-5 と sv-sim は `StL`/`StH` |
+| `m2a_wired_logic` | `V-82` | 強度の違うドライバの wand/wor: Icarus は強度を見ずに AND/OR、sv-sim は強い方が勝つ (時刻 25) |
+
+`ICARUS:` の ID があり `expected.icarus.txt` が無い設計は、Icarus がコンパイルできなくても `icarus-golden` を失敗にしません。
 
 
 ## sv-sim の対応待ちの設計 (`svsim_pending`、2026-12-15)
 
 `meta.toml` に `svsim_pending = "<マイルストーン>"` (例 `"M2a"`) を書いた設計は、sv-sim がまだ実行できない (未対応の診断で止まる) ものです。
 差分テスト (`crates/svsim-cli/tests/diff_designs.rs`) は実行して `PENDING(<マイルストーン>)` と表示しますが、不一致を失敗にしません (panic と制限時間は失敗のまま)。
-全実行順で期待出力と一致するようになったら、キーを消すよう失敗させます。M2-T7 の `m2a_*` 21 本がこれにあたります。
+全実行順で期待出力と一致するようになったら、キーを消すよう失敗させます。M2-T7 の `m2a_*` 26 本がこれにあたります。

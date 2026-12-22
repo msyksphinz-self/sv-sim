@@ -1,0 +1,8 @@
+1 init w4=0100
+2 A w4=0111
+3 B w4=0101
+4 C w4=1001
+5 D w4=1011
+6 E w4=1010
+7 F w4=1010
+$finish called at 8 (top.v:33)

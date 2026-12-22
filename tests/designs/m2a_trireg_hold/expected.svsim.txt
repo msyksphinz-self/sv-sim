@@ -1,0 +1,18 @@
+1 d=0 en=0 d2=0 en2=0 dv=0000 env=0000 | tm=x tsm=x tlg=x tnv=x tv=xxxx t2=x tm_n=x
+2 d=1 en=1 d2=0 en2=0 dv=0000 env=0000 | tm=1 tsm=1 tlg=1 tnv=x tv=xxxx t2=1 tm_n=0
+3 d=1 en=0 d2=0 en2=0 dv=0000 env=0000 | tm=1 tsm=1 tlg=1 tnv=x tv=xxxx t2=1 tm_n=0
+4 d=0 en=0 d2=0 en2=0 dv=0000 env=0000 | tm=1 tsm=1 tlg=1 tnv=x tv=xxxx t2=1 tm_n=0
+5 d=0 en=1 d2=0 en2=0 dv=0000 env=0000 | tm=0 tsm=0 tlg=0 tnv=x tv=xxxx t2=0 tm_n=1
+6 d=0 en=0 d2=0 en2=0 dv=0000 env=0000 | tm=0 tsm=0 tlg=0 tnv=x tv=xxxx t2=0 tm_n=1
+11 d=0 en=0 d2=0 en2=0 dv=0000 env=0000 | tm=0 tsm=0 tlg=0 tnv=x tv=xxxx t2=0 tm_n=1
+12 d=x en=1 d2=0 en2=0 dv=0000 env=0000 | tm=x tsm=x tlg=x tnv=x tv=xxxx t2=x tm_n=x
+13 d=x en=0 d2=0 en2=0 dv=0000 env=0000 | tm=x tsm=x tlg=x tnv=x tv=xxxx t2=x tm_n=x
+14 d=1 en=1 d2=0 en2=0 dv=0000 env=0000 | tm=1 tsm=1 tlg=1 tnv=x tv=xxxx t2=1 tm_n=0
+15 d=1 en=0 d2=0 en2=0 dv=0000 env=0000 | tm=1 tsm=1 tlg=1 tnv=x tv=xxxx t2=1 tm_n=0
+16 d=1 en=0 d2=0 en2=0 dv=1010 env=1111 | tm=1 tsm=1 tlg=1 tnv=x tv=1010 t2=1 tm_n=0
+17 d=1 en=0 d2=0 en2=0 dv=0101 env=0011 | tm=1 tsm=1 tlg=1 tnv=x tv=1001 t2=1 tm_n=0
+18 d=1 en=0 d2=0 en2=0 dv=1111 env=0000 | tm=1 tsm=1 tlg=1 tnv=x tv=1001 t2=1 tm_n=0
+19 d=0 en=1 d2=0 en2=1 dv=1111 env=0000 | tm=0 tsm=0 tlg=0 tnv=0 tv=1001 t2=0 tm_n=1
+20 d=0 en=0 d2=1 en2=1 dv=1111 env=0000 | tm=0 tsm=0 tlg=0 tnv=1 tv=1001 t2=1 tm_n=1
+21 d=0 en=0 d2=1 en2=0 dv=1111 env=0000 | tm=0 tsm=0 tlg=0 tnv=1 tv=1001 t2=1 tm_n=1
+$finish called at 22 (top.v:79)

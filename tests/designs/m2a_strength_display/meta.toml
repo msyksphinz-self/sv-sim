@@ -2,8 +2,11 @@
 # known_diff の候補: %v の書式は Icarus と VCS で違う可能性がある (V-80)。sv-sim の暫定 (plan §3.7、test-plan §6.4):
 # 変数は St0/St1/StX/HiZ、同じ強さの逆の値は PuX/StX、bufif1 の制御 x は StH (data 1) / StL (data 0)、
 # notif1 は逆、%b では L/H は x (V-79)。Icarus の書式が違えば known_diff = ["V-80"] (L/H の %b が違えば "V-79" も)。
+# Icarus 12 の結果: 書式は暫定どおり。違ったのは notif1 の制御 x/z の強度だけ (StX) で、Table 28-5 と違うので known_diff (M2-T7-fix)。
 top = "top"
 description = "%v strength display of unambiguous scalar values: variables, undriven wire, supply, tri0/tri1, pullup/pulldown, drive strengths, pull vs strong and equal-strength conflicts, gate drive strengths, bufif1/notif1 with control 0/1/x/z, nmos passing a pull"
+known_diff = ["ICARUS:NOTIF_STRENGTH"]
+known_diff_reason = "Icarus 12 shows StX for notif1 with control x/z and known data. Table 28-5 (IEEE 1800-2023 §28.6) gives H for data 0 and L for data 1, i.e. StH/StL (docs/milestones/M2/plan.md §3.6, §3.7), and Icarus itself shows StH/StL for bufif1 on the same lines. Only the n1 %v column at times 15, 16 and 17 differs; %b is x in both"
 covers = ["m2a-req-7", "format-v", "drive-strength-assign", "drive-strength-gate", "pullup", "pulldown", "bufif1", "notif1", "strength-resolution"]
 # sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
 svsim_pending = "M2a"

@@ -1,9 +1,11 @@
 # M2-T7。M2a 必須項目 (3) wand/wor/triand/trior。
 # known_diff の候補 (Icarus の出力が届いてから判断): 最後の行の ws_a / ws_o (強度の違うドライバの wand/wor)。
 # sv-sim の暫定 (plan §3.2、V-82) は強い方が勝つ (ws_a=1、ws_o=0)。Icarus が強度を見ずに AND/OR すると ws_a=0、ws_o=1 になり、
-# その場合は known_diff = ["V-82"]。
+# その場合は known_diff = ["V-82"]。→ Icarus 12 はこの形だったので known_diff にした (M2-T7-fix)。
 top = "top"
 description = "wired logic: wand/wor/triand/trior/wire/tri with two drivers over all 16 {0,1,x,z} pairs, three-driver vectors, gate-driven wor/wand, wand/wor drivers of different strengths"
+known_diff = ["V-82"]
+known_diff_reason = "Wired-logic nets with drivers of different strengths (time 25, ws_a and ws_o): Icarus 12 applies the AND/OR regardless of strength (ws_a=0, ws_o=1). sv-sim lets the stronger driver win and applies AND/OR only between equal strengths (docs/milestones/M2/plan.md §3.2, IEEE 1800-2023 §28.12.1 and §28.12.4): ws_a=1, ws_o=0. To be settled by V-82. All other lines are identical"
 covers = ["m2a-req-3", "wand", "wor", "triand", "trior", "multi-driver-wire", "wired-logic-strength"]
 # sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
 svsim_pending = "M2a"

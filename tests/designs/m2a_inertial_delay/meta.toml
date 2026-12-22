@@ -1,10 +1,10 @@
-# M2-T7。M2a 必須項目 (12) 連続代入の遅延の慣性 (短いパルス、予約中と同じ値の再評価) とネットの遅延。
+# M2-T7。M2a 必須項目 (12) 連続代入の遅延の慣性 (短いパルス、予約中と同じ値の再評価)。
+# ネットの遅延 (V-100) は Icarus 12 が未対応なので m2a_net_delay に分けた (M2-T7-fix)。
 # known_diff の候補 (sv-sim の暫定は top.v のコメント):
 #   V-115: 時刻 72 の再評価 (予約中と同じ値) で yo/gy の変化が 75 のまま (Icarus が予約し直すと 77)。
-#   V-100: nd (assign #2 を wire #3 に) が 45/55 (足す)。Icarus が片方だけなら 42/52 か 43/53。
 #   V-99: ベクタの遅延の選び方 (102/113/124/132/143)、短いパルスが消えること。
 top = "top"
-description = "inertial delay: pulses shorter than the delay are filtered (buf #4, assign #4), net delay and continuous-assign plus net delay, re-evaluation to the pending value keeps the schedule (assign #5, or #5), cancellation, vector rise/fall/turnoff delay selection; $monitor output"
-covers = ["m2a-req-12", "inertial-delay", "continuous-assign-delay", "net-delay", "gate-delay", "vector-delay", "monitor"]
+description = "inertial delay: pulses shorter than the delay are filtered (buf #4, assign #4), two cascaded delayed continuous assigns, re-evaluation to the pending value keeps the schedule (assign #5, or #5), cancellation, vector rise/fall/turnoff delay selection; $monitor output"
+covers = ["m2a-req-12", "inertial-delay", "continuous-assign-delay", "gate-delay", "vector-delay", "monitor"]
 # sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
 svsim_pending = "M2a"

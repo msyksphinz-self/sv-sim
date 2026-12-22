@@ -1,8 +1,8 @@
-# M2-T7。M2a 必須項目 (13) の補足: ネットの部分選択・ビット選択・連結への force/release。
-# known_diff の候補: 部分 force の release 後の値 (V-92)、右辺への追従 (V-93)。Icarus がネットの部分選択・連結の
-# force に未対応 (SORRY) なら known_diff = ["ICARUS:SORRY"] にし、expected.svsim.txt を top.v のコメントで確かめる。
+# M2-T7。M2a 必須項目 (13) の補足: ネットの部分選択・ビット選択への force/release (右辺は定数)。
+# known_diff の候補: 部分 force の release 後の値 (V-92)。
+# 右辺が信号の部分 force は m2a_force_partial_follow、連結は m2a_override_concat に分けた (M2-T7-fix)。
 top = "top"
-description = "partial force/release on nets: constant part-select, bit-select, part-select with a variable right-hand side, concatenation of nets; unforced bits follow the drivers"
-covers = ["m2a-req-13", "force-net-part-select", "force-net-bit-select", "force-net-concat", "force-follow-rhs"]
+description = "partial force/release on nets with constant right-hand sides: constant part-select, bit-select, two forced ranges released separately; unforced bits follow the drivers"
+covers = ["m2a-req-13", "force-net-part-select", "force-net-bit-select"]
 # sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
 svsim_pending = "M2a"

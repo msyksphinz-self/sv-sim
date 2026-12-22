@@ -1,0 +1,4 @@
+1 driven trm=1 St1 trs=1 St1 trl=0 St0
+2 held   trm=1 Me1 trs=1 Sm1 trl=0 La0
+3 trx=x 26X
+$finish called at 4 (top.v:29)

@@ -67,7 +67,7 @@ module top;
     #1 $display("%0t K w=%b", $time, w);                 // 0
     force w = ~b;                                        // 2 回目の force は前の force を置き換える
     #1 b = 1'b1;
-    #1 $display("%0t L w=%b", $time, w);                 // 0 (~b)
+    #1 $display("%0t L w=%b", $time, w);                 // 0 (~b。右辺への追従は plan §5.1。Icarus 12 は式の右辺を 1 回しか評価せず 1)
     release w;
     #1 $display("%0t M w=%b", $time, w);                 // 0 (a = 0)
 

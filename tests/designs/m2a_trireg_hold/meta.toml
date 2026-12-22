@@ -1,8 +1,8 @@
-# M2-T7。M2a 必須項目 (6) trireg の電荷保持 (減衰なし)。値は %b だけ。
-# known_diff の候補: Icarus の trireg の対応は弱い可能性がある (test-plan §8.1 の 5)。保持の値 (直前の値) や
-# 初期値 x が Icarus で違えば、内容を見て known_diff = ["V-84"] か ["ICARUS:TRIREG"] にする。
+# M2-T7 (M2-T7-fix で known_diff に)。M2a 必須項目 (6) trireg の電荷保持 (減衰なし)。値は %b だけ。
 top = "top"
 description = "trireg charge storage without decay: driven value, hold after all drivers release, initial x, holding x, small/medium/large charge strengths, per-bit hold in a vector trireg, two drivers, gate reading the held value"
+known_diff = ["ICARUS:TRIREG"]
+known_diff_reason = "Icarus 12 does not support trireg nets (elaboration stops with 'sorry: trireg nets not supported'), so there is no Icarus reference. expected.svsim.txt is derived by hand from docs/milestones/M2/plan.md §4.7 (IEEE 1800-2023 §6.6.4, §28.15.2; basis of each line in top.v): driven value while driven, previous value while all drivers are z, x initially"
 covers = ["m2a-req-6", "trireg", "charge-storage", "bufif1"]
 # sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
 svsim_pending = "M2a"

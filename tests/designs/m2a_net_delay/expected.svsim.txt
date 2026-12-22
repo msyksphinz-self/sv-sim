@@ -1,0 +1,14 @@
+9 p=0 q=0 | np=0 nw=0 nd=0
+10 p=1 q=0 | np=0 nw=0 nd=0
+12 p=0 q=0 | np=0 nw=0 nd=0
+20 p=1 q=0 | np=0 nw=0 nd=0
+24 p=1 q=0 | np=1 nw=0 nd=0
+25 p=0 q=0 | np=1 nw=0 nd=0
+29 p=0 q=0 | np=0 nw=0 nd=0
+40 p=0 q=1 | np=0 nw=0 nd=0
+44 p=0 q=1 | np=0 nw=1 nd=0
+45 p=0 q=1 | np=0 nw=1 nd=1
+50 p=0 q=0 | np=0 nw=1 nd=1
+54 p=0 q=0 | np=0 nw=0 nd=1
+55 p=0 q=0 | np=0 nw=0 nd=0
+$finish called at 60 (top.v:33)

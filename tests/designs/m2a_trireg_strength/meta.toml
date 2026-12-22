@@ -1,0 +1,9 @@
+# M2-T7-fix。m2a_strength_ambiguous から trireg の部分を分けた設計。
+# V-84 (保持の強度、制御 x の bufif1 で駆動した trireg) と V-80 (両端の強さが違う範囲の書式 26X) が VCS で決着したら見直す。
+top = "top"
+description = "trireg strengths with %v and %b: driven strength, held charge strengths (small/medium/large), trireg driven by a bufif1 whose control is x"
+known_diff = ["ICARUS:TRIREG", "V-84", "V-80"]
+known_diff_reason = "Icarus 12 does not support trireg nets (elaboration stops with 'sorry: trireg nets not supported'), so there is no Icarus reference. expected.svsim.txt is derived by hand from docs/milestones/M2/plan.md §3.1, §3.6, §3.7 and §4.7 (basis of each line in top.v). The 26X line depends on the provisional answers to V-84 (charge seen through the HiZ part of the drive) and V-80 (format)"
+covers = ["m2a-req-6", "m2a-req-7", "trireg", "charge-storage", "format-v", "ambiguous-strength"]
+# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
+svsim_pending = "M2a"

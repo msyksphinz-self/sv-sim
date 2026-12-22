@@ -31,8 +31,8 @@ module top;
   or  (gwa, g1, g2);
 
   // 強度の違うドライバ (§28.12.4。V-82 の候補: 暫定は強い方が勝つ)
-  wand ws_a;  assign (weak0, weak1) ws_a = 1'b0;  assign ws_a = 1'b1;   // 暫定 1
-  wor  ws_o;  assign (weak0, weak1) ws_o = 1'b1;  assign ws_o = 1'b0;   // 暫定 0
+  wand ws_a;  assign (weak0, weak1) ws_a = 1'b0;  assign ws_a = 1'b1;   // 暫定 1 (plan §3.2。Icarus 12 は 0)
+  wor  ws_o;  assign (weak0, weak1) ws_o = 1'b1;  assign ws_o = 1'b0;   // 暫定 0 (plan §3.2。Icarus 12 は 1)
   wand ws_b;  assign (pull0, pull1) ws_b = 1'b1;  assign ws_b = 1'b0;   // strong の 0 が勝つ: 0
   wor  ws_c;  assign (pull0, pull1) ws_c = 1'b0;  assign ws_c = 1'b1;   // strong の 1 が勝つ: 1
 

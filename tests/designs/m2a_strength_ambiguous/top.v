@@ -2,19 +2,19 @@
 // %v と %b を並べて出す:
 //   (A) 曖昧な強度の組み合わせ: open-drain の x + pullup (65X、付録 A-2)、bufif1 の制御 x + pullup、
 //       付録 A-6 (V-113)、付録 A-7 (V-114)、StL + StH、StL + We1 (V-81)
-//   (B) trireg の保持の強度 (Me/Sm/La) と制御 x の bufif1 で駆動した trireg (V-84)
+//   (B) は欠番: trireg の強度は Icarus 12 が未対応なので m2a_trireg_strength に分けた (V-84)
 //   (C) tran/rtran の連鎖の強度の減衰 (test-plan §7.2 の W-1、W-2。V-86)、tranif1/rtranif1 の制御 x (W-3、W-7。V-87)
 //   (D) MOS の制御 x、rnmos/rpmos/rcmos の減衰
 //   (E) ベクタの %v (V-80)。式の引数の %v は、Icarus がコンパイル時に拒む可能性があるので入れない
 // M2a 必須項目 (7) の補足 (曖昧な値)、(8)・(9) の強度の細部。M2-TC44 行 5、TC47、TC49。
 // IEEE 1800-2023: §21.2.1.5 (%v)、§28.12 (曖昧な強度の組み合わせ)、§28.13 (tran と非抵抗のスイッチの減衰)、
-// §28.14 (抵抗のスイッチの減衰、Table 28-8)、§28.8 (tran/tranif)、§28.7 (MOS)、§6.6.4・§28.15.2 (trireg)。
+// §28.14 (抵抗のスイッチの減衰、Table 28-8)、§28.8 (tran/tranif)、§28.7 (MOS)。
 // 期待値 (sv-sim の暫定) は各行のコメント。%v の書式は test-plan §6.4 (V-80)。
 // 競合なし: 1 つの initial が入力を変え、#1 後に表示する。
 `timescale 1ns/1ns
 
 module top;
-  reg dx, cx, en, d, mc, tc;
+  reg dx, cx, mc, tc;
 
   // (A) 曖昧な強度の組み合わせ (cx は常に x)
   wire od;  assign (strong0, highz1) od = dx; pullup (od);          // dx=x: StL + Pu1 = 65X (A-2)、%b x
@@ -25,12 +25,6 @@ module top;
             bufif1 (weak0, weak1) (a7, 1'b1, cx);                   // StL + Pu0 + WeH = 650、%b 0 (A-7、V-114)
   wire lh;  bufif1 (lh, 1'b0, cx); bufif1 (lh, 1'b1, cx);           // StL + StH = StX
   wire lw;  bufif1 (lw, 1'b0, cx); assign (weak0, weak1) lw = 1'b1; // StL + We1 = [St0, We1] = 63X (V-81)
-
-  // (B) trireg の保持の強度 (V-84)
-  trireg         trm; assign trm = en ? d : 1'bz;                   // 保持 1: Me1
-  trireg (small) trs; assign trs = en ? d : 1'bz;                   // 保持 1: Sm1
-  trireg (large) trl; assign trl = en ? ~d : 1'bz;                  // 保持 0: La0
-  trireg         trx; bufif1 (trx, 1'b1, cx);                       // 制御 x の駆動: hull(St1 ... HiZ の点では電荷) (m-3)
 
   // (C) tran 網 (節点はすべて wire)
   wire w1a, w1b, w1c, w1d, w1e;                                     // W-1
@@ -58,18 +52,13 @@ module top;
   assign b4 = 4'b01zx;                                              // St0 St1 HiZ StX (MSB から空白区切り)
 
   initial begin
-    dx = 1'bx; cx = 1'bx; en = 1'b1; d = 1'b1; mc = 1'b1; tc = 1'b0;
+    dx = 1'bx; cx = 1'bx; mc = 1'b1; tc = 1'b0;
     #1 $display("%0t A od=%b %v bp0=%b %v bp1=%b %v", $time, od, od, bp0, bp0, bp1, bp1);
     #1 $display("%0t A a6=%b %v a7=%b %v lh=%b %v lw=%b %v", $time, a6, a6, a7, a7, lh, lh, lw, lw);
     dx = 1'b0;
     #1 $display("%0t A od=%b %v", $time, od, od);                    // St0
     dx = 1'bz;
     #1 $display("%0t A od=%b %v", $time, od, od);                    // Pu1
-
-    #1 $display("%0t B driven trm=%b %v trs=%b %v trl=%b %v", $time, trm, trm, trs, trs, trl, trl);  // St1 St1 St0
-    en = 1'b0;
-    #1 $display("%0t B held   trm=%b %v trs=%b %v trl=%b %v", $time, trm, trm, trs, trs, trl, trl);  // Me1 Sm1 La0
-    #1 $display("%0t B trx=%b %v", $time, trx, trx);
 
     #1 $display("%0t C W1 %v %v %v %v %v", $time, w1a, w1b, w1c, w1d, w1e);
     #1 $display("%0t C W2 %v %v %v", $time, w2a, w2b, w2c);

@@ -100,7 +100,7 @@
 | M2-T10 | runtime のネット解決の土台 (波3) | implementer | doing |
 | M2-T20 | M2 の VCS 確認用テスト集 (波3) | implementer | doing |
 | M2-T7 | M2a の設計集 21 本 (波2、別個体) — 16 本の Icarus の期待出力を取り込み済み | implementer | done |
-| M2-T7-fix | Icarus が動かせない 5 本の扱い (分割・known_diff) と、16 本の期待出力の意図との照合 (別個体) | implementer | doing |
+| M2-T7-fix | Icarus が動かせない 5 本の扱い (分割・known_diff) と、16 本の期待出力の意図との照合 (別個体) — 新 5 本を足して 26 本、Icarus の再実行待ち | implementer | review |
 | M2-T8 | elab のドライバ表 v2 (波3) | implementer | doing |
 | M2-T4 | ivtest の Compare 段階と基準計測 B0 (波1) | implementer | review |
 | M2-T5 | sema の M2a 部分 (波1、M2-T5-fix 済み) | implementer | done |
@@ -290,6 +290,7 @@
 | 2026-12-17 | 再開 | ユーザの指示で再開。M2-T8/T10/T20 に続きを依頼、定時ジョブ (再開・締め・終了・毎時の自動再開) を作り直した | ユーザ |
 | 2026-12-22 | クラウドセッションへ引き継ぎ | ユーザの判断で、以後はクラウドセッションが進める。M2-T8/T10/T20 は手元の worktree の途中成果を使わず、プッシュ済みの 0c213cf から最初からやり直す (手元のセッションは止めておく)。引き継ぎ時の確認: 0c213cf でテスト 1943 合格、定期 CI success。クラウド側に残っていた 11/27 開始分の古い worktree (T6a/T6b/T15a/T16、別途完了済み) は削除 | ユーザ |
 | 2026-12-22 | M2-T7 の Icarus 結果 | run 49937479112 で 16/21 本が動作、期待出力をコミット。残り 5 本は Icarus 12 の未対応か異常終了で、設計の文法誤りではない: m2a_trireg_hold・m2a_strength_ambiguous (trireg 未対応)、m2a_inertial_delay (ネットの遅延 未対応)、m2a_force_partial (部分選択への force 未対応)、m2a_assign_deassign (vvp_process.c の assert で core dump)。M2-T7-fix で、Icarus で確かめられる部分を分けて残し、未対応の部分は known_diff = ICARUS:<種類> と手計算の expected.svsim.txt にする | マネージャ |
+| 2026-12-22 | M2-T7-fix | 5 本を「Icarus で確かめる側」と「未対応部分 (known_diff = ICARUS:*、手計算の expected.svsim.txt)」に分け、計 26 本。16 本の照合で食い違い 4 件: force の右辺の式 (ICARUS:FORCE_RHS_EXPR)、notif の強度 (ICARUS:NOTIF_STRENGTH)、強度の違う wand/wor (V-82、VCS 待ち) は known_diff。m2a_bidir_bus のタグの先頭が切れるのは設計の表示の誤りで、sv-sim も同じになるのでそのまま。計画 §4.7 の曖昧な trireg を comb(Wire, d, c) に訂正 (v1.2、T10 に連絡済み)。icarus-golden は、ICARUS: と宣言した期待出力なしの設計のコンパイル失敗を失敗にしないよう修正 | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |

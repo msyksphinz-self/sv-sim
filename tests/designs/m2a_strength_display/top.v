@@ -2,7 +2,7 @@
 // 変数 (St0/St1/StX/HiZ)、未駆動の wire (HiZ)、supply (Su)、tri0/tri1 (Pu)、pullup/pulldown、駆動強度の指定
 // (weak/pull/supply)、pull と strong の衝突 (strong が勝つ)、同じ強さの逆の値 (PuX/StX)、強さの違う逆の値、
 // ゲートの駆動強度、bufif1/notif1 の制御 0/1/x/z、nmos が pull を通す (制御 0/1)。値は %b も並べる。
-// 曖昧な強度の組み合わせ (65X など)、trireg・tran の %v、ベクタ・式の %v は m2a_strength_ambiguous。
+// 曖昧な強度の組み合わせ (65X など)、tran・ベクタの %v は m2a_strength_ambiguous、trireg の %v は m2a_trireg_strength。
 // M2a 必須項目 (7)。M2-TC49 の一部、M2-TC45 の行 5・6。
 // IEEE 1800-2023: §21.2.1.5 (強度の書式 %v、Table 21-4〜21-6)、§28.11 (強度)、§28.12 (組み合わせ)、
 // §28.6 (bufif/notif、Table 28-5)、§28.10 (pullup/pulldown)、§6.6.5〜§6.6.7。
@@ -31,7 +31,7 @@ module top;
   wire    g_and;  and (weak0, pull1) (g_and, ga, gb);  // 1 → Pu1、0 → We0
   wire    g_buf;  buf (pull0, weak1) (g_buf, ga);
   wire    b1;     bufif1 (b1, d, ctl);                 // 制御 1: St<d>、0: HiZ、x: StH / StL
-  wire    n1;     notif1 (n1, d, ctl);
+  wire    n1;     notif1 (n1, d, ctl);                 // bufif1 の逆。制御 x/z: data 1 → StL、data 0 → StH (Table 28-5、plan §3.6)
   wire    mos;    nmos (mos, pu, mc);                  // Pu1 を通す (nmos は強度を変えない。§28.13)
 
   task show;

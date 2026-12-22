@@ -229,8 +229,13 @@ pub fn generate(opts: &GenOptions) -> io::Result<GenSummary> {
         }
         fs::create_dir_all(&out)?;
         let committed = opts.designs_dir.join(&name);
-        let has_expected =
-            committed.join(EXPECTED_ICARUS).is_file() || committed.join(EXPECTED_SVSIM).is_file();
+        // Icarus の基準が無いと宣言した設計 (`known_diff` に `ICARUS:` があり `expected.svsim.txt` だけを
+        // 持つ) は、Icarus がコンパイル・実行できなくても失敗にしない (M2-T7-fix)。
+        let no_icarus_reference = loaded
+            .as_ref()
+            .is_ok_and(|d| d.meta.known_diff.iter().any(|id| id.starts_with("ICARUS:")));
+        let has_expected = committed.join(EXPECTED_ICARUS).is_file()
+            || (committed.join(EXPECTED_SVSIM).is_file() && !no_icarus_reference);
         let report = match loaded {
             Err(e) => DesignReport {
                 name: name.clone(),
@@ -467,6 +472,20 @@ exit 0
         write(&designs.join("syntax_committed/meta.toml"), "top = \"t\"\n");
         write(&designs.join("syntax_committed/top.v"), "SYNTAX_ERROR\n");
         write(&designs.join("syntax_committed/expected.icarus.txt"), "x\n");
+        // syntax_no_ref: Icarus が未対応と宣言した設計 (expected.svsim.txt だけ → 失敗にしない)
+        write(
+            &designs.join("syntax_no_ref/meta.toml"),
+            "top = \"t\"\nknown_diff = [\"ICARUS:TRIREG\"]\nknown_diff_reason = \"r\"\n",
+        );
+        write(&designs.join("syntax_no_ref/top.v"), "SYNTAX_ERROR\n");
+        write(&designs.join("syntax_no_ref/expected.svsim.txt"), "x\n");
+        // syntax_svsim: ICARUS: 以外の known_diff は、これまでどおり失敗
+        write(
+            &designs.join("syntax_svsim/meta.toml"),
+            "top = \"t\"\nknown_diff = [\"V-7\"]\nknown_diff_reason = \"r\"\n",
+        );
+        write(&designs.join("syntax_svsim/top.v"), "SYNTAX_ERROR\n");
+        write(&designs.join("syntax_svsim/expected.svsim.txt"), "x\n");
         // badmeta: meta.toml の誤り
         write(&designs.join("badmeta/meta.toml"), "top = 1\n");
         GenOptions {
@@ -501,7 +520,9 @@ exit 0
                 "ok_new",
                 "ok_same",
                 "syntax",
-                "syntax_committed"
+                "syntax_committed",
+                "syntax_no_ref",
+                "syntax_svsim"
             ]
         );
         let r = by_name(&s, "ok_new");
@@ -541,6 +562,8 @@ exit 0
         let err = fs::read_to_string(opts.out_dir.join("syntax/iverilog.stderr")).unwrap();
         assert!(err.contains("syntax error"));
         assert!(by_name(&s, "syntax_committed").fails_job);
+        assert!(!by_name(&s, "syntax_no_ref").fails_job);
+        assert!(by_name(&s, "syntax_svsim").fails_job);
         assert!(matches!(
             by_name(&s, "badmeta").outcome,
             Outcome::LoadError(_)
@@ -549,7 +572,7 @@ exit 0
         assert!(s.failed());
         let text = fs::read_to_string(opts.out_dir.join("summary.txt")).unwrap();
         assert!(
-            text.ends_with("TOTAL designs=6 errors=3 uncreated=1 changed=1 result=FAIL\n"),
+            text.ends_with("TOTAL designs=8 errors=5 uncreated=1 changed=1 result=FAIL\n"),
             "{text}"
         );
         // 作業は設計集の外
