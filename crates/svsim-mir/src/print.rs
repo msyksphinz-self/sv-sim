@@ -15,7 +15,7 @@
 
 use std::fmt::Write;
 
-use svsim_common::{Interner, Symbol};
+use svsim_common::{Idx, Interner, Symbol};
 
 use crate::fmt::{FmtItem, FormatSpec};
 use crate::ir::{
@@ -23,7 +23,9 @@ use crate::ir::{
     Operand, OverrideSite, Place, Proc, ProcKind, ScopeRef, Sel, SigPlace, SmallArgs, StrRange,
     SysArg, SysArgRange, SysArgSlot, Terminator,
 };
-use crate::net::{DelaySpec, GateOut, NetTable, ResMode, SlotFormat, StoreKind, SwitchTerm};
+use crate::net::{
+    BitSensTable, DelaySpec, GateOut, NetTable, ResMode, SlotFormat, StoreKind, SwitchTerm,
+};
 use svsim_logic::strength::DriveStrength;
 
 /// 表示の文脈。
@@ -675,6 +677,33 @@ fn strength_text(s: DriveStrength) -> String {
     format!("({}0,{}1)", s.s0.abbrev(), s.s1.abbrev())
 }
 
+/// 感度の表 (読むビット 1 つにつき 1 行: `gate_sens sig12[#2][1] [gate0, gate1]`)。
+fn sens<V: Copy + Ord + Idx>(
+    o: &mut String,
+    d: &MirDesign,
+    name: &str,
+    t: &BitSensTable<V>,
+    item: &str,
+) {
+    for (sig, info) in d.signals.iter_enumerated() {
+        let l = t.get(sig);
+        let l: Vec<_> = l.at.iter().zip(l.items).collect();
+        for g in l.chunk_by(|a, b| a.0 == b.0) {
+            let pos = *g[0].0;
+            let elem = info.storage.array.as_ref().map(|_| pos >> 32);
+            let bit = pos as u32;
+            let items: Vec<String> = g.iter().map(|x| format!("{item}{}", x.1.index())).collect();
+            let _ = writeln!(
+                o,
+                "{name} sig{}{}[{bit}] [{}]",
+                sig.as_u32(),
+                elem_text(elem),
+                items.join(", ")
+            );
+        }
+    }
+}
+
 fn elem_text(e: Option<u64>) -> String {
     e.map(|e| format!("[#{e}]")).unwrap_or_default()
 }
@@ -918,33 +947,7 @@ fn print_nets(o: &mut String, d: &MirDesign) {
             sws.join("; ")
         );
     }
-    let csr = |o: &mut String, name: &str, starts: &[u32], items: &[String]| {
-        for w in 0..starts.len().saturating_sub(1) {
-            let (a, b) = (starts[w] as usize, starts[w + 1] as usize);
-            if a < b && b <= items.len() {
-                let _ = writeln!(o, "{name} sig{w} [{}]", items[a..b].join(", "));
-            }
-        }
-    };
-    let gs: Vec<String> = n
-        .gate_sens
-        .items
-        .iter()
-        .map(|g| format!("gate{}", g.as_u32()))
-        .collect();
-    csr(o, "gate_sens", &n.gate_sens.starts, &gs);
-    let gss: Vec<String> = n
-        .gate_strength_sens
-        .items
-        .iter()
-        .map(|g| format!("gate{}", g.as_u32()))
-        .collect();
-    csr(o, "gate_strength_sens", &n.gate_strength_sens.starts, &gss);
-    let cs: Vec<String> = n
-        .comp_sens
-        .items
-        .iter()
-        .map(|c| format!("comp{}", c.as_u32()))
-        .collect();
-    csr(o, "comp_sens", &n.comp_sens.starts, &cs);
+    sens(o, d, "gate_sens", &n.gate_sens, "gate");
+    sens(o, d, "gate_strength_sens", &n.gate_strength_sens, "gate");
+    sens(o, d, "comp_sens", &n.comp_sens, "comp");
 }

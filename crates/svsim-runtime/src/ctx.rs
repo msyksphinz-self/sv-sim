@@ -48,7 +48,7 @@ use crate::frame::{FrameArena, FrameError, FrameRef};
 use crate::net;
 use crate::output::{OutputSink, RtDiag};
 use crate::r#override as over;
-use crate::sched::{SchedState, SimTime};
+use crate::sched::{NetWatch, SchedState, SimTime};
 use crate::systask;
 use crate::thread::{Activation, Thread, ThreadId};
 use crate::vcd::VcdState;
@@ -635,6 +635,9 @@ impl RtCtx<'_> {
     /// 値を書き、変われば VCD に記録し、`wake` なら読み手を起こす。
     #[inline(always)]
     fn write_tracked(&mut self, dst: ResolvedPlace, ty: VType, src: ValueRef<'_>, wake: bool) {
+        if wake && self.sched.net_watch(dst.sig).contains(NetWatch::BITS) {
+            return self.write_sensed(dst, src);
+        }
         // 見ているもの (待ち合わせ・静的な感度・VCD) が無ければ旧値と比べない (plan.md §2.6)。
         let record = self.mode != CtxMode::Init && self.vcd.changes.wants(dst.sig);
         let track = record || (wake && self.sched.has_watchers(dst.sig));
@@ -644,9 +647,29 @@ impl RtCtx<'_> {
                 self.vcd.changes.record(dst.sig);
             }
             if wake {
-                self.sched.notify_change(self.design, dst.sig, edge);
+                self.sched.notify_change(self.design, dst.sig, edge, None);
             }
         }
+    }
+
+    /// ゲートかスイッチ網がビット単位で読む信号 ([`NetWatch::BITS`]) への [`write_tracked`](Self::write_tracked)
+    /// (`wake` = 真)。変わったビットを求めて、その読み手だけを起こす (M2-T11c)。
+    #[inline(never)] // 普通の信号の経路 (`store`) を小さく保つ
+    fn write_sensed(&mut self, dst: ResolvedPlace, src: ValueRef<'_>) {
+        let info = &self.design.signals[dst.sig];
+        let mut bits = std::mem::take(&mut self.sched.scratch.changed);
+        bits.before(self.arena, info, &dst);
+        let (changed, edge) = write_value(self.arena, dst, info.ty, src, true);
+        if changed {
+            if self.vcd.changes.wants(dst.sig) {
+                self.vcd.changes.record(dst.sig);
+            }
+            bits.after(self.arena, info, &dst);
+            self.sched
+                .notify_change(self.design, dst.sig, edge, Some(&bits));
+        }
+        bits.clear();
+        self.sched.scratch.changed = bits;
     }
 
     /// 遅延付きの駆動 (`assign #d w = e;`。`Inst::DriveDelayed`。§10.3.3、M2 plan §4.11、§5.4)。
@@ -755,7 +778,7 @@ impl RtCtx<'_> {
         *w = w.wrapping_add(1);
         if self.mode == CtxMode::Normal {
             self.vcd.changes.record(ev);
-            self.sched.notify_change(self.design, ev, Edge::None);
+            self.sched.notify_change(self.design, ev, Edge::None, None);
         }
         Ok(())
     }

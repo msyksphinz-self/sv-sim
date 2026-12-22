@@ -110,10 +110,23 @@ impl OverrideState {
         lo: u32,
         hi: u32,
     ) -> impl Iterator<Item = (u32, u32, OverrideOwner)> + '_ {
-        self.forces
+        self.forces[self.hit_range(off, lo, hi)]
             .iter()
-            .filter(move |r| r.off == off && r.lo < hi && lo < r.hi)
             .map(move |r| (r.lo.max(lo), r.hi.min(hi), r.owner))
+    }
+
+    /// 値 `off` の `[lo, hi)` に掛かる範囲の、`forces` の中の位置 (二分探索。`force` が多いベクタを部分ごとに
+    /// 解くときに、毎回全部を見ないため。M2-T11c)。
+    fn hit_range(&self, off: WordOffset, lo: u32, hi: u32) -> std::ops::Range<usize> {
+        if lo >= hi {
+            return 0..0;
+        }
+        // 重ならない昇順の列なので、末尾も昇順。
+        let a = self
+            .forces
+            .partition_point(|r| (r.off.0, r.hi) <= (off.0, lo));
+        let n = self.forces[a..].partition_point(|r| (r.off.0, r.lo) < (off.0, hi));
+        a..a + n
     }
 
     /// 値 `off` の `[lo, hi)` のうち `force` されていない範囲 (昇順)。
@@ -222,20 +235,12 @@ impl OverrideTable {
         if hit.is_empty() {
             return Vec::new();
         }
-        let mut rest = Vec::with_capacity(st.forces.len() + 1);
-        for r in st.forces.drain(..) {
-            if r.off != t.off || r.hi <= t.lo || t.hi <= r.lo {
-                rest.push(r);
-                continue;
-            }
-            if r.lo < t.lo {
-                rest.push(ForcedRange { hi: t.lo, ..r });
-            }
-            if t.hi < r.hi {
-                rest.push(ForcedRange { lo: t.hi, ..r });
-            }
-        }
-        st.forces = rest;
+        let at = st.hit_range(t.off, t.lo, t.hi);
+        // 両端の範囲の、対象の外に残る部分。
+        let (first, last) = (st.forces[at.start], st.forces[at.end - 1]);
+        let left = (first.lo < t.lo).then_some(ForcedRange { hi: t.lo, ..first });
+        let right = (t.hi < last.hi).then_some(ForcedRange { lo: t.hi, ..last });
+        st.forces.splice(at, left.into_iter().chain(right));
         self.drop_if_empty(t.sig);
         hit.into_iter()
             .map(|(a, b, owner)| {
@@ -655,7 +660,7 @@ pub(crate) fn force(
         write_ranges(cx, (t.sig, t.off), t.lo, src, t.src_lo, &[(t.lo, t.hi)]);
         override_unit_bits(cx, t.sig, t.elem, t.lo, t.hi - t.lo);
         // 4 値が同じでも強度は strong に変わりうる (R-2)。
-        wake_strength_gates(cx, t.sig);
+        wake_strength_gates(cx, t.sig, t.elem, t.lo, t.hi - t.lo);
     }
     Ok(())
 }
@@ -688,7 +693,8 @@ pub(crate) fn release(
         if let Some(a) = assigned {
             let v = ValueRef::new(cx.design.signals[t.sig].ty, &a.words);
             write_ranges(cx, (t.sig, t.off), 0, v, 0, &ranges);
-            wake_strength_gates(cx, t.sig);
+            let (lo, hi) = (ranges[0].0, ranges[ranges.len() - 1].1);
+            wake_strength_gates(cx, t.sig, t.elem, lo, hi - lo);
         } else {
             // 強度を読むゲートとスイッチ網もここから起きる。
             // 単位で管理しないビット (手続きだけが書く変数) には書かない = 値を保つ。
@@ -878,7 +884,7 @@ mod tests {
 
     use svsim_common::Idx;
     use svsim_mir::{
-        CsrTable, FuncId, GateId, GateInfo, GateKind, LocalSigId, SigPlace, StoreKind,
+        BitSensTable, FuncId, GateId, GateInfo, GateKind, LocalSigId, SigPlace, StoreKind,
     };
 
     use super::*;
@@ -903,6 +909,68 @@ mod tests {
         }
     }
 
+    /// `force` の範囲の検索と取り外し (二分探索) を、1 ビットずつの愚直な模型と比べる (§10.6.2)。
+    #[test]
+    fn forced_ranges_match_a_bit_model() {
+        let mut x = 0x2545_f491_4f6c_dd1d_u64;
+        let mut rnd = move |n: u32| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            ((x >> 11) % u64::from(n)) as u32
+        };
+        let sig = SignalId::new(0);
+        const W: u32 = 24;
+        let mut table = OverrideTable::default();
+        // 要素 2 つ (`off` = 10, 14) × ビット。
+        let mut model = [[None::<OverrideOwner>; W as usize]; 2];
+        for _ in 0..20_000 {
+            let e = rnd(2) as usize;
+            let off = WordOffset([10, 14][e]);
+            let lo = rnd(W);
+            let hi = lo + 1 + rnd(W - lo);
+            let bits = lo as usize..hi as usize;
+            let t = Target {
+                sig,
+                elem: Some(e as u64),
+                off,
+                lo,
+                hi,
+                src_lo: 0,
+            };
+            if let Some(st) = table.get(sig) {
+                let got: Vec<_> = st
+                    .forced_in(off, lo, hi)
+                    .flat_map(|(a, b, o)| (a..b).map(move |i| (i as usize, o)))
+                    .collect();
+                let want: Vec<_> = bits
+                    .clone()
+                    .filter_map(|i| model[e][i].map(|o| (i, o)))
+                    .collect();
+                assert_eq!(got, want);
+            }
+            let freed = table.unforce(&t, &mut Vec::new());
+            let freed: Vec<_> = freed
+                .into_iter()
+                .flat_map(|(a, b)| a as usize..b as usize)
+                .collect();
+            let want: Vec<_> = bits.clone().filter(|&i| model[e][i].is_some()).collect();
+            assert_eq!(freed, want);
+            model[e][bits.clone()].fill(None);
+            if rnd(3) > 0 {
+                let owner = (InstId::new(0), OverrideSiteId::new(rnd(5) as usize));
+                table.add_force(&t, owner);
+                model[e][bits].fill(Some(owner));
+            }
+            for owner in 0..5 {
+                let owner = (InstId::new(0), OverrideSiteId::new(owner));
+                let held = model.iter().flatten().filter(|&&o| o == Some(owner));
+                let got = table.owners.get(&owner).map_or(0, |o| o.held);
+                assert_eq!(got, held.count() as u64);
+            }
+        }
+    }
+
     /// R-2: 4 値の変わらない `force`/`release` でも、強度を読むゲートを起こす (強度は変わりうる)。
     /// 列に入ることだけを見るので、ゲートの端子の無い (検証器を通らない) 設計を使う。
     #[test]
@@ -923,7 +991,7 @@ mod tests {
             span,
         });
         d.nets.gate_strength_sens =
-            CsrTable::from_lists(&[vec![GateId::new(0)]].into_iter().collect());
+            BitSensTable::from_entries(d.signals.len(), vec![(s0, 0, GateId::new(0))]);
         for spec in d.specs.iter_mut() {
             spec.overrides.push(OverrideSite {
                 kind: OverrideKind::Force,

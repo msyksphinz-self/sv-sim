@@ -536,7 +536,7 @@ fn plain_gates_write_directly() {
     assert_eq!(gates(&g), ["and y.0 <- a.0 b.0"]);
     let n = &g.d().nets;
     assert_eq!(n.gates.iter().next().unwrap().delay, None);
-    assert_eq!(n.gate_sens.get(g.sig("top", "a")).len(), 1);
+    assert_eq!(n.gate_sens.get(g.sig("top", "a")).items.len(), 1);
     assert!(n.gate_sens.get(g.sig("top", "y")).is_empty());
     assert!(n.gate_strength_sens.is_empty());
     let g = check("wire [3:0] y; not #(2, 3) (y[1], y[3], p[5]);", &[]);
@@ -548,6 +548,25 @@ fn plain_gates_write_directly() {
         turnoff: None,
     };
     assert_eq!(d, Some(want));
+}
+
+/// M2-T11c: 感度の表は、読む (信号, 要素, ビット) ごとにそのビットのゲートだけを持つ。
+#[test]
+fn gate_sensitivity_is_per_bit() {
+    use svsim_mir::net::sens_pos;
+    let g = check(
+        "wire [3:0] y; wire [3:0] m [0:1]; and (y[0], p[5], p[1]); not (y[1], p[5]); buf (y[2], m[1][3]);",
+        &[],
+    );
+    g.assert_verified();
+    let t = &g.d().nets.gate_sens;
+    let at = |n: &str| {
+        let l = t.get(g.sig("top", n));
+        let l = l.at.iter().zip(l.items);
+        l.map(|(&p, g)| (p, g.as_u32())).collect::<Vec<_>>()
+    };
+    assert_eq!(at("p"), [(1, 0), (5, 0), (5, 1)]);
+    assert_eq!(at("m"), [(sens_pos(Some(1), 3), 2)]);
 }
 
 /// TC40 の 8 (§4.2 の 3、V-120): z/L/H を出しうるゲートは 1 つでも強度の枠 (1 ビット) に書く。既定でない強度の
@@ -578,7 +597,12 @@ fn gates_with_driver_slots() {
     );
     assert_eq!(gates(&g), ["cmos w.0>d0 <- t.0! a.0 b.0"]);
     assert_eq!(
-        g.d().nets.gate_strength_sens.get(g.sig("top", "t")).len(),
+        g.d()
+            .nets
+            .gate_strength_sens
+            .get(g.sig("top", "t"))
+            .items
+            .len(),
         1
     );
     // 同じネットの 2 つの出力 (§28.5)。

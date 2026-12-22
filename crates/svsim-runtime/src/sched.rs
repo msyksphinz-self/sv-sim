@@ -33,12 +33,14 @@ use std::sync::Arc;
 use svsim_common::IndexVec;
 use svsim_logic::ops::edge::Edge;
 use svsim_mir::{
-    CompId, EdgeFilter, FuncId, GateId, InstId, MirDesign, ProcInstId, SensId, SignalId, VType,
+    BitSens, CompId, EdgeFilter, FuncId, GateId, InstId, MirDesign, ProcInstId, SensId, SignalId,
+    VType,
 };
 
 use crate::ctx::{ResolvedPlace, RuntimeError, ValueRef};
 use crate::frame::{FrameArena, fnv1a_words};
 use crate::net::NetScratch;
+use crate::net::changed::ChangedBits;
 use crate::net::delay::{PendingId, PendingTable};
 use crate::net::switch::SwitchTables;
 use crate::r#override::OverrideTable;
@@ -187,6 +189,9 @@ impl NetWatch {
     pub(crate) const NET: NetWatch = NetWatch(2);
     /// 強度を読むゲートがある (強度だけの変化で起こす。R-2)。
     pub(crate) const STRENGTH: NetWatch = NetWatch(4);
+    /// `NET` で、信号が 2 ビット以上か配列: 変わったビットの読み手だけを起こす (M2-T11c)。スカラの信号には
+    /// 付けない (感度の表の列の全部が読み手なので、探さない)。
+    pub(crate) const BITS: NetWatch = NetWatch(8);
 
     /// 旗 `f` を含むか。
     #[inline]
@@ -199,14 +204,17 @@ impl NetWatch {
         let n = &design.nets;
         design
             .signals
-            .indices()
-            .map(|s| {
+            .iter_enumerated()
+            .map(|(s, info)| {
                 let mut f = 0;
                 if !design.static_sens.get(s).is_empty() {
                     f |= Self::PROC.0;
                 }
                 if !n.gate_sens.get(s).is_empty() || !n.comp_sens.get(s).is_empty() {
                     f |= Self::NET.0;
+                    if info.storage.array.is_some() || info.ty.width() != Some(1) {
+                        f |= Self::BITS.0;
+                    }
                 }
                 if !n.gate_strength_sens.get(s).is_empty() {
                     f |= Self::STRENGTH.0;
@@ -806,7 +814,16 @@ impl SchedState {
     /// 信号 `sig` が変化した (`edge` は LSB の遷移)。静的な感度 (`ProcInstId` 順) → ゲート (`GateId` 順) →
     /// スイッチ網 (`CompId` 順) → 動的な待ち合わせ (登録順) の順に Active の末尾へ入れる (規則 2、R-21、
     /// M2 plan §4.4 の 5)。
-    pub(crate) fn notify_change(&mut self, design: &MirDesign, sig: SignalId, edge: Edge) {
+    ///
+    /// ゲートとスイッチ網は、変わったビット `bits` を読むものだけを起こす。`None` は全ビットで、旗
+    /// [`NetWatch::BITS`] の無い信号に使う。
+    pub(crate) fn notify_change(
+        &mut self,
+        design: &MirDesign,
+        sig: SignalId,
+        edge: Edge,
+        bits: Option<&ChangedBits>,
+    ) {
         let watch = self.net_watch[sig];
         if watch.contains(NetWatch::PROC) {
             for &pi in design.static_sens.get(sig) {
@@ -816,11 +833,23 @@ impl SchedState {
             }
         }
         if watch.contains(NetWatch::NET) {
-            for &g in design.nets.gate_sens.get(sig) {
-                self.enqueue_gate(g);
-            }
-            for &c in design.nets.comp_sens.get(sig) {
-                self.enqueue_comp(c);
+            let (gates, comps) = (
+                design.nets.gate_sens.get(sig),
+                design.nets.comp_sens.get(sig),
+            );
+            if let Some(bits) = bits {
+                self.wake_readers(bits, gates, comps);
+            } else {
+                debug_assert!(
+                    !watch.contains(NetWatch::BITS),
+                    "{sig:?} needs the changed bits"
+                );
+                for &g in gates.items {
+                    self.enqueue_gate(g);
+                }
+                for &c in comps.items {
+                    self.enqueue_comp(c);
+                }
             }
         }
         if self.waits[sig].live() == 0 {
@@ -852,6 +881,28 @@ impl SchedState {
         self.waits[sig].maybe_compact(&self.gens);
         woken.clear();
         self.wake_buf = woken;
+    }
+
+    /// 変わったビット `bits` を読むゲート (`GateId` 順)、スイッチ網 (`CompId` 順) を起こす。
+    #[inline(never)] // ゲートの無い信号の経路 (`notify_change`) を小さく保つ
+    fn wake_readers(
+        &mut self,
+        bits: &ChangedBits,
+        gates: BitSens<'_, GateId>,
+        comps: BitSens<'_, CompId>,
+    ) {
+        let mut v = std::mem::take(&mut self.scratch.gates);
+        bits.readers(gates, &mut v);
+        for g in v.drain(..) {
+            self.enqueue_gate(g);
+        }
+        self.scratch.gates = v;
+        let mut v = std::mem::take(&mut self.scratch.comps);
+        bits.readers(comps, &mut v);
+        for c in v.drain(..) {
+            self.enqueue_comp(c);
+        }
+        self.scratch.comps = v;
     }
 
     // ---- 時刻と領域 ----
@@ -1175,15 +1226,15 @@ mod tests {
                 assert!(s.thread(th).is_some() && !s.is_queued(th));
                 assert!(s.th(th).registered.is_empty());
                 assert_eq!(s.waits(sig).live(), 0);
-                s.notify_change(&d, sig, Edge::None); // 取り消した待ち合わせは起きない
+                s.notify_change(&d, sig, Edge::None, None); // 取り消した待ち合わせは起きない
                 s.enqueue(th);
                 s.move_inactive();
                 assert_eq!(s.pop_active(), Some(s.thread_item(th)), "{order} {place}");
                 assert_eq!(s.pop_active(), None, "{order} {place}");
                 assert_eq!(s.next_slot_time(), None, "{order} {place}");
                 s.register_wait(th, sig, EdgeFilter::Any);
-                s.notify_change(&d, sig, Edge::None);
-                s.notify_change(&d, sig, Edge::None);
+                s.notify_change(&d, sig, Edge::None, None);
+                s.notify_change(&d, sig, Edge::None, None);
                 assert_eq!(s.pop_active(), Some(s.thread_item(th)), "{order} {place}");
                 assert_eq!(s.pop_active(), None);
             }

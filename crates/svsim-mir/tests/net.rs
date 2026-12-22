@@ -67,6 +67,12 @@ fn expect_msg(d: &MirDesign, k: VerifyErrorKind, msg: &str) {
     );
 }
 
+/// 感度の表 (`(信号, 位置, 読み手)` の組から)。
+fn sens<V: Copy + Ord + Idx>(n_sigs: usize, v: &[(usize, u64, usize)]) -> BitSensTable<V> {
+    let v = v.iter().map(|&(s, at, x)| (sid(s), at, V::new(x)));
+    BitSensTable::from_entries(n_sigs, v.collect())
+}
+
 /// アリーナを `words` ワード広げ、足した所の先頭を返す。
 fn grow(d: &mut MirDesign, words: u32) -> WordOffset {
     let old = d.layout.len_words();
@@ -410,14 +416,8 @@ fn net_base() -> Fx {
         span,
     });
     let n_sig = 17;
-    let mut gs: IndexVec<SignalId, Vec<GateId>> = (0..n_sig).map(|_| vec![]).collect();
-    gs[sid(7)].push(GateId::new(1));
-    gs[sid(10)].extend([GateId::new(0), GateId::new(1)]);
-    gs[sid(11)].push(GateId::new(0));
-    n.gate_sens = CsrTable::from_lists(&gs);
-    let mut gss: IndexVec<SignalId, Vec<GateId>> = (0..n_sig).map(|_| vec![]).collect();
-    gss[sid(7)].push(GateId::new(1));
-    n.gate_strength_sens = CsrTable::from_lists(&gss);
+    n.gate_sens = sens(n_sig, &[(7, 1, 1), (10, 0, 0), (10, 0, 1), (11, 0, 0)]);
+    n.gate_strength_sens = sens(n_sig, &[(7, 1, 1)]);
     n.comp_nodes = vec![
         CompNode {
             unit: unit(2),
@@ -447,9 +447,7 @@ fn net_base() -> Fx {
         nodes: 0..2,
         switches: 0..1,
     });
-    let mut cs: IndexVec<SignalId, Vec<CompId>> = (0..n_sig).map(|_| vec![]).collect();
-    cs[sid(10)].push(CompId::new(0));
-    n.comp_sens = CsrTable::from_lists(&cs);
+    n.comp_sens = sens(n_sig, &[(10, 0, 0)]);
 
     let mut lb = ArenaLayoutBuilder::new();
     lb.alloc(next, 1).unwrap();
@@ -1041,10 +1039,10 @@ fn gate_rules() {
     expect(&fx.d, VerifyErrorKind::NetTable);
     // 感度の表が端子と合わない。
     let mut fx = net_base();
-    fx.d.nets.gate_sens = CsrTable::default();
+    fx.d.nets.gate_sens = BitSensTable::default();
     expect(&fx.d, VerifyErrorKind::NetTable);
     let mut fx = net_base();
-    fx.d.nets.gate_strength_sens = CsrTable::default();
+    fx.d.nets.gate_strength_sens = BitSensTable::default();
     expect(&fx.d, VerifyErrorKind::NetTable);
 }
 
@@ -1063,18 +1061,12 @@ fn and_gate_direct_output() {
     };
     // 入力は d (s11) → en に変える (d は出力になった)。
     n.gate_pins[1].sig = sid(10);
-    let mut gs: IndexVec<SignalId, Vec<GateId>> = (0..17).map(|_| vec![]).collect();
-    gs[sid(7)].push(GateId::new(1));
-    gs[sid(10)].extend([GateId::new(0), GateId::new(1)]);
-    n.gate_sens = CsrTable::from_lists(&gs);
+    n.gate_sens = sens(17, &[(7, 1, 1), (10, 0, 0), (10, 0, 1)]);
     // slot1 は使わなくなったがタップとして残る (定義上は問題ない)。
     assert_ok(&fx.d);
     // 単位のビットへの直接の出力は誤り。
     fx.d.nets.gate_pins[0].sig = sid(7);
-    let mut gs: IndexVec<SignalId, Vec<GateId>> = (0..17).map(|_| vec![]).collect();
-    gs[sid(7)].push(GateId::new(1));
-    gs[sid(10)].extend([GateId::new(0), GateId::new(1)]);
-    fx.d.nets.gate_sens = CsrTable::from_lists(&gs);
+    fx.d.nets.gate_sens = sens(17, &[(7, 1, 1), (10, 0, 0), (10, 0, 1)]);
     expect(&fx.d, VerifyErrorKind::NetTable);
 }
 
@@ -1098,7 +1090,7 @@ fn comp_rules() {
     let mut fx = net_base();
     fx.d.nets.switches[0].kind = SwitchKind::Tran { resistive: true };
     fx.d.nets.switches[0].ctl = None;
-    fx.d.nets.comp_sens = CsrTable::default();
+    fx.d.nets.comp_sens = BitSensTable::default();
     assert_ok(&fx.d);
     // 単位の comp が別の網。
     let mut fx = net_base();
@@ -1656,10 +1648,7 @@ fn one_writer_per_slot_bit() {
             bit: bit1,
             ..n.gate_pins[0]
         };
-        let mut gs: IndexVec<SignalId, Vec<GateId>> = (0..17).map(|_| vec![]).collect();
-        gs[sid(7)].push(GateId::new(1));
-        gs[sid(10)].extend([GateId::new(0), GateId::new(1)]);
-        n.gate_sens = CsrTable::from_lists(&gs);
+        n.gate_sens = sens(17, &[(7, 1, 1), (10, 0, 0), (10, 0, 1)]);
         fx.d
     };
     assert_ok(&two_out(3));
@@ -1849,13 +1838,103 @@ fn drive_strength_is_not_a_charge_strength() {
 }
 
 #[test]
-fn csr_starts_begin_at_zero() {
+fn sens_starts_begin_at_zero() {
     let mut fx = net_base();
     let t = &mut fx.d.nets.gate_sens;
-    // 先頭に使われない値を 1 個足し、範囲を全部ずらす (どの鍵の列も正しいまま)。
+    // 先頭に使われない組を 1 個足し、範囲を全部ずらす (どの信号の列も正しいまま)。
     t.items.insert(0, GateId::new(0));
+    t.at.insert(0, 0);
     t.starts.iter_mut().for_each(|x| *x += 1);
     expect_msg(&fx.d, NetTab, "malformed starts");
+}
+
+/// M2-T11c: 感度の表は (信号, ビット) ごとに端子・制御と一致する。欠け (起きない読み手 = 黙って誤った結果)、余分、
+/// ビット違い、並び順のどれも誤り。3 つの表の全部の組について確かめる。
+#[test]
+fn bit_sensitivity_matches_the_pins() {
+    let differs = "differs from the pins/switches";
+    let good = net_base().d;
+    let gates = good.nets.gate_sens.items.len();
+    assert_eq!(gates, 4);
+    // 組 1 つの欠け。
+    let drop_one = |t: &mut Vec<u32>, i: usize| {
+        t.iter_mut()
+            .filter(|x| **x as usize > i)
+            .for_each(|x| *x -= 1);
+    };
+    for i in 0..gates {
+        let mut d = good.clone();
+        let t = &mut d.nets.gate_sens;
+        t.items.remove(i);
+        t.at.remove(i);
+        drop_one(&mut t.starts, i);
+        expect_msg(
+            &d,
+            NetTab,
+            &format!("gate_sens: list of signal{}", [7, 10, 10, 11][i]),
+        );
+    }
+    for i in 0..gates {
+        // ビット違い (隣のビットの変化で起きる)。
+        let mut d = good.clone();
+        d.nets.gate_sens.at[i] ^= 1;
+        expect_msg(&d, NetTab, differs);
+    }
+    let mut d = good.clone();
+    d.nets.gate_strength_sens.at[0] = 0;
+    expect_msg(&d, NetTab, "gate_strength_sens: list of signal7 differs");
+    let mut d = good.clone();
+    d.nets.comp_sens.at[0] = 1;
+    expect_msg(&d, NetTab, "comp_sens: list of signal10 differs");
+    let mut d = good.clone();
+    d.nets.comp_sens = BitSensTable::default();
+    expect_msg(&d, NetTab, "comp_sens: list of signal10 differs");
+    // 余分な組。
+    let mut d = good.clone();
+    let extra = [(7, 1, 1), (7, 2, 1), (10, 0, 0), (10, 0, 1), (11, 0, 0)];
+    d.nets.gate_sens = sens(17, &extra);
+    expect_msg(&d, NetTab, differs);
+    // 並び順。
+    let mut d = good.clone();
+    d.nets.gate_sens.items.swap(1, 2);
+    expect_msg(&d, NetTab, "list of signal10 not sorted");
+    // `at` と `items` の長さ。
+    let mut d = good.clone();
+    d.nets.gate_sens.at.pop();
+    expect_msg(&d, NetTab, "bit positions do not match");
+    // 範囲外のゲート。
+    let mut d = good;
+    d.nets.gate_sens.items[0] = GateId::new(9);
+    expect_msg(
+        &d,
+        VerifyErrorKind::OutOfRange,
+        "gate_sens: item out of range",
+    );
+}
+
+/// 配列のネットの要素の位置は `要素 << 32 | ビット`。
+#[test]
+fn bit_sensitivity_of_array_elements() {
+    let mut fx = net_base();
+    let n = &mut fx.d.nets;
+    // gate0 のデータ入力を `nm[#2][3]` にする (s12、要素の幅 4)。
+    n.gate_pins[1].sig = sid(12);
+    n.gate_pins[1].elem = Some(2);
+    n.gate_pins[1].bit = 3;
+    n.gate_sens = sens(
+        17,
+        &[
+            (7, 1, 1),
+            (10, 0, 0),
+            (10, 0, 1),
+            (12, net::sens_pos(Some(2), 3), 0),
+        ],
+    );
+    assert_ok(&fx.d);
+    let s = print_design(&fx.d, Some(&fx.names));
+    assert!(s.contains("gate_sens sig12[#2][3] [gate0]"), "{s}");
+    fx.d.nets.gate_sens.at[3] = 3;
+    expect_msg(&fx.d, NetTab, "list of signal12 differs");
 }
 
 #[test]
@@ -2004,17 +2083,12 @@ fn big_design(n: u32) -> MirDesign {
     }
     // 感度の表を信号の数に合わせて作り直す。
     let ns = d.signals.len();
-    let widen = |t: &CsrTable<SignalId, GateId>| {
-        let l: IndexVec<SignalId, Vec<GateId>> = (0..ns).map(|i| t.get(sid(i)).to_vec()).collect();
-        l
-    };
-    let mut l = widen(&nt.gate_sens);
-    l[sid(10)].extend(gs);
-    nt.gate_sens = CsrTable::from_lists(&l);
-    nt.gate_strength_sens = CsrTable::from_lists(&widen(&nt.gate_strength_sens));
-    let l: IndexVec<SignalId, Vec<CompId>> =
-        (0..ns).map(|i| nt.comp_sens.get(sid(i)).to_vec()).collect();
-    nt.comp_sens = CsrTable::from_lists(&l);
+    let mut l = vec![(7, 1, 1), (10, 0, 0), (10, 0, 1)];
+    l.push((11, 0, 0));
+    l.extend(gs.iter().map(|g| (10, 0, g.index())));
+    nt.gate_sens = sens(ns, &l);
+    nt.gate_strength_sens = sens(ns, &[(7, 1, 1)]);
+    nt.comp_sens = sens(ns, &[(10, 0, 0)]);
     let l: IndexVec<SignalId, Vec<ProcInstId>> = (0..ns)
         .map(|i| d.static_sens.get(sid(i)).to_vec())
         .collect();
@@ -2061,9 +2135,9 @@ fn print_net_tables_and_new_insts() {
         "gate0 bufif1 (St0,St1) #(2, 2) inst0 pins=[sig7[0] out=slot1, sig11[0], sig10[0]]",
         "gate1 nmos (St0,St1) inst0 pins=[sig14[0] out=slot3, sig7[1] strength, sig10[0]]",
         "comp0 nodes=[unit2.0, unit3.0] switches=[tranif1 n0 n1 ctl=sig10[0] inst0]",
-        "gate_sens sig10 [gate0, gate1]",
-        "gate_strength_sens sig7 [gate1]",
-        "comp_sens sig10 [comp0]",
+        "gate_sens sig10[0] [gate0, gate1]",
+        "gate_strength_sens sig7[1] [gate1]",
+        "comp_sens sig10[0] [comp0]",
         "proc4 assign sens1 spec0 scope0",
         "    drive s17 <- c3 #(c5)",
         "proc5 override site0 spec0 scope0",

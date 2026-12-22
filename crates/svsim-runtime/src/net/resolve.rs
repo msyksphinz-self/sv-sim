@@ -12,6 +12,7 @@ use svsim_common::WordArena;
 use svsim_logic::ops::resolve::{pull_z_l64, wired_l64};
 use svsim_logic::strength::{DriveStrength, SVal, Strength, comb_table};
 use svsim_logic::{L64, Logic, words_for};
+use svsim_mir::net::sens_pos;
 use svsim_mir::{
     MirDesign, NetUnit, ResKind, ResMode, SignalId, SlotFormat, StoreKind, UnitId, VType,
 };
@@ -406,7 +407,7 @@ pub(crate) fn commit4(
     if matches!(cx.design.nets.units[u].kind, ResKind::Tri0 | ResKind::Tri1) {
         // 4 値が同じでも、駆動 ⇔ pull で強度が変わりうる (Pu0 → St0)。前の強度は持って
         // いないので、変わったとみなして起こす (同じ入力での再評価は結果を変えない)。
-        notify_strength(cx, u);
+        notify_strength(cx, u, lo, w);
     }
     Ok(())
 }
@@ -428,7 +429,14 @@ pub(crate) fn commit_strength(
     } else {
         Vec::new()
     };
-    let is_forced = |at| forced.iter().any(|&(a, b)| a <= at && at < b);
+    // `forced` は昇順なので、ビットの順に進めて調べる。
+    let mut next = 0;
+    let mut is_forced = |at| {
+        while forced.get(next).is_some_and(|r| r.1 <= at) {
+            next += 1;
+        }
+        forced.get(next).is_some_and(|r| r.0 <= at)
+    };
     let plane = cx.arena.slice_mut(off, plane_words(unit.width));
     let mut range: Option<(usize, usize)> = None;
     for (i, &v) in vals.iter().enumerate() {
@@ -450,8 +458,8 @@ pub(crate) fn commit_strength(
     words.clear();
     cx.sched.scratch.words = words;
     r?;
-    if range.is_some() {
-        notify_strength(cx, u);
+    if let Some((s, e)) = range {
+        notify_strength(cx, u, lo + s as u32, (e - s) as u32);
     }
     Ok(())
 }
@@ -479,22 +487,43 @@ pub(crate) fn write_members(
     Ok(())
 }
 
-/// 強度の面の変化を、メンバを強度付きで読むゲートに知らせる (R-2)。網の単位の書き込みは網を解いた結果
+/// 単位のビット `[lo, lo + w)` の強度の面の変化を、メンバを強度付きで読むゲートに知らせる (R-2)。網の単位の書き込みは網を解いた結果
 /// なので、その網は起こさない。
-fn notify_strength(cx: &mut RtCtx<'_>, u: UnitId) {
+fn notify_strength(cx: &mut RtCtx<'_>, u: UnitId, lo: u32, w: u32) {
     for m in cx.design.nets.unit_members(u) {
-        wake_strength_gates(cx, m.sig);
+        wake_strength_gates(cx, m.sig, m.elem, m.bit_lo + lo, w);
     }
 }
 
-/// 信号 `sig` を強度付きで読むゲート (`gate_strength_sens`) を起こす (R-2)。強度だけの変化の通知はここだけ
+/// 信号 `sig` (の要素 `elem`) のビット `[lo, lo + w)` を強度付きで読むゲート (`gate_strength_sens`) を、`GateId` 順に
+/// 起こす (R-2)。強度だけの変化の通知はここだけ
 /// (単位の解決と、上書きの開始・終了)。変化事象を起こさないモードでは何もしない。
-pub(crate) fn wake_strength_gates(cx: &mut RtCtx<'_>, sig: SignalId) {
-    if cx.mode == CtxMode::Normal && cx.sched.net_watch(sig).contains(NetWatch::STRENGTH) {
-        for &g in cx.design.nets.gate_strength_sens.get(sig) {
+pub(crate) fn wake_strength_gates(
+    cx: &mut RtCtx<'_>,
+    sig: SignalId,
+    elem: Option<u64>,
+    lo: u32,
+    w: u32,
+) {
+    if cx.mode != CtxMode::Normal || !cx.sched.net_watch(sig).contains(NetWatch::STRENGTH) {
+        return;
+    }
+    let pos = sens_pos(elem, lo);
+    let sens = cx.design.nets.gate_strength_sens.get(sig);
+    let hit = sens.overlapping(pos, pos + u64::from(w));
+    if w == 1 {
+        for &g in hit.items {
             cx.sched.enqueue_gate(g);
         }
+        return;
     }
+    let mut gates = std::mem::take(&mut cx.sched.scratch.gates);
+    gates.extend_from_slice(hit.items);
+    gates.sort_unstable();
+    for g in gates.drain(..) {
+        cx.sched.enqueue_gate(g);
+    }
+    cx.sched.scratch.gates = gates;
 }
 
 /// 信号 `sig` (の要素 `elem`) のビット `[lo, lo + w)` の単位の値を、メンバに書き直す (ネットの `release`。
@@ -535,7 +564,7 @@ pub(crate) fn refresh_signal_range(
         }
         write_members(cx, g.unit, ulo, n, &words)?;
     }
-    wake_strength_gates(cx, sig);
+    wake_strength_gates(cx, sig, elem, lo, w);
     Ok(())
 }
 

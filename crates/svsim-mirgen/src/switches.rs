@@ -19,14 +19,13 @@
 use svsim_common::{Idx, IndexVec};
 use svsim_elab::{DriverKind, ElabDesign, NetDecl};
 use svsim_logic::strength::Strength;
-use svsim_mir::net::overlapping_segs;
+use svsim_mir::net::{overlapping_segs, sens_pos};
 use svsim_mir::{
-    CompId, CompNode, Component, InstId, NetTable, ResKind, SignalId, SignalInfo, StoreKind,
-    SwitchCtl, SwitchInfo, SwitchKind, SwitchTerm, UnitId,
+    BitSensTable, CompId, CompNode, Component, InstId, NetTable, ResKind, SignalId, SignalInfo,
+    StoreKind, SwitchCtl, SwitchInfo, SwitchKind, SwitchTerm, UnitId,
 };
 use svsim_sema::hir::GateType;
 
-use crate::gates::csr;
 use crate::nets::Built;
 
 /// 双方向のスイッチの種類。それ以外のゲートは `None`。
@@ -181,7 +180,7 @@ pub fn build(
     }
 
     let mut switches: Vec<(CompId, SwitchInfo)> = Vec::with_capacity(kept.len());
-    let mut sens: Vec<(SignalId, CompId)> = Vec::new();
+    let mut sens: Vec<(SignalId, u64, CompId)> = Vec::new();
     for [x, y] in kept {
         let (inst, gate, _) = x.0;
         let g = &elab.hir.modules[elab.spec_of(inst).module].gates[gate as usize];
@@ -190,7 +189,7 @@ pub fn build(
         let comp = ca.or(cb).expect("one terminal is a node");
         let ctl = matches!(kind, SwitchKind::Tranif { .. }).then(|| {
             let (sig, elem, bit) = input(inst, gate, 2);
-            sens.push((sig, comp));
+            sens.push((sig, sens_pos(elem, bit), comp));
             SwitchCtl { sig, elem, bit }
         });
         let [a, b] = [x, y].map(|(_, unit, bit)| match rail[unit.index()] {
@@ -214,5 +213,5 @@ pub fn build(
         t.switches.extend(ss.iter().map(|s| s.1));
         t.comps[ss[0].0].switches = start..t.switches.len() as u32;
     }
-    t.comp_sens = csr(sens, signals.len());
+    t.comp_sens = BitSensTable::from_entries(signals.len(), sens);
 }

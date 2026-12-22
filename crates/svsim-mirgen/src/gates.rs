@@ -16,12 +16,12 @@
 
 use std::collections::HashMap;
 
-use svsim_common::Idx;
 use svsim_elab::{DriverKind, ElabDesign, HierTarget, SiteKey, Specialization};
 use svsim_logic::Logic;
 use svsim_logic::strength::GateFn;
+use svsim_mir::net::sens_pos;
 use svsim_mir::{
-    CsrTable, DelaySpec, GateId, GateInfo, GateKind, GateOut, GatePin, InstId, SignalId, VType,
+    BitSensTable, DelaySpec, GateId, GateInfo, GateKind, GateOut, GatePin, InstId, SignalId, VType,
 };
 use svsim_sema::hir::{GateDef, GateType, TerminalRole};
 use svsim_sema::typeck::{ConvKind, SelectKind, TExprId, TExprKind};
@@ -283,42 +283,26 @@ pub fn build(
     }
 }
 
-/// 入力の信号 → ゲートの表を作る (`n_sigs` は全信号の数)。
+/// 入力の信号のビット → ゲートの表を作る (`n_sigs` は全信号の数)。
 pub fn build_sens(b: &mut Built, n_sigs: usize) {
     if b.table.gates.is_empty() {
         return;
     }
-    let mut all: Vec<(SignalId, GateId)> = Vec::new();
-    let mut strong: Vec<(SignalId, GateId)> = Vec::new();
+    let mut all: Vec<(SignalId, u64, GateId)> = Vec::new();
+    let mut strong: Vec<(SignalId, u64, GateId)> = Vec::new();
     for (gid, g) in b.table.gates.iter_enumerated() {
         for p in &b.table.gate_pins[g.pins.start as usize..g.pins.end as usize] {
             if p.out.is_none() {
-                all.push((p.sig, gid));
+                let e = (p.sig, sens_pos(p.elem, p.bit), gid);
+                all.push(e);
                 if p.reads_strength {
-                    strong.push((p.sig, gid));
+                    strong.push(e);
                 }
             }
         }
     }
-    b.table.gate_sens = csr(all, n_sigs);
-    b.table.gate_strength_sens = csr(strong, n_sigs);
-}
-
-/// (信号, 値) の組から CSR の表を作る (`n` は全信号の数)。
-pub(crate) fn csr<V: Copy + Ord + Idx>(
-    mut v: Vec<(SignalId, V)>,
-    n: usize,
-) -> CsrTable<SignalId, V> {
-    v.sort_unstable();
-    v.dedup();
-    let mut starts = Vec::with_capacity(n + 1);
-    starts.push(0);
-    let mut at = 0;
-    for s in 0..n {
-        at += v[at..].partition_point(|x| x.0.index() <= s);
-        starts.push(at as u32);
-    }
-    CsrTable::from_raw(starts, v.into_iter().map(|x| x.1).collect())
+    b.table.gate_sens = BitSensTable::from_entries(n_sigs, all);
+    b.table.gate_strength_sens = BitSensTable::from_entries(n_sigs, strong);
 }
 
 /// 入力の端子 (双方向のスイッチの制御を含む) のつなぎ方の表: `[gate][terminal]` (それ以外の端子は `None`)。

@@ -23,6 +23,7 @@
 | v1.10 | 2026-12-22 | v1.9 のレビュー (R9-1〜R9-5、m9-1〜m9-8、Q9-1・Q9-2) の反映。対応表は §15.2。網の中を**部分ごとに、制御を読み直しながら**順に解く (§4.9.5)。定義に上書きの値 x の世界・鎖の始点・空でない側を追加 (§4.9.1)。`Rail` は値が `Su0`/`Su1` に確定する電源だけにし、`rail_sens` をやめる (§4.9.4)。疑似コードの訂正 (§4.9.3)。ドライバの枠を「駆動するビットの範囲」に (§4.1、T14a-slot)。CI の Icarus との照合 M2-T11b-icarus、T14a-slot → T11b の直列、test-plan の W-31〜W-42 (§13) |
 | v1.10.1 | 2026-12-22 | マネージャ: V-132 の追加、V-84・V-87・V-89・V-124・V-125 の暫定の追記、VC-2 の範囲を V-132 までに (M2-T20b) |
 | v1.10.2 | 2026-12-22 | マネージャ: §4.9.5 にゲートを通る帰還の扱い (`COMP_FRONT_AFTER`) と総当たりの費用の数え方を追記 (M2-T11b のレビューと修正) |
+| v1.10.3 | 2026-12-22 | マネージャ: §4.1・§4.4 の感度の表を (信号, ビット) 単位に (M2-T11c)。連続代入の同じ問題は M2-T11d (M2b の最初) |
 
 ### v1.1 レビュー対応表 (照合用)
 | 指摘 | 対応 | 主な節 | 時期の条件 (タスクの依存に入れた) |
@@ -451,10 +452,10 @@ pub struct NetTable {
     pub slots: IndexVec<DrvSlotId, DriverSlot>,
     pub sig_segs: Vec<SigSeg>,             // 信号 → (単位, ビット範囲・要素)。単位で管理する範囲だけ (§4.2)
     pub gates: IndexVec<GateId, GateInfo>, pub gate_pins: Vec<GatePin>,
-    pub gate_sens: CsrTable<SignalId, GateId>,      // 入力の信号 → ゲート (GateId 順)
-    pub gate_strength_sens: CsrTable<SignalId, GateId>, // 強度を読む入力 (MOS/cmos のデータ) の信号 → ゲート (R-2)
+    pub gate_sens: BitSensTable<GateId>,             // 入力の信号 → ゲート (GateId 順)
+    pub gate_strength_sens: BitSensTable<GateId>, // 強度を読む入力 (MOS/cmos のデータ) の信号 → ゲート (R-2)
     pub comps: IndexVec<CompId, Component>, pub switches: Vec<SwitchInfo>, pub comp_nodes: Vec<CompNode>,
-    pub comp_sens: CsrTable<SignalId, CompId>,      // スイッチの制御の信号 → 網
+    pub comp_sens: BitSensTable<CompId>,             // スイッチの制御の信号 → 網
 }
 pub struct NetUnit {
     pub kind: ResKind,            // Wire | Wand | Wor | Tri0 | Tri1 | Trireg { charge: Strength } | Supply0 | Supply1
@@ -545,6 +546,8 @@ pub struct DriverSlot {
      (強制終了したスレッドの古い要素が、ID を再利用した新しいスレッドを早く走らせないため)。未来のスロット・Inactive の要素も同じ方式。
    - 各種類に `queued` の旗を持ち、同じ要素を二重に入れない。`--sched-order=reverse`/`shuffle` は要素の種類によらず同じ規則で取り出す (M1 plan §6.5 規則 7)。
    - 「Active 領域の中の再実行の上限」(M1-T28) をゲートと網にも数える (0 遅延のゲートの発振で止まらない設計を `RT0002` にする)。
+   - (v1.10.3、M2-T11c) 表は信号ごとに `(位置, 読み手)` の昇順の列 (`BitSensTable`、位置 = `要素 << 32 | ビット`)。書き込みの前後を比べ、**実際に変わったビットの読み手だけ**を起こす。1 つの変化で起きる順 (GateId 順・CompId 順) は同じ。
+     関係の無いビットの変化で早めに列に入ることが無くなったので、0 遅延の競合のグリッチの回数は v1.10.2 までと違うことがある (§4.7 が順を決めない範囲。決定性は保つ)。
 4. **感度の表を引く費用** (m-12): ゲート・網の感度 (`gate_sens`、`gate_strength_sens`、`comp_sens`) は M1 の `has_watchers` (信号ごとの「見ているものがあるか」) の判定に含め、
    ゲート・網の無い信号では表を引かない (ゲートの無い設計の `store` に費用を足さない。PERF-1)。
 5. **§6.5 規則 2 の拡張** (1 回の書き込みで起きるもの): 静的な感度のプロセス (`ProcInstId` 順) → ゲート (`GateId` 順) → スイッチ網 (`CompId` 順) → 動的な待ち合わせ (登録順)。
@@ -1306,6 +1309,7 @@ M1 plan §12 の V-1〜V-78 はそのまま有効。v1 の V-79〜V-112 と M2-R
 | **M2-T11b-icarus** | 定義を外部と照合する (R9-4)。旧定義と新定義で **4 値が変わる網**の設計を 1 本足し、CI の `icarus-designs` で期待出力を取り、§4.9.7 と参照モデルの値と網ごとに照合する。内容と判断の手順は §13.3 | `tests/designs/m2a_switch_networks/**` (新) | T7 (済)。T11b-ref と並列でよい。**T11b の実装の前に結果を照合する** | v1.10 | S |
 | **M2-T11b** | スイッチ網の作り直し (§4.9): MIR の `SwitchTerm` と検証器・テキスト表示、`net::switch::solve` (部分ごとの順と制御の読み直し (§4.9.5)、下端・上端の 2 回、電荷の段、収束、`wand`/`wor` の総当たりと作業量の上限)、再実行の数え方、網の中と電源への `force`/`release`、単独の trireg の `release` 後の電荷 (§4.9.6)、差分テストと固定のテスト。古い `solve_network_bruteforce` とそのテストを消す | `crates/svsim-mir/src/{net.rs, verify_net.rs, print.rs}`、`crates/svsim-mir/tests/net.rs`、`crates/svsim-runtime/src/{net/switch.rs, net/resolve.rs, net/delay.rs, net/mod.rs, override.rs, sched.rs}`、`crates/svsim-runtime/tests/{net_common/mod.rs, net_switch*.rs, net_trireg.rs, override.rs}`、`crates/svsim-logic-ref/src/{switch.rs, lib.rs}` (削除だけ) | T11、T12-fix (済)、**T14a-slot**、T11b-ref、T11b-icarus (結果の照合まで) | v1.10 | L |
 | **M2-T11c** (後のタスク、性能) | M-3: `gate_sens`/`gate_strength_sens`/`comp_sens` を (信号, ビット範囲) 単位にする (ベクタ 1 本の上のゲートの連鎖で、1 ビットの変化が全ゲートを起こす二次の計算量をなくす)。計測して必要なら、大きい網の 1 段目 (§4.9.5 の `todo`) を「変わった節点とつながる部分だけ」にする改善も入れる (ベクタの鎖の二次の計算量は §4.9.5 で解決済みなので、ここでは扱わない)。値は変えない | `crates/svsim-mir/src/{net.rs, verify_net.rs}`、`crates/svsim-runtime/src/{sched.rs, net/*}`、`crates/svsim-mirgen/src/**` (表の構築) | T14b。M2a の受け入れは待たせない (マネージャが時期を決める) | — | M |
+| **M2-T11d** (性能) | 連続代入などの静的な感度 (`static_sens`) に、本体が読む定数の選択の範囲を持たせ、変わったビットに重なる実体だけを起こす。動的な選択・関数の中の読みは全体とみなす。検証器が本体から作り直した表と比べる | svsim-mir、svsim-mirgen (design.rs)、svsim-runtime | T11c | §4.4 | M |
 | **M2-T20b** | VCS 確認用テスト集に V-122〜V-132 を足す | `tests/vcs-check/**` | T20 | v1.9 | S |
 | **M2-T12** | runtime + interp: 上書き (§5.1: `override.rs`、`(InstId, OverrideSiteId)` の鍵 (R-8)、`store` のマスク、`release` の解き直し、連続のドライバを持つ変数 (m-21))、スレッドの強制終了 `kill_thread` (§5.2 の土台、Active の要素の世代 (m-11) を使う)、`spawn_detached` (§5.3。T15 が使い回す)、interp の新しい命令 (`DriveDelayed` (M1 の `Delay` と同じ換算、m-9)、`Force`/`Release`/`ProcAssign`/`Deassign`/`OverrideWrite`) | `crates/svsim-runtime/src/{override.rs, thread.rs, sched.rs (kill の部分)}`、`crates/svsim-interp/src/{exec.rs, place.rs}`、`tests/*` | T10 | R-8、m-11 (済) | M |
 | **M2-T14a** | mirgen (M2a 1): 解決単位の判定と構築 (§4.2、ビット範囲・要素ごと)、変数を含むコラプスの判定 (R-4、§4.5 の判定の順序)、ドライバの枠の信号、局所番号の規則 (5) (§4.3、配列の要素を指す)、`StoreKind`、pull・`unconnected_drive`・暗黙のドライバ、遅延の表、初期化 (§4.12)、`UN0401` を外す。本体側: 連続代入・ポート接続の `Store` を規則 (5) に、遅延付きの連続代入を `DriveDelayed` に。**単位の判定と表の構築を、M2b で generate の節点 (T17) からも呼べる関数にする** (R-9) | `crates/svsim-mirgen/src/{nets.rs (新), design.rs, init.rs, slots.rs, layout.rs, body.rs (連続代入の部分)}`、`tests/*` | T3a, T8 | R-4、R-7、R-9 (済) | L |

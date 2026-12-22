@@ -16,9 +16,11 @@
 //! (`resolve::wake_strength_gates`。上書きの開始・終了も同じ関数)。
 //!
 //! - [`resolve`] — 単位の解決 (`Res4`/`Strength`)、trireg の電荷、メンバへの書き込みと通知
+//! - `changed` — 変化したビットの読み手の検索 (M2-T11c)
 //! - [`delay`] — 遅延の選択 (Table 28-9、§10.3.3)、予約と慣性、trireg の減衰
 //! - [`gate`]、[`switch`] — ゲートとスイッチ網 (M2-T11、M2-T11b)
 
+pub(crate) mod changed;
 pub mod delay;
 pub mod gate;
 pub mod resolve;
@@ -28,7 +30,8 @@ use svsim_common::WordOffset;
 use svsim_logic::strength::{DriveStrength, SVal, Strength};
 use svsim_logic::{L64, Logic, words_for};
 use svsim_mir::{
-    DrvSlotId, MirDesign, ResKind, ResMode, SigSeg, SignalId, SlotFormat, StoreKind, VType,
+    CompId, DrvSlotId, GateId, MirDesign, ResKind, ResMode, SigSeg, SignalId, SlotFormat,
+    StoreKind, VType,
 };
 
 use crate::ctx::{CtxMode, ResolvedPlace, RtCtx, RuntimeError, ValueRef, get_bits, write_value};
@@ -44,6 +47,12 @@ pub(crate) struct NetScratch {
     pub(crate) sv: Vec<SVal>,
     /// スイッチ網の作業領域。
     pub(crate) switch: switch::SwitchScratch,
+    /// 書き込みで変わったビット。
+    pub(crate) changed: changed::ChangedBits,
+    /// 起こすゲート。
+    pub(crate) gates: Vec<GateId>,
+    /// 起こすスイッチ網。
+    pub(crate) comps: Vec<CompId>,
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -29,7 +29,6 @@
 //!   (網は連結でなくてよい。単位の一部のビットだけが別の連結成分に属する場合、mirgen はそれらを 1 つの網に
 //!   まとめる)。値が確定する電源の単位は網に入れず、スイッチの端子 [`SwitchTerm::Rail`] にする。
 
-use std::marker::PhantomData;
 use std::ops::Range;
 
 use svsim_common::source::Span;
@@ -637,67 +636,109 @@ impl DelaySpec {
 }
 
 // ---------------------------------------------------------------------------------------------
-// CSR の表
+// 感度の表
 // ---------------------------------------------------------------------------------------------
 
-/// 鍵 `K` → 値 `V` の列 (CSR 形式。各列は値の昇順で重複なし)。M1 の [`crate::ir::StaticSensTable`] と
-/// 同じ形。空の表は `starts` も空でよい (どの鍵も空の列)。
+/// 信号のビット → それを読む `V` (ゲートか網) の表 (CSR 形式。M2-T11c)。
+///
+/// ゲートの端子とスイッチの制御はどれも 1 ビットなので、信号ごとに「読むビットの位置」と `V` の組を
+/// `(位置, V)` の昇順 (重複なし) に並べて持ち、変化したビットの範囲に当たる組だけを二分探索で引く
+/// (信号単位で引くと、ベクタの 1 ビットの変化が、全ビットの読み手を起こす)。
+///
+/// 位置は [`sens_pos`]。空の表は `starts` も空でよい (どの信号も空の列)。
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct CsrTable<K, V> {
-    /// `starts[k]..starts[k+1]` が鍵 `k` の範囲 (長さ = 鍵の数 + 1、または空)。
+pub struct BitSensTable<V> {
+    /// `starts[s]..starts[s+1]` が信号 `s` の範囲 (長さ = 信号の数 + 1、または空)。
     pub starts: Vec<u32>,
-    /// 値。
+    /// 読むビットの位置。
+    pub at: Vec<u64>,
+    /// 読み手 (`at` と同じ長さ)。
     pub items: Vec<V>,
-    _key: PhantomData<fn() -> K>,
 }
 
-impl<K, V> Default for CsrTable<K, V> {
+impl<V> Default for BitSensTable<V> {
     fn default() -> Self {
-        CsrTable {
+        BitSensTable {
             starts: Vec::new(),
+            at: Vec::new(),
             items: Vec::new(),
-            _key: PhantomData,
         }
     }
 }
 
-impl<K: Idx, V: Copy + Ord> CsrTable<K, V> {
-    /// `starts` と `items` から作る (検査はしない。検証器が確かめる)。
-    pub fn from_raw(starts: Vec<u32>, items: Vec<V>) -> Self {
-        CsrTable {
+impl<V: Copy + Ord> BitSensTable<V> {
+    /// `(信号, 位置, 読み手)` の組から作る (並べ替えて重複を除く)。`n_sigs` は全信号の数。
+    ///
+    /// # Panics
+    /// 組の信号が `n_sigs` 以上のとき。
+    pub fn from_entries(n_sigs: usize, mut v: Vec<(SignalId, u64, V)>) -> Self {
+        v.sort_unstable();
+        v.dedup();
+        let mut starts = vec![0u32; n_sigs + 1];
+        for e in &v {
+            starts[e.0.index() + 1] += 1;
+        }
+        for i in 0..n_sigs {
+            starts[i + 1] += starts[i];
+        }
+        BitSensTable {
             starts,
-            items,
-            _key: PhantomData,
+            at: v.iter().map(|e| e.1).collect(),
+            items: v.iter().map(|e| e.2).collect(),
         }
     }
 
-    /// 鍵ごとのリストから作る (各リストは並べ替えて重複を除く)。
-    pub fn from_lists(lists: &IndexVec<K, Vec<V>>) -> Self {
-        let mut starts = Vec::with_capacity(lists.len() + 1);
-        let mut items = Vec::new();
-        starts.push(0);
-        for l in lists.iter() {
-            let mut l = l.clone();
-            l.sort_unstable();
-            l.dedup();
-            items.extend_from_slice(&l);
-            starts.push(items.len() as u32);
+    /// 信号 `s` の列。表に無ければ空。
+    pub fn get(&self, s: SignalId) -> BitSens<'_, V> {
+        let i = s.index();
+        let r = match (self.starts.get(i), self.starts.get(i + 1)) {
+            (Some(&a), Some(&b)) => a as usize..b as usize,
+            _ => 0..0,
+        };
+        BitSens {
+            at: self.at.get(r.clone()).unwrap_or(&[]),
+            items: self.items.get(r).unwrap_or(&[]),
         }
-        Self::from_raw(starts, items)
     }
 
-    /// 鍵 `k` の値の列 (昇順)。表に無ければ空。
-    pub fn get(&self, k: K) -> &[V] {
-        let i = k.index();
-        if i + 1 >= self.starts.len() {
-            return &[];
-        }
-        &self.items[self.starts[i] as usize..self.starts[i + 1] as usize]
-    }
-
-    /// 値が 1 つも無いか。
+    /// 組が 1 つも無いか。
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+}
+
+/// 信号の要素 `elem` (配列でなければ `None`) のビット `bit` の、[`BitSensTable`] の中の位置: `要素 << 32 | ビット`。
+/// 要素の数は 2^32 未満 (アリーナのアドレスが 32 ビットのため)。同じ要素の隣のビットは隣の位置になる。
+pub const fn sens_pos(elem: Option<u64>, bit: u32) -> u64 {
+    match elem {
+        Some(e) => e << 32 | bit as u64,
+        None => bit as u64,
+    }
+}
+
+/// [`BitSensTable`] の信号 1 個の列 (`(at, items)` の昇順。2 つの長さは同じ)。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BitSens<'a, V> {
+    /// 読むビットの位置。
+    pub at: &'a [u64],
+    /// 読み手。
+    pub items: &'a [V],
+}
+
+impl<'a, V> BitSens<'a, V> {
+    /// 組が無いか。
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// 位置 `[lo, hi)` の組 (二分探索)。1 ビットなら読み手の昇順。
+    pub fn overlapping(&self, lo: u64, hi: u64) -> BitSens<'a, V> {
+        let a = self.at.partition_point(|&p| p < lo);
+        let n = self.at[a..].partition_point(|&p| p < hi);
+        BitSens {
+            at: &self.at[a..a + n],
+            items: &self.items[a..a + n],
+        }
     }
 }
 
@@ -778,18 +819,18 @@ pub struct NetTable {
     pub gates: IndexVec<GateId, GateInfo>,
     /// ゲートの端子 ([`GateInfo::pins`] が範囲を指す)。
     pub gate_pins: Vec<GatePin>,
-    /// 入力の信号 → ゲート (`GateId` 順)。入力の端子の信号から作る。
-    pub gate_sens: CsrTable<SignalId, GateId>,
-    /// 強度を読む入力 (MOS/cmos のデータ。`reads_strength`) の信号 → ゲート (R-2)。
-    pub gate_strength_sens: CsrTable<SignalId, GateId>,
+    /// 入力の信号のビット → ゲート。入力の端子から作る。
+    pub gate_sens: BitSensTable<GateId>,
+    /// 強度を読む入力 (MOS/cmos のデータ。`reads_strength`) の信号のビット → ゲート (R-2)。
+    pub gate_strength_sens: BitSensTable<GateId>,
     /// スイッチ網。
     pub comps: IndexVec<CompId, Component>,
     /// スイッチ ([`Component::switches`] が範囲を指す)。
     pub switches: Vec<SwitchInfo>,
     /// 網の節点 ([`Component::nodes`] が範囲を指す)。
     pub comp_nodes: Vec<CompNode>,
-    /// スイッチの制御の信号 → 網 (`CompId` 順)。
-    pub comp_sens: CsrTable<SignalId, CompId>,
+    /// スイッチの制御の信号のビット → 網。
+    pub comp_sens: BitSensTable<CompId>,
     /// 駆動の位置のビット (部分選択の連続の駆動)。
     pub drives: DriveTable,
 }
@@ -885,16 +926,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn csr_table_lists() {
-        let mut l: IndexVec<SignalId, Vec<GateId>> = IndexVec::new();
-        l.push(vec![GateId::new(2), GateId::new(0), GateId::new(2)]);
-        l.push(vec![]);
-        let t = CsrTable::from_lists(&l);
-        assert_eq!(t.get(SignalId::new(0)), &[GateId::new(0), GateId::new(2)]);
-        assert!(t.get(SignalId::new(1)).is_empty());
-        assert!(t.get(SignalId::new(9)).is_empty());
-        let e: CsrTable<SignalId, GateId> = CsrTable::default();
-        assert!(e.is_empty() && e.get(SignalId::new(0)).is_empty());
+    fn bit_sens_table() {
+        let (s, g) = (SignalId::new, GateId::new);
+        let v = vec![
+            (s(2), 5, g(0)),
+            (s(0), 70, g(1)),
+            (s(0), 3, g(2)),
+            (s(0), 3, g(0)),
+            (s(0), 3, g(2)),
+        ];
+        let t = BitSensTable::from_entries(4, v);
+        assert_eq!(t.starts, [0, 3, 3, 4, 4]);
+        let l = t.get(s(0));
+        assert_eq!((l.at, l.items), (&[3, 3, 70][..], &[g(0), g(2), g(1)][..]));
+        let f = |lo, hi| l.overlapping(lo, hi).items;
+        assert_eq!(f(3, 4), &[g(0), g(2)]);
+        assert_eq!(f(4, 71), &[g(1)]);
+        assert_eq!((f(4, 70).len(), f(0, 3).len(), f(71, 99).len()), (0, 0, 0));
+        assert_eq!(f(0, u64::MAX), l.items);
+        assert!(t.get(s(1)).is_empty() && t.get(s(3)).is_empty() && t.get(s(9)).is_empty());
+        let e: BitSensTable<GateId> = BitSensTable::default();
+        assert!(e.is_empty() && e.get(s(0)).is_empty());
     }
 
     #[test]

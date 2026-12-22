@@ -408,3 +408,217 @@ fn refresh_wakes_strength_readers_and_networks() {
     resolve::refresh_signal_range(&mut cx, sid(0), None, 0, 1, &mut vec![]).unwrap();
     assert_eq!(cx.sched.active().collect::<Vec<_>>(), [gate(1)]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// ビット単位の感度 (M2-T11c)
+// ---------------------------------------------------------------------------------------------
+
+/// xorshift。
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 11) % u64::from(n)) as u32
+    }
+}
+
+/// 読む位置 (信号、要素、ビット)。
+type At = (usize, Option<u64>, u32);
+
+const GATES: usize = 40;
+const COMPS: usize = 20;
+/// 配列 (70 ビット × 3)、その格納の残り、ベクタ、スカラ。
+const WIDTHS: [u32; 4] = [70, 512, 130, 1];
+
+/// 乱数の位置を読む `and` ゲート [`GATES`] 個と、`tranif1` 1 個ずつの網 [`COMPS`] 個。
+fn readers_design(r: &mut Rng) -> Nets {
+    let any = |r: &mut Rng| -> At {
+        match r.below(7) {
+            0..3 => (0, Some(u64::from(r.below(3))), r.below(70)),
+            3..6 => (2, None, r.below(130)),
+            _ => (3, None, 0),
+        }
+    };
+    let logic = |w| VType::int(w, false, true);
+    let spec = Spec::default()
+        .var(logic(WIDTHS[0]))
+        .var(VType::int(WIDTHS[1], false, false))
+        .var(logic(WIDTHS[2]))
+        .var(L1)
+        .sig(SignalKind::Net, logic(GATES as u32))
+        .sig(SignalKind::Net, logic(2 * COMPS as u32));
+    let mut n = Nets::new(spec);
+    n.arrays.push((0, 3));
+    for g in 0..GATES as u32 {
+        let pin = |(sig, elem, bit): At, out| GatePin {
+            sig: sid(sig),
+            elem,
+            bit,
+            out,
+            reads_strength: false,
+        };
+        let mut pins = vec![pin((4, None, g), Some(GateOut::Direct))];
+        pins.extend((0..1 + r.below(4)).map(|_| pin(any(r), None)));
+        let and = GateKind::Nary(svsim_logic::strength::GateFn::And);
+        n.gates.push((and, pins, None));
+    }
+    for c in 0..COMPS as u32 {
+        for i in 0..2 {
+            let mut u = Unit::new(ResKind::Wire, ResMode::Strength, 1, 5, 2 * c + i);
+            u.comp = Some(c);
+            n.units.push(u);
+        }
+        let (sig, elem, bit) = any(r);
+        let sig = sid(sig);
+        let kind = SwitchKind::Tranif {
+            ctl_high: true,
+            resistive: false,
+        };
+        n.comps
+            .push(vec![(kind, 0, 1, Some(SwitchCtl { sig, elem, bit }))]);
+    }
+    n
+}
+
+/// 1 回の書き込みで起きるのは、実際に変わったビットを読むゲート (`GateId` 順)、網 (`CompId` 順) のちょうど全部
+/// (端子と制御を全部調べた答えと比べる)。書く範囲は 1 ビット・一部・全体、信号はベクタ・配列の要素・スカラ。
+#[test]
+fn a_store_wakes_the_readers_of_the_changed_bits() {
+    let mut r = Rng(0x1234_5678_9abc_def1);
+    let (mut one, mut many) = (0, 0);
+    for _ in 0..30 {
+        let nets = readers_design(&mut r);
+        let mut s = sim(&nets, vec![]);
+        s.test_init();
+        let d = nets.build();
+        let mut cx = s.test_cx();
+        for _ in 0..300 {
+            let (sig, elem) =
+                [(0, Some(u64::from(r.below(3)))), (2, None), (3, None)][r.below(3) as usize];
+            let fw = WIDTHS[sig];
+            let (lo, w) = match r.below(3) {
+                0 => (r.below(fw), 1),
+                1 => {
+                    let lo = r.below(fw);
+                    (lo, 1 + r.below(fw - lo))
+                }
+                _ => (0, fw),
+            };
+            let bits = |cx: &RtCtx<'_>| -> Vec<Logic> {
+                (0..fw).map(|b| read_logic(cx, sid(sig), elem, b)).collect()
+            };
+            let before = bits(&cx);
+            // 1/2 で少しだけ、1/2 で全部のビットを乱数で変える。
+            let few = r.below(2) == 0;
+            let nw = words_for(w);
+            let mut words = vec![0u64; 2 * nw];
+            for i in 0..w {
+                let old = before[(lo + i) as usize];
+                let keep = few && r.below(w.min(40)) != 0;
+                let v = if keep {
+                    old
+                } else {
+                    [Logic::L0, Logic::L1, Logic::X, Logic::Z][r.below(4) as usize]
+                };
+                let l = L64::filled(v, 1);
+                words[(i / 64) as usize] |= l.a << (i % 64);
+                words[nw + (i / 64) as usize] |= l.b << (i % 64);
+            }
+            let dst = bit_place(&d, sid(sig), elem, lo, w).unwrap();
+            cx.store(dst, ValueRef::new(VType::int(w, false, true), &words))
+                .unwrap();
+            let after = bits(&cx);
+            let hit =
+                |p: At| p.0 == sig && p.1 == elem && before[p.2 as usize] != after[p.2 as usize];
+            let mut want: Vec<ActiveItem> = Vec::new();
+            for (g, (_, pins, _)) in nets.gates.iter().enumerate() {
+                if pins[1..]
+                    .iter()
+                    .any(|p| hit((p.sig.index(), p.elem, p.bit)))
+                {
+                    want.push(gate(g));
+                }
+            }
+            for (c, sw) in nets.comps.iter().enumerate() {
+                let ctl = sw[0].3.unwrap();
+                if hit((ctl.sig.index(), ctl.elem, ctl.bit)) {
+                    want.push(comp(c));
+                }
+            }
+            let got: Vec<_> = std::iter::from_fn(|| cx.sched.pop_active()).collect();
+            assert_eq!(got, want, "sig{sig} {elem:?} [{lo} +: {w}]");
+            one += u32::from(want.len() == 1);
+            many += u32::from(want.len() > 3);
+        }
+    }
+    assert!(one > 300 && many > 300, "{one} {many}");
+}
+
+/// 強度の面だけの変化 (R-2) も、変わったビットを強度付きで読むゲートだけを起こす。
+#[test]
+fn a_strength_change_wakes_the_readers_of_the_bit() {
+    let mut n = Nets::new(
+        Spec::default()
+            .sig(SignalKind::Net, L4)
+            .sig(SignalKind::Net, L4)
+            .var(L1),
+    );
+    let k = n.slot_with(0, SlotFormat::Strength, ST);
+    n.units
+        .push(Unit::new(ResKind::Wire, ResMode::Strength, 4, 0, 0).taps(&[(k, 0)]));
+    for b in 0..4 {
+        let o = n.slot_with(1, SlotFormat::Strength, ST);
+        n.slots[o as usize].bits = Some((b, b + 1));
+        n.units
+            .push(Unit::new(ResKind::Wire, ResMode::Strength, 1, 1, b).taps(&[(o, b)]));
+        let kind = GateKind::Mos {
+            ctl_high: true,
+            resistive: false,
+        };
+        // ゲートの番号とビットの順を逆にする。
+        let mut pins = vec![out(1, o), input(0, true), input(2, false)];
+        pins[0].bit = b;
+        pins[1].bit = 3 - b;
+        n.gates.push((kind, pins, None));
+    }
+    let mut s = sim(&n, vec![]);
+    s.test_init();
+    let mut cx = s.test_cx();
+    let k = DrvSlotId::new(k as usize);
+    let mut drive = |b, v| {
+        drive_slot_strength(&mut cx, k, b, v).unwrap();
+        std::iter::from_fn(|| cx.sched.pop_active()).collect::<Vec<_>>()
+    };
+    assert_eq!(drive(1, SVal::ST1), [gate(2)]); // 4 値の変化
+    assert_eq!(drive(1, SVal::PU1), [gate(2)]); // 強度だけ
+    assert_eq!(drive(1, SVal::PU1), []);
+    assert_eq!(drive(3, SVal::PU0), [gate(0)]);
+}
+
+/// 起こすゲートの数は、ベクタの読み手の数に依らない (TC79 の常時の版。時間は `svsim-cli` の `perf`)。
+#[test]
+fn one_bit_wakes_one_reader_in_a_wide_vector() {
+    for n_bits in [512, 2048] {
+        let ty = VType::int(n_bits, false, true);
+        let mut n = Nets::new(Spec::default().var(ty).sig(SignalKind::Net, ty));
+        for b in 0..n_bits {
+            let mut y = input(1, false);
+            (y.bit, y.out) = (b, Some(GateOut::Direct));
+            let mut x = input(0, false);
+            x.bit = b;
+            n.gates
+                .push((GateKind::Buf { inv: true }, vec![y, x], None));
+        }
+        let mut s = sim(&n, vec![]);
+        s.test_init();
+        let mut cx = s.test_cx();
+        for b in [0, 63, 64, n_bits - 1] {
+            put(&mut cx, 0, b, 1, 1, 0);
+            let woken: Vec<_> = std::iter::from_fn(|| cx.sched.pop_active()).collect();
+            assert_eq!(woken, [gate(b as usize)]);
+        }
+    }
+}

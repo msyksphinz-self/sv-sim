@@ -30,10 +30,10 @@
 //!   は、枠の形によらずゲートの強度と同じ (電源の端子の判定が枠の強度を見るため)。MOS/cmos は駆動強度を指定できず
 //!   (§28.7)、出力の強度はデータで決まるので、どちらの欄も**既定の `(strong0, strong1)`** を規約にする。§28.13、
 //!   §28.14 で supply は strong 以下に下がるため、これは出力の強さの上限でもある (反対の側が supply にならない)。
-//!   `gate_sens`・`gate_strength_sens` は端子から作った表と同じ。
+//!   `gate_sens`・`gate_strength_sens` は、端子の (信号, ビット) から作った表と同じ (欠け・余分・並び順。M2-T11c)。
 //! - 網: 節点は `(unit, bit)` の昇順で重複なし、単位の `comp` がその網で、網に入った単位の全ビットが節点。
 //!   スイッチの端子は網の節点の範囲か電源 ([`SwitchTerm::Rail`]) で、両端とも電源のものは無い。制御は `tranif`
-//!   だけ。`comp_sens` は制御から作った表と同じ。
+//!   だけ。`comp_sens` は、制御の (信号, ビット) から作った表と同じ。
 //! - 電源の端子: 単位が `supply0`/`supply1`・`comp: None`・ビットが単位の幅の中で、値が `Su0`/`Su1` に確定する
 //!   (反対の側の強度が supply の枠のタップが無く、メンバの信号が `Overridable` でない。plan §4.9.4)。
 //!
@@ -89,8 +89,8 @@ use crate::ir::{
     SignalKind, SlotEntry, Terminator,
 };
 use crate::net::{
-    CsrTable, GateKind, GateOut, ResKind, ResMode, SigSeg, SlotFormat, StoreKind, SwitchKind,
-    SwitchTerm, UnitTap, overlapping_segs,
+    BitSensTable, GateKind, GateOut, ResKind, ResMode, SigSeg, SlotFormat, StoreKind, SwitchKind,
+    SwitchTerm, UnitTap, overlapping_segs, sens_pos,
 };
 use crate::vtype::VType;
 
@@ -609,17 +609,23 @@ impl Verifier<'_> {
     // ネットの表
     // -----------------------------------------------------------------------------------------
 
-    /// CSR の表の形 (`starts` が空か長さ = 信号の数 + 1、単調、最後 = `items` の長さ、各列が昇順) と、
-    /// 作り直した表との一致を確かめる。
-    fn check_csr<V: Copy + Ord + Idx>(
+    /// 感度の表の形 (`starts` が空か長さ = 信号の数 + 1、0 から単調に `items` の長さまで、`at` と `items` の長さが
+    /// 同じ、各列が `(位置, 読み手)` の昇順で重複なし) と、端子・制御から作り直した組 `want` との一致を確かめる。
+    ///
+    /// 組が 1 つでも欠けると、その読み手は変化しても起きず、黙って誤った結果になるので、必ず全部を比べる。
+    fn check_bit_sens<V: Copy + Ord + Idx>(
         &mut self,
         name: &str,
-        t: &CsrTable<SignalId, V>,
+        t: &BitSensTable<V>,
         n_vals: usize,
-        lists: &[Vec<V>],
+        mut want: Vec<(SignalId, u64, V)>,
     ) {
         use VerifyErrorKind::{NetTable as N, OutOfRange as R};
         let n_sig = self.d.signals.len();
+        if t.at.len() != t.items.len() {
+            self.derr(N, format!("{name}: bit positions do not match the items"));
+            return;
+        }
         if t.starts.is_empty() {
             if !t.items.is_empty() {
                 self.derr(N, format!("{name}: items without starts"));
@@ -635,12 +641,23 @@ impl Verifier<'_> {
         if t.items.iter().any(|v| v.index() >= n_vals) {
             self.derr(R, format!("{name}: item out of range"));
         }
-        for (i, want) in lists.iter().enumerate() {
-            let got = t.get(SignalId::new(i));
-            if got.windows(2).any(|w| w[0] >= w[1]) {
-                self.derr(N, format!("{name}: list of signal{i} not sorted"));
+        want.sort_unstable();
+        want.dedup();
+        let mut rest = &want[..];
+        for sig in self.d.signals.indices() {
+            let i = sig.as_u32();
+            let n = rest.partition_point(|e| e.0 <= sig);
+            let (want, next) = rest.split_at(n);
+            rest = next;
+            let l = t.get(sig);
+            let got = || l.at.iter().copied().zip(l.items.iter().copied());
+            if !got().is_sorted_by(|a, b| a < b) {
+                self.derr(
+                    N,
+                    format!("{name}: list of signal{i} not sorted by (bit, reader)"),
+                );
             }
-            if got != want.as_slice() {
+            if !got().eq(want.iter().map(|e| (e.1, e.2))) {
                 self.derr(
                     N,
                     format!("{name}: list of signal{i} differs from the pins/switches"),
@@ -1149,8 +1166,9 @@ impl Verifier<'_> {
 
         // ---- ゲート ----
         let mut pin_ranges = Vec::new();
-        let mut sens: Vec<Vec<GateId>> = vec![Vec::new(); n_sig];
-        let mut ssens: Vec<Vec<GateId>> = vec![Vec::new(); n_sig];
+        // (信号, 位置, ゲート) の組。範囲外の信号・ビットの端子は別の誤りにする。
+        let mut sens: Vec<(SignalId, u64, GateId)> = Vec::new();
+        let mut ssens: Vec<(SignalId, u64, GateId)> = Vec::new();
         for (gid, g) in n.gates.iter_enumerated() {
             let gi = gid.as_u32();
             if g.inst.index() >= d.insts.len() {
@@ -1225,13 +1243,10 @@ impl Verifier<'_> {
                 }
                 match p.out {
                     None => {
-                        if let Some(l) = sens.get_mut(p.sig.index()) {
-                            l.push(gid);
-                        }
-                        if p.reads_strength
-                            && let Some(l) = ssens.get_mut(p.sig.index())
-                        {
-                            l.push(gid);
+                        let e = (p.sig, sens_pos(p.elem, p.bit), gid);
+                        sens.push(e);
+                        if p.reads_strength {
+                            ssens.push(e);
                         }
                     }
                     Some(GateOut::Direct) => {
@@ -1338,22 +1353,18 @@ impl Verifier<'_> {
         if !disjoint(pin_ranges) {
             self.derr(N, "pin ranges of different gates overlap");
         }
-        for l in sens.iter_mut().chain(ssens.iter_mut()) {
-            l.sort_unstable();
-            l.dedup();
-        }
-        self.check_csr("gate_sens", &n.gate_sens, n.gates.len(), &sens);
-        self.check_csr(
+        self.check_bit_sens("gate_sens", &n.gate_sens, n.gates.len(), sens);
+        self.check_bit_sens(
             "gate_strength_sens",
             &n.gate_strength_sens,
             n.gates.len(),
-            &ssens,
+            ssens,
         );
 
         // ---- スイッチ網 ----
         let mut node_ranges = Vec::new();
         let mut sw_ranges = Vec::new();
-        let mut csens: Vec<Vec<CompId>> = vec![Vec::new(); n_sig];
+        let mut csens: Vec<(SignalId, u64, CompId)> = Vec::new();
         let mut node_count: Vec<u64> = vec![0; n.units.len()];
         for (cid, c) in n.comps.iter_enumerated() {
             let ci = cid.as_u32();
@@ -1433,7 +1444,7 @@ impl Verifier<'_> {
                                     format!("comp{ci} switch {k}: control is a driver slot signal"),
                                 );
                             }
-                            csens[ctl.sig.index()].push(cid);
+                            csens.push((ctl.sig, sens_pos(ctl.elem, ctl.bit), cid));
                         }
                     },
                     _ => self.derr(
@@ -1461,11 +1472,7 @@ impl Verifier<'_> {
                 );
             }
         }
-        for l in csens.iter_mut() {
-            l.sort_unstable();
-            l.dedup();
-        }
-        self.check_csr("comp_sens", &n.comp_sens, n.comps.len(), &csens);
+        self.check_bit_sens("comp_sens", &n.comp_sens, n.comps.len(), csens);
         self.check_plane_overlap();
     }
 

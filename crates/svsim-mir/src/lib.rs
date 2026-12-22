@@ -43,9 +43,9 @@ pub use layout::{
     FrameClasses, FrameLayout, LayoutError,
 };
 pub use net::{
-    CompNode, Component, CsrTable, DelaySpec, DriveTable, DriverSlot, GateInfo, GateKind, GateOut,
-    GatePin, NetKind, NetSigInfo, NetTable, NetUnit, ResKind, ResMode, SigSeg, SlotFormat,
-    StoreKind, SwitchCtl, SwitchInfo, SwitchKind, SwitchTerm, UnitMember, UnitTap,
+    BitSens, BitSensTable, CompNode, Component, DelaySpec, DriveTable, DriverSlot, GateInfo,
+    GateKind, GateOut, GatePin, NetKind, NetSigInfo, NetTable, NetUnit, ResKind, ResMode, SigSeg,
+    SlotFormat, StoreKind, SwitchCtl, SwitchInfo, SwitchKind, SwitchTerm, UnitMember, UnitTap,
 };
 pub use print::print_design;
 pub use systask::{

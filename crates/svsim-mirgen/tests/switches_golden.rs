@@ -5,6 +5,7 @@ mod design_util;
 
 use design_util::*;
 use svsim_common::diag::Severity;
+use svsim_mir::net::sens_pos;
 use svsim_mir::{CompId, SignalKind, SwitchTerm, UnitId};
 
 /// 単位のビットを、最初のメンバの名前で書く。
@@ -27,7 +28,8 @@ fn nets(g: &Gen) -> Vec<String> {
     g.assert_verified();
     let d = g.d();
     let t = &d.nets;
-    let comp = |c: CompId| {
+    let comp = |comp: CompId| {
+        let c = comp;
         let nodes = t.comp_nodes_of(c);
         let names: Vec<String> = nodes.iter().map(|n| bit_name(g, n.unit, n.bit)).collect();
         let term = |x: SwitchTerm| match x {
@@ -36,11 +38,9 @@ fn nets(g: &Gen) -> Vec<String> {
         };
         let sws = t.comp_switches(c).iter().map(|s| {
             let ctl = s.ctl.map_or(String::new(), |c| {
-                assert!(t.comp_sens.get(c.sig).iter().any(|&x| {
-                    t.comp_switches(x)
-                        .iter()
-                        .any(|w| w.ctl.is_some_and(|w| w.sig == c.sig))
-                }));
+                let at = sens_pos(c.elem, c.bit);
+                let hit = t.comp_sens.get(c.sig).overlapping(at, at + 1);
+                assert!(hit.items.contains(&comp));
                 let i = &d.signals[c.sig];
                 match i.kind {
                     SignalKind::Hidden if g.s(i.name).starts_with("$gate") => ",?".to_owned(),

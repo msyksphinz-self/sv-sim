@@ -267,16 +267,23 @@ impl Nets {
             });
         }
         let n = d.signals.len();
-        let mut gs: Vec<Vec<GateId>> = vec![vec![]; n];
-        let mut gss = gs.clone();
+        let (mut gs, mut gss) = (vec![], vec![]);
         for (gi, (kind, pins, delay)) in self.gates.iter().enumerate() {
             let p0 = t.gate_pins.len() as u32;
             for p in pins {
                 if p.out.is_none() {
-                    gs[p.sig.index()].push(GateId::new(gi));
+                    gs.push((
+                        p.sig,
+                        svsim_mir::net::sens_pos(p.elem, p.bit),
+                        GateId::new(gi),
+                    ));
                 }
                 if p.reads_strength {
-                    gss[p.sig.index()].push(GateId::new(gi));
+                    gss.push((
+                        p.sig,
+                        svsim_mir::net::sens_pos(p.elem, p.bit),
+                        GateId::new(gi),
+                    ));
                 }
             }
             t.gate_pins.extend(pins);
@@ -294,7 +301,7 @@ impl Nets {
                 span,
             });
         }
-        let mut cs: Vec<Vec<CompId>> = vec![vec![]; n];
+        let mut cs = vec![];
         for (ci, sws) in self.comps.iter().enumerate() {
             let n0 = t.comp_nodes.len() as u32;
             for (ui, u) in self.units.iter().enumerate() {
@@ -308,7 +315,11 @@ impl Nets {
             let s0 = t.switches.len() as u32;
             for &(kind, a, b, ctl) in sws {
                 if let Some(c) = ctl {
-                    cs[c.sig.index()].push(CompId::new(ci));
+                    cs.push((
+                        c.sig,
+                        svsim_mir::net::sens_pos(c.elem, c.bit),
+                        CompId::new(ci),
+                    ));
                 }
                 t.switches.push(SwitchInfo {
                     kind,
@@ -324,9 +335,9 @@ impl Nets {
                 switches: s0..t.switches.len() as u32,
             });
         }
-        t.gate_sens = CsrTable::from_lists(&gs.into_iter().collect());
-        t.gate_strength_sens = CsrTable::from_lists(&gss.into_iter().collect());
-        t.comp_sens = CsrTable::from_lists(&cs.into_iter().collect());
+        t.gate_sens = BitSensTable::from_entries(n, gs);
+        t.gate_strength_sens = BitSensTable::from_entries(n, gss);
+        t.comp_sens = BitSensTable::from_entries(n, cs);
         d.nets = t;
         for site in &self.forces {
             for &(sig, ..) in site {
