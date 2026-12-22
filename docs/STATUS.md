@@ -118,10 +118,10 @@
 | M2-T14b-1 レビュー | `inout`・ゲート・force のコードレビュー | code-reviewer | done |
 | M2-T16a | `%v` の書式化、遅延の選択、`inout` の既定値の検査 | implementer | done |
 | M2-T14b-2 | mirgen のスイッチ網の構築。T11b と T14b-1 の後 | implementer | done |
-| M2-T14b-2 レビュー | スイッチ網の構築のコードレビュー | code-reviewer | doing |
+| M2-T14b-2 レビュー | スイッチ網の構築のコードレビュー | code-reviewer | done |
 | M2-T14b-1-fix | レビューの minor: force の印付けの二次 (単位ごとに 1 回)、連結の中の暗黙のネット (§6.10)、乱数の照合をテストに、スカラへのビット選択の誤り (§11.5.1) | implementer | doing |
 | M2-T14a-slot レビュー | T14a-fix・T12-fix・T14a-slot のコードレビュー | code-reviewer | done |
-| M2-T11c | gate_sens・gate_strength_sens を (信号, ビット範囲) 単位にする (性能)。T14b-2 と T11b-fix の後、**M2a の受け入れの前** | implementer | todo |
+| M2-T11c | gate_sens・gate_strength_sens を (信号, ビット範囲) 単位にする (性能)。T14b-2 と T11b-fix の後、**M2a の受け入れの前** | implementer | doing |
 | M2-T20b | VCS 確認集に V-122〜V-131 を足す | test-planner | done |
 | M2-T20 | M2 の VCS 確認用テスト集 (波3) — 153 項目、Icarus で構文確認済み | implementer | done |
 | M2-T7 | M2a の設計集 21 本 (波2、別個体) — 16 本の Icarus の期待出力を取り込み済み | implementer | done |
@@ -354,6 +354,7 @@
 | 2026-12-22 | M2-T14b-2 | 取り込み。双方向スイッチが Verilog から動く。乱数の Verilog 65 万照合で参照モデルと不一致 0、予想 (Icarus の前に書いた pred) と 21 本全行一致。**設計集 87 本の `svsim_pending` が 0 になった** (Icarus と一致 59、既知の差 28)。CMOS インバータ 1 万段 0.31 秒、SRAM 64×64 0.86 秒。ivtest AsExpected 1277 / Unexpected 110 / Undetermined 382、sv-tests 210 / 0 / 818。ivtest の M2a 部分集合は 175/272 (64.3%)。残りの主な理由: インスタンス・ゲートの配列 30 (M2b)、specify・SDF (対象外) 約 25、INFLOOP 9、V-123 の Icarus 独自の受け入れ 11、`$countdrivers` 5、定数でない遅延 6、遅延付き tranif 3 → 受け入れ基準の 70% は、対象外を除いた分母で test-runner が判定する。**要確認**: `wire vdd=1; wire gnd=0;` で電源を書いた CMOS の鎖は、強さが同じ衝突で x が自分を保ち、2 段以上で x のまま (§4.9.1 の定義どおり。`supply` なら動く)。V-132 として VCS で確かめる。pr1833024 (スカラへのビット選択を誤りにしていない、§11.5.1) は T14b-1-fix で直す | マネージャ |
 | 2026-12-22 | M2-T20b・T19a | 取り込み。VCS 確認集に V-122〜V-132 と V-84/V-87/V-89/V-90 の追加分 (85 項目、計 437)、優先組だけを流す `VCSCHK_ONLY=first`。**`NOT_RUN_M2A` を廃止して M2a の実行を全部有効にした** (SV の `ce119b` だけ `NOT_RUN`)。sv-sim で全項目 `MATCH`。test-plan v1.1。**決定**: Q-11 T11c の合格は「大きさ 4 倍で、鎖は 8 倍以内、独立な網は 2 倍以内」(TC79)、Q-12 M2a の受け入れ時に `svsim_pending` は 0 本 (達成済み)、Q-13 VC-2 の範囲は V-132 まで | マネージャ |
 | 2026-12-22 | M2-T11b-fix | 取り込み。承認案からの変更 2 つを承認: (1) 先頭に入れる網も、再実行が 64 の倍数のときは末尾 (常に先頭だと、発振を止めるはずの他のプロセスが動けない)、(2) 総当たりの作業量は 1/8 に割り引く (割らないと発振しない網を誤って止めうる)。レビューの例は 23.3 → 0.75 秒。counter の命令数は +0.019%。**既知**: 片側 3 段の `not` で組んだラッチは、両側が同じ値から保持に入ると、スイッチが無くても `fifo` で RT0002 (同時に動く 0 遅延のゲートの既存の性質。本来の競合) | マネージャ |
+| 2026-12-22 | M2-T14b-2・T16a のレビュー | 承認 (blocker 0、major 0、minor 1、nit 2)。独立に書いた Python の模型と 1 万設計、参照モデルとゲート・MOS 入りで 9.2 万設計 (約 303 万回)、不一致 0。minor (スカラの網 N 個の制御が 1 本のベクタだと 1 ビットの変化で全部の網を解き直す) は T11c に入れる。nit とゲート・MOS 入りの乱数の照合は T14b-1-fix へ | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |
