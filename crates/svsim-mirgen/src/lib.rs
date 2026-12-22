@@ -11,6 +11,7 @@ pub mod event;
 pub mod expr;
 pub mod init;
 pub mod layout;
+pub mod nets;
 pub mod ports;
 pub mod sens;
 pub mod slots;

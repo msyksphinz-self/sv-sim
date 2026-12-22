@@ -37,6 +37,7 @@ use svsim_sema::typeck::{
 use crate::body::{DeclPlace, Lw, Src, emit_op};
 use crate::codes;
 use crate::init::intern_const;
+use crate::slots::DriveLeaf;
 
 /// 式の作業 1 個。
 #[derive(Clone, Copy, Debug)]
@@ -933,6 +934,24 @@ pub enum StoreKind {
     Blocking,
     /// ノンブロッキング (`ScheduleNba`)。代入内遅延の値。
     Nba(Option<Operand>),
+    /// 遅延付きの連続代入 (`DriveDelayed`。§10.3.3)。`[rise, fall, turnoff]`。
+    Drive([Option<Operand>; 3]),
+}
+
+/// 連続代入・ポート接続の左辺値 `lv` の書き込み先を、駆動の位置の局所番号に付け替える (局所番号の規則 (5)、
+/// M2 plan.md §4.3)。配列の要素の選択は外す (要素の位置は `SlotEntry.off` が指す)。
+pub fn to_drive(lw: &mut Lw<'_, '_>, mut lv: LValue, drives: &[DriveLeaf]) -> LValue {
+    for ((p, t), d) in lv.parts.iter_mut().zip(drives) {
+        match (*d, &mut *p) {
+            (DriveLeaf::Slot(slot), Place::Sig(s)) => {
+                s.slot = slot;
+                s.sel.elem = None;
+            }
+            (DriveLeaf::Discard, _) => *p = Place::Temp(lw.temp(*t)),
+            _ => {}
+        }
+    }
+    lv
 }
 
 /// `lv = v` (`v` の型は `lv.ty` と同じ形)。連結の左辺は下位から順に部分を切り出して書く (§11.4.12)。
@@ -969,6 +988,11 @@ pub fn store(lw: &mut Lw<'_, '_>, lv: &LValue, v: Operand, kind: StoreKind) {
 fn store_one(lw: &mut Lw<'_, '_>, p: Place, v: Operand, ty: VType, kind: StoreKind) {
     match (p, kind) {
         (Place::Sig(s), StoreKind::Nba(delay)) => lw.b.push(Inst::ScheduleNba {
+            dst: s,
+            src: v,
+            delay,
+        }),
+        (Place::Sig(s), StoreKind::Drive(delay)) => lw.b.push(Inst::DriveDelayed {
             dst: s,
             src: v,
             delay,

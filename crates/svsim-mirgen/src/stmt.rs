@@ -22,13 +22,17 @@
 
 use svsim_common::Idx;
 use svsim_mir::{Inst, MirScopeId, Operand, Terminator, VType};
-use svsim_sema::hir::{CaseKind, DeclId, ExprId, StmtId, StmtKind, SubrId, Timing};
+use svsim_sema::hir::{
+    CaseKind, ContAssign, DeclId, ExprId, HirDelay, StmtId, StmtKind, SubrId, Timing,
+};
 
 use crate::body::{Lw, Src, reserve_fork_child, stmt_scope};
 use crate::expr::{
-    StoreKind, U32_2, coerce, expr, int_const, lv_read, lvalue, pin, store, to_temp, truth, ty_of,
+    StoreKind, U32_2, coerce, expr, int_const, lv_read, lvalue, pin, store, to_drive, to_temp,
+    truth, ty_of,
 };
 use crate::ports::PortConnSource;
+use crate::slots::DriveLeaf;
 
 /// 文の作業 1 個。
 #[derive(Clone, Copy, Debug)]
@@ -485,13 +489,48 @@ fn lhs_effects(src: Src<'_>, l: svsim_sema::typeck::TExprId) -> bool {
     src.typed.texprs[l].effects
 }
 
-/// 連続代入の本体 (§10.3): 右辺を評価して書く (終端の `WaitStatic` は呼び出し側)。
-pub fn cont_assign(lw: &mut Lw<'_, '_>, lhs: ExprId, rhs: ExprId) {
-    assign(lw, lhs, rhs, false, None);
+/// 連続代入の本体 (§10.3): 右辺を評価して駆動の位置に書く (終端の `WaitStatic` は呼び出し側)。`drives` は左辺値の
+/// 葉ごとの書き方 (局所番号の規則 (5))。
+pub fn cont_assign(lw: &mut Lw<'_, '_>, ca: &ContAssign, drives: &[DriveLeaf]) {
+    let src = lw.src;
+    let (Some(l), Some(r)) = (src.typed.root(ca.lhs), src.typed.root(ca.rhs)) else {
+        return;
+    };
+    let lt = ty_of(src, l);
+    let rt = ty_of(src, r);
+    let v = expr(lw, src, r);
+    // 後で評価する左辺の添字・遅延に副作用があれば、右辺の読み出しをその前の値に固定する。
+    let eff = lhs_effects(src, l)
+        || ca.delay.is_some_and(|d| {
+            [Some(d.rise), d.fall, d.turnoff]
+                .into_iter()
+                .flatten()
+                .any(|e| src.typed.root(e).is_some_and(|e| lhs_effects(src, e)))
+        });
+    let v = if eff { pin(lw, v, rt) } else { v };
+    let lv = lvalue(lw, src, l);
+    let lv = to_drive(lw, lv, drives);
+    let v = coerce(lw, v, rt, lt);
+    let kind = drive_kind(lw, ca.delay.as_ref());
+    store(lw, &lv, v, kind);
 }
 
-/// ネット宣言の代入 `wire w = e;` の本体 (§10.3.1)。
-pub fn net_decl_assign(lw: &mut Lw<'_, '_>, decl: DeclId) {
+/// 連続代入の遅延 (§10.3.3) を、右辺を評価したこの時点の値で評価する。
+fn drive_kind(lw: &mut Lw<'_, '_>, delay: Option<&HirDelay>) -> StoreKind {
+    let Some(d) = delay else {
+        return StoreKind::Blocking;
+    };
+    let src = lw.src;
+    StoreKind::Drive([Some(d.rise), d.fall, d.turnoff].map(|e| {
+        let e = src.typed.root(e?)?;
+        let v = expr(lw, src, e);
+        Some(pin(lw, v, ty_of(src, e)))
+    }))
+}
+
+/// ネット宣言の代入 `wire w = e;` の本体 (§10.3.1)。`slot` は駆動の位置。宣言の遅延は
+/// ネットの遅延として単位に付く (M2 plan.md §4.11。`NetDeclAttrs::delay`)。
+pub fn net_decl_assign(lw: &mut Lw<'_, '_>, decl: DeclId, drives: &[DriveLeaf]) {
     let src = lw.src;
     let Some(r) = src.m.decls[decl].init.and_then(|e| src.typed.root(e)) else {
         return;
@@ -502,16 +541,30 @@ pub fn net_decl_assign(lw: &mut Lw<'_, '_>, decl: DeclId) {
     let dt = src.typed.decl_type(decl).vtype;
     let v = expr(lw, src, r);
     let v = coerce(lw, v, ty_of(src, r), dt);
+    let lv = crate::expr::LValue {
+        parts: vec![(svsim_mir::Place::Sig(svsim_mir::SigPlace::whole(slot)), dt)],
+        ty: dt,
+    };
+    let lv = to_drive(lw, lv, drives);
+    store(lw, &lv, v, StoreKind::Blocking);
+}
+
+/// 変数宣言の初期化子の関数の本体 (§6.8、§5.5。`InitAction::Run`)。
+pub fn init_expr(lw: &mut Lw<'_, '_>, decl: DeclId) {
+    let src = lw.src;
+    let Some(r) = src.m.decls[decl].init.and_then(|e| src.typed.root(e)) else {
+        return;
+    };
+    let Some(crate::body::DeclPlace::Sig(slot)) = src.decl(decl) else {
+        return;
+    };
+    let v = expr(lw, src, r);
+    let v = coerce(lw, v, ty_of(src, r), src.typed.decl_type(decl).vtype);
     lw.b.push(Inst::Store {
         dst: svsim_mir::SigPlace::whole(slot),
         src: v,
         driver: None,
     });
-}
-
-/// 変数宣言の初期化子の関数の本体 (§6.8、§5.5。`InitAction::Run`)。
-pub fn init_expr(lw: &mut Lw<'_, '_>, decl: DeclId) {
-    net_decl_assign(lw, decl);
 }
 
 /// スコープ `scope` (サブルーチン自身か、その中のブロック) で宣言した automatic 変数の初期化子を
@@ -567,6 +620,7 @@ pub fn port_conn(
     pc: &PortConnSource,
     cm: &svsim_sema::hir::ModuleDef,
     csp: &svsim_elab::Specialization,
+    drives: &[DriveLeaf],
 ) {
     let psrc = lw.src;
     let csrc = Src {
@@ -602,6 +656,7 @@ pub fn port_conn(
                 ct = *t;
             }
             let plv = lvalue(lw, psrc, pr);
+            let plv = to_drive(lw, plv, drives);
             let v = coerce(lw, v, ct, plv.ty);
             store(lw, &plv, v, StoreKind::Blocking);
         }
@@ -609,6 +664,7 @@ pub fn port_conn(
             let v = expr(lw, psrc, pr);
             let vt = ty_of(psrc, pr);
             let Some(clv) = child_lv(lw) else { return };
+            let clv = to_drive(lw, clv, drives);
             let v = coerce(lw, v, vt, clv.ty);
             store(lw, &clv, v, StoreKind::Blocking);
         }

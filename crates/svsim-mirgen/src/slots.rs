@@ -15,6 +15,11 @@
 //!    子のポートの式に現れる子の宣言を、親の特殊化の局所番号として子のインスタンスの定義順
 //!    (`ModuleDef::instances` の順) × ポートの順 × 式の中の出現順に 1 つずつ振る
 //!    ([`SlotOrigin::Port`])。インスタンスごとに子のインスタンスのその宣言の実体を写す。
+//! 5. **駆動の位置** (M2 plan.md §4.3 の規則 (5)、M2-T14a): 連続代入の左辺の葉、ネット宣言の代入、コラプス
+//!    しないポート接続の書き込み側の葉ごとに 1 つ ([`SlotOrigin::Drive`])。連続代入・ポート接続のプロセスの順
+//!    (ソースの順) × 葉の順。インスタンスごとに、そのドライバの枠の信号か、駆動するネット・変数そのもの (配列なら
+//!    `off` がその**要素**の先頭) を指す。読む側は規則 (1)〜(4) の番号のまま (解決した後の値を読む)。
+//!    何も書かない葉 (範囲外の選択) と、定数でない添字の配列の要素の葉には振らない ([`DriveLeaf`])。
 //!
 //! automatic な変数 (automatic のサブルーチンの引数・局所変数) は局所番号を持たない (フレームに置く。
 //! T14c)。パラメータと genvar は信号にしない。
@@ -31,6 +36,8 @@ use svsim_elab::{SpecId, TypedModule};
 use svsim_mir::{FuncId, InstTarget, LocalSigId, MirScopeId, ScopeRef, SigRef};
 use svsim_sema::hir::{DeclId, DeclKind, ExprId, Lifetime, ModuleDef, ModuleId, ScopeKind, SubrId};
 use svsim_sema::typeck::{SelectKind, TCallee, TExprId, TExprKind};
+
+use crate::nets::DriveSrc;
 
 /// 局所番号の出どころ。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -49,6 +56,49 @@ pub enum SlotOrigin {
         /// 子の宣言。
         decl: DeclId,
     },
+    /// 規則 (5): 駆動の位置 (構文と、左辺値の葉の番号)。
+    Drive(DriveSrc, u32),
+}
+
+/// 連続代入・ポート接続の左辺値の葉 1 個の書き方。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum DriveLeaf {
+    /// 規則 (5) の局所番号に書く (配列の要素の選択は付けない。要素は `SlotEntry.off` が指す)。
+    Slot(LocalSigId),
+    /// 何も書かない (範囲外か X の定数の添字。§7.4.6、§11.5.1)。
+    Discard,
+    /// 規則 (1)・(3)・(4) の局所番号のまま (定数でない添字の配列の要素、書けない形)。
+    Keep,
+}
+
+/// 左辺値の葉 (連結をほどいた順。elab の [`svsim_elab::Driver::leaf`] と同じ番号)。
+pub fn lvalue_leaves(typed: &TypedModule, root: TExprId) -> Vec<TExprId> {
+    let mut out = Vec::new();
+    let mut work = vec![root];
+    while let Some(e) = work.pop() {
+        match &typed.texprs[e].kind {
+            TExprKind::Concat(items) => work.extend(items.iter().rev().copied()),
+            _ => out.push(e),
+        }
+    }
+    out
+}
+
+/// 左辺値の葉 `e` の選択に、値の分かる定数でないもの (変数の添字、X の定数の部分選択) があるか。
+pub fn has_dynamic_select(typed: &TypedModule, mut e: TExprId) -> bool {
+    while let TExprKind::Select { base, sel } = &typed.texprs[e].kind {
+        match sel {
+            SelectKind::Elem { index }
+                if !matches!(typed.texprs[*index].kind, TExprKind::Const(_)) =>
+            {
+                return true;
+            }
+            SelectKind::BitsDyn { .. } => return true,
+            _ => {}
+        }
+        e = *base;
+    }
+    false
 }
 
 /// 階層参照の位置 1 個の MIR での表し方 (T14c が本体を作るときに使う)。

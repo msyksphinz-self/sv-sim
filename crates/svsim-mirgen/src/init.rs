@@ -1,7 +1,7 @@
 //! 時刻 0 の前の初期化 (plan.md §5.5、R-26、M1-T14b)。
 //!
 //! 1. 全信号の既定の初期値 ([`fill_of`]。§6.8 表 6-7、plan.md §5.3): 4 値の変数は X、ドライバの無い
-//!    ネットは Z、ドライバのあるネットは X (ドライバが時刻 0 に評価されるまで)、実数・イベント・2 値は 0
+//!    ネット (のビット) は Z、ドライバのあるビットは X (ドライバが時刻 0 に評価されるまで。[`crate::nets::net_init`])、実数・イベント・2 値は 0
 //!    (アリーナが 0 で始まるので何もしない)。
 //! 2. 変数宣言の初期化子 (`reg a = 1;`) をインスタンスの前順 × モジュールの中の宣言順に。定数に畳める
 //!    ものは `InitAction::Const` ([`fold_init`])、畳めないものは引数なしの合成関数を `InitAction::Run`
@@ -17,20 +17,16 @@ use svsim_sema::consteval::{ConstValue, eval_const};
 use svsim_sema::hir::ModuleDef;
 use svsim_sema::typeck::{ConvKind, NoHier, TExprId, TExprKind, TyCx, TyOptions};
 
-/// 信号の既定の初期値 (§5.5 手順 1)。何もしなくてよい (アリーナの 0 のまま) なら `None`。
-pub fn fill_of(kind: SignalKind, ty: VType, has_driver: bool) -> Option<InitFill> {
+/// 信号の既定の初期値 (§5.5 手順 1)。何もしなくてよい (アリーナの 0 のまま) なら `None`。ネットは
+/// ドライバの無いもの (Z)。ドライバのあるネットとドライバの枠の初期値は [`crate::nets`] が決める。
+pub fn fill_of(kind: SignalKind, ty: VType) -> Option<InitFill> {
     if !ty.is_four_state() {
         // 2 値は 0、実数は 0.0、イベントは世代 0 (アリーナは 0 で始まる)。
         return None;
     }
     match kind {
-        SignalKind::Net | SignalKind::Hidden if !has_driver => Some(InitFill::Z),
-        // ドライバの枠はプロセス・ゲートのドライバなら X (plan M2 §4.12。定数のドライバは M2-T14a)。
-        SignalKind::Net
-        | SignalKind::Hidden
-        | SignalKind::Var
-        | SignalKind::SubrStatic
-        | SignalKind::DriverSlot => Some(InitFill::X),
+        SignalKind::Net | SignalKind::Hidden => Some(InitFill::Z),
+        SignalKind::Var | SignalKind::SubrStatic | SignalKind::DriverSlot => Some(InitFill::X),
         SignalKind::Event => None,
     }
 }
@@ -166,16 +162,12 @@ mod tests {
     #[test]
     fn default_fill_6_8() {
         let u8 = VType::int(8, false, true);
-        assert_eq!(fill_of(SignalKind::Var, u8, false), Some(InitFill::X));
-        assert_eq!(
-            fill_of(SignalKind::SubrStatic, u8, false),
-            Some(InitFill::X)
-        );
-        assert_eq!(fill_of(SignalKind::Net, u8, false), Some(InitFill::Z));
-        assert_eq!(fill_of(SignalKind::Net, u8, true), Some(InitFill::X));
-        assert_eq!(fill_of(SignalKind::Var, VType::Real, false), None);
-        assert_eq!(fill_of(SignalKind::Event, VType::Event, false), None);
-        assert_eq!(fill_of(SignalKind::Var, VType::INT, false), None);
+        assert_eq!(fill_of(SignalKind::Var, u8), Some(InitFill::X));
+        assert_eq!(fill_of(SignalKind::SubrStatic, u8), Some(InitFill::X));
+        assert_eq!(fill_of(SignalKind::Net, u8), Some(InitFill::Z));
+        assert_eq!(fill_of(SignalKind::Var, VType::Real), None);
+        assert_eq!(fill_of(SignalKind::Event, VType::Event), None);
+        assert_eq!(fill_of(SignalKind::Var, VType::INT), None);
     }
 
     #[test]

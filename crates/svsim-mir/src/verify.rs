@@ -196,7 +196,7 @@ struct Verifier<'a> {
     /// 1 回だけ作る)。無いキーは相手が無い (インスタンスが無い特殊化、または表の範囲の誤り)。
     ref_specs: BTreeMap<(MirSpecId, u32), RefSpec>,
     /// 駆動の位置 (局所番号の規則 (5)) として使う (特殊化, 局所番号): `ContAssign`/`PortConn` の本体の
-    /// `Store` の `dst` と `DriveDelayed` の `dst` のうち、要素の選択を持たないもの (M2-T3a)。配列の信号なら
+    /// `Store` の `dst` と、`DriveDelayed` の `dst` (要素の選択を持たないもの) (M2-T3a、M2-T14a)。配列の信号なら
     /// 要素を指す (要素の型で見る)。
     drive_slots: BTreeSet<(MirSpecId, u32)>,
     /// (特殊化, 上書きの位置) → 値の型 (対象の幅の和。実数の対象 1 個なら `real`)。表の検査で作る。
@@ -211,10 +211,10 @@ fn collect_drive_slots(d: &MirDesign) -> BTreeSet<(MirSpecId, u32)> {
     let mut scan = |spec: MirSpecId, body: &Body, cont: bool| {
         for b in body.blocks.iter() {
             for i in &b.insts {
-                // 要素の選択を持つ M1 の形 (`assign m[1] = x;` の `Store s[c]`) は駆動の位置に数えない
-                // (M2-T14a が規則 (5) に移すまで、M1 の MIR を変えずに通すため)。
+                // 連続代入・ポート接続の `Store` の書き込み先は、すべて規則 (5) の駆動の位置 (M2-T14a)。要素の
+                // 選択を持つものもここに数えるので、`check_drive_store` が誤りにする。
                 match i {
-                    Inst::Store { dst, .. } if cont && dst.sel.elem.is_none() => {
+                    Inst::Store { dst, .. } if cont => {
                         out.insert((spec, dst.slot.as_u32()));
                     }
                     Inst::DriveDelayed { dst, .. } if dst.sel.elem.is_none() => {

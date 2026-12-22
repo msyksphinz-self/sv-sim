@@ -5,5 +5,3 @@ description = "net delays: wire #4 with a zero-delay driver (short pulse filtere
 known_diff = ["ICARUS:NET_DELAY", "V-100"]
 known_diff_reason = "Icarus 12 does not support net delays (elaboration stops with 'sorry: Net delays not supported'), so there is no Icarus reference. expected.svsim.txt is derived by hand from docs/milestones/M2/plan.md §4.11 (basis of each time in top.v). The nd changes at 45 and 55 depend on the provisional answer to V-100 (continuous-assign delay and net delay add up)"
 covers = ["m2a-req-12", "net-delay", "inertial-delay", "continuous-assign-delay", "monitor"]
-# sv-sim の M2a の実装 (M2-T8〜T16a) が入るまで実行できない (mirgen の一時的なガード UN0499)。
-svsim_pending = "M2a"

@@ -204,7 +204,7 @@ c53b | V-53 | COMPILE | ce53b  | ok (warning about %q)
 e54a | V-54 | CHK     | ce54   | (compile error)
 c54a | V-54 | COMPILE | ce54   | error
 e55a | V-55 | NOEXP   | ce55   | ?
-c55a | V-55 | COMPILE | ce55   | error
+c55a | V-55 | COMPILE | ce55   | ok
 e60a | V-60 | CHK     | ce60   | a5 5a
 c60a | V-60 | COMPILE | ce60   | ok
 e61a | V-61 | CHK     | ce61   | 010

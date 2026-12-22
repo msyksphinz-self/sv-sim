@@ -121,7 +121,11 @@ fn usage_errors_and_exit_codes() {
     write(p, "sy.v", "module top; wire endmodule\n");
     assert_eq!(svsim(p, &["run", "sy.v"]).status.code(), Some(1));
     // UN (未対応の機能) も 1
-    write(p, "un.v", "module top; wand w; endmodule\n");
+    write(
+        p,
+        "un.v",
+        "module top; wire w; nmos (w, 1'b1, 1'b1); endmodule\n",
+    );
     let o = svsim(p, &["run", "un.v"]);
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
     assert!(err(&o).contains("UN"), "{}", err(&o));

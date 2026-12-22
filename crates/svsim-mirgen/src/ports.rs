@@ -1,16 +1,16 @@
 //! ポートコラプスと `PortConn` の判定 (IEEE 1800-2023 §23.3.3、plan.md §5.6、R-22、M1-T14b)。
 //!
-//! # コラプスの条件 (plan.md §5.6)
-//! 親の側の式が**単純な名前** (選択・連結・階層名でない、親のモジュールの変数・ネット)、子のポートが
-//! **単純なポート** (宣言そのもの) で、次の全部を満たすとき、子のポートの局所番号が親の信号の実体を指す
-//! (`inst_slots` を共有し、別の信号を作らない)。子の名前は `SignalInfo.aliases` に残す。
-//! - 入力ポート: 子のポートの宣言がネット (親の側はネットでも変数でもよい)。
-//! - 出力ポート: 親の側がネット (子のポートはネットでも `output reg` の変数でもよい)。
-//! - 幅、2/4 値、実数の別、unpacked 配列の形 (宣言の範囲) が同じ。**符号は違ってよい** (各側の本体は
-//!   自分の宣言の型で読む。R-22)。
-//! - 同じ子のインスタンスで、同じ子の宣言を 2 つのポートでコラプスしない (2 つ目以降は接続にする)。
+//! # つなぎ方の決定 ([`decide`])
+//! 候補 ([`svsim_elab::PortLinkKind`]) は elab がドライバ表 v2 と一緒に作る (形が同じ単純な名前どうしの
+//! コラプス、両側がネットの左辺値の静的な別名、それ以外)。ここではそれを次のように使う。
+//! - 両側がネットのコラプス: 子のポートの局所番号が親の信号の実体を指す (`inst_slots` を共有し、別の信号を
+//!   作らない)。子の名前は `SignalInfo.aliases` に残す。**符号は違ってよい** (各側の本体は自分の宣言の型で
+//!   読む。R-22)。
+//! - 片側が変数のコラプス: ネットの側が解決単位の条件を満たさないときだけまとめ、満たせば連続代入にする
+//!   (M2 plan.md §4.5 の判定の順序、R-4。[`crate::nets::Judged::var_conns`])。
+//! - 静的な別名: 何も作らない。両側のビットは 1 つの複数メンバの解決単位になる ([`crate::nets`])。
 //!
-//! `inout` は M1 では扱わない (sema が `UN0211` 済み。接続を作らない)。
+//! `inout` の本体側の配線は M2-T14b (それまで `UN0499` で止める)。
 //!
 //! # コラプスしない接続 (plan.md §5.6)
 //! `ProcKind::PortConn` の連続代入 (親の特殊化のプロセス) にする。入力ポートは親 → 子、出力ポートは
@@ -21,7 +21,7 @@
 
 use std::collections::HashSet;
 
-use svsim_elab::{PortConn, PortInfo, Specialization, TypedModule};
+use svsim_elab::{PortConn, PortInfo, PortLink, PortLinkKind};
 use svsim_mir::{LocalSigId, VType};
 use svsim_sema::hir::{DeclId, DeclKind, ExprId, ExprKind, ModuleDef, PortDir};
 use svsim_sema::typeck::ConvKind;
@@ -40,66 +40,32 @@ pub enum PortAction {
     },
     /// `ProcKind::PortConn` の連続代入にする。
     Conn,
-    /// `inout` (M2)。何も作らない。
+    /// 静的な別名: 両側のビットが同じ解決単位のメンバになる。何も作らない。
+    Alias,
+    /// 接続できない (elab が診断済み) か、インスタンスの無い特殊化。何も作らない。
     Skip,
 }
 
-/// 2 つの宣言の型がコラプスできる形か (幅、2/4 値、実数の別、unpacked 配列の形が同じ。符号は無視。R-22)。
-pub fn same_storage_shape(
-    a: &svsim_sema::types::DeclType,
-    b: &svsim_sema::types::DeclType,
-) -> bool {
-    a.vtype.same_shape(b.vtype) && a.unpacked == b.unpacked
-}
-
-/// ポート接続 1 個の扱いを決める (§23.3.3、plan.md §5.6)。
+/// ポート接続 1 個の扱いを決める (§23.3.3、モジュールの doc)。
 ///
-/// `parent`/`parent_typed` は親のモジュールと特殊化の型、`child`/`child_spec` は子の側、`port` は子の
-/// ポート、`taken` は同じ子のインスタンスで既にコラプスした子の宣言。
-pub fn decide(
-    parent: &ModuleDef,
-    parent_typed: &TypedModule,
-    conn: &PortConn,
-    child: &ModuleDef,
-    child_spec: &Specialization,
-    port: &PortInfo,
-    taken: &HashSet<DeclId>,
-) -> PortAction {
-    if conn.dir == PortDir::Inout || port.dir == PortDir::Inout {
-        return PortAction::Skip;
-    }
-    let Some(e) = conn.expr else {
+/// `link` は elab のつなぎ方の候補、`var_conn` は変数を含むコラプスの候補を連続代入にするか (R-4)。
+pub fn decide(conn: &PortConn, link: Option<&PortLink>, var_conn: bool) -> PortAction {
+    if conn.expr.is_none() {
         return PortAction::Unconnected;
-    };
-    let ExprKind::Name(pd) = parent.exprs[e].kind else {
-        return PortAction::Conn;
-    };
-    let Some(cd) = port.decl else {
-        return PortAction::Conn;
-    };
-    if taken.contains(&cd) {
-        return PortAction::Conn;
     }
-    let pk = parent.decls[pd].kind;
-    let ck = child.decls[cd].kind;
-    let kinds_ok = match conn.dir {
-        PortDir::Input => {
-            matches!(pk, DeclKind::Var | DeclKind::Net(_)) && matches!(ck, DeclKind::Net(_))
-        }
-        PortDir::Output => {
-            matches!(pk, DeclKind::Net(_)) && matches!(ck, DeclKind::Var | DeclKind::Net(_))
-        }
-        PortDir::Inout => false,
-    };
-    if !kinds_ok {
-        return PortAction::Conn;
-    }
-    if !same_storage_shape(parent_typed.decl_type(pd), child_spec.typed.decl_type(cd)) {
-        return PortAction::Conn;
-    }
-    PortAction::Collapse {
-        parent_decl: pd,
-        child_decl: cd,
+    match link.map(|l| &l.kind) {
+        None => PortAction::Skip,
+        Some(PortLinkKind::Alias { .. }) => PortAction::Alias,
+        Some(PortLinkKind::Collapse { with_var: true, .. }) if var_conn => PortAction::Conn,
+        Some(&PortLinkKind::Collapse {
+            parent_decl,
+            child_decl,
+            ..
+        }) => PortAction::Collapse {
+            parent_decl,
+            child_decl,
+        },
+        Some(PortLinkKind::Conn) => PortAction::Conn,
     }
 }
 

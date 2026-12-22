@@ -1,0 +1,327 @@
+//! 解決単位を作る/作らないのゴールド (M2-TC40、M2 plan.md §4.2、CR-10) と、局所番号の規則 (5) (M2-TC41、
+//! §4.3)。TC40 の 8・10・11・14 (ゲート・`tran`・`force`) は M2-T14b。
+
+mod design_util;
+
+use design_util::*;
+use svsim_common::Idx;
+use svsim_mir::{InitAction, InstId, LocalSigId, ResKind, ResMode, SlotFormat, StoreKind};
+
+/// 単位・枠の要約: `種別 解き方 [信号[要素][先頭のビット +: 幅]] 枠:先頭のビット 遅延`。
+fn units(g: &Gen) -> Vec<String> {
+    let d = g.d();
+    let n = &d.nets;
+    n.units
+        .iter()
+        .map(|u| {
+            let mode = match u.mode {
+                ResMode::Res4 { s } => format!("Res4({s:?})"),
+                ResMode::Strength => "Strength".to_owned(),
+            };
+            assert_eq!(u.mode == ResMode::Strength, u.strength_off.is_some());
+            let ms: Vec<String> = n.members[u.members.start as usize..u.members.end as usize]
+                .iter()
+                .map(|m| {
+                    let e = m.elem.map(|e| format!("[{e}]")).unwrap_or_default();
+                    let name = g.s(d.signals[m.sig].name);
+                    format!("{name}{e}[{}+:{}]", m.bit_lo, u.width)
+                })
+                .collect();
+            let ts: Vec<String> = n.taps[u.taps.start as usize..u.taps.end as usize]
+                .iter()
+                .map(|t| {
+                    let c = n.slots[t.slot].constant.is_some();
+                    let k = if c { "c" } else { "d" };
+                    format!("{k}{}:{}", t.slot.as_u32(), t.slot_bit_lo)
+                })
+                .collect();
+            let dl = u
+                .delay
+                .map(|x| format!(" #({},{},{:?})", x.rise, x.fall, x.turnoff))
+                .unwrap_or_default();
+            let dc = u.decay.map(|x| format!(" decay={x}")).unwrap_or_default();
+            format!(
+                "{:?} {mode} {} <- {}{dl}{dc}",
+                u.kind,
+                ms.join(" "),
+                ts.join(" ")
+            )
+        })
+        .collect()
+}
+
+fn check(body: &str, want: &[&str]) -> Gen {
+    let g = gen_full(&format!(
+        "module top; reg a, b, c; reg [7:0] p, q; {body} endmodule\n"
+    ));
+    g.assert_verified();
+    let got = units(&g);
+    assert_eq!(got, want, "{body}");
+    g
+}
+
+/// TC40 の 1 (CR-10): M1 の設計集には単位も枠も無い。
+#[test]
+fn m1_designs_have_no_units() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/designs");
+    let mut n = 0;
+    for e in std::fs::read_dir(&root).unwrap() {
+        let p = e.unwrap().path();
+        let (dir, top) = (p.file_name().unwrap().to_string_lossy(), p.join("top.v"));
+        if dir.starts_with("m2a_") || !top.is_file() {
+            continue;
+        }
+        // 複数のファイルの設計・`include` のある設計は、ここでは飛ばす (design_designs.rs が検証する)。
+        let g = gen_src(&std::fs::read_to_string(top).unwrap());
+        if g.gen_.is_some() {
+            let t = &g.d().nets;
+            assert!(t.units.is_empty() && t.slots.is_empty(), "{dir}");
+            n += 1;
+        }
+    }
+    assert!(n >= 30, "{n}");
+}
+
+/// TC40 の 2・3 (§4.2、R-7): 1 つのドライバか、重ならないドライバだけなら直接書く。
+#[test]
+fn single_or_disjoint_drivers_are_direct() {
+    for body in [
+        "wire w; assign w = a;",
+        "wire [7:0] w; assign w[3:0] = p[3:0]; assign w[7:4] = q[3:0];",
+        "wand w; assign w = a;",
+        // 強度の既定 (strong0, strong1) を書いたもの、0 の遅延 (m-9)。
+        "wire w; assign (strong0, strong1) w = a;",
+        "wire #0 w; assign w = a;",
+    ] {
+        let g = check(body, &[]);
+        assert!(g.d().nets.slots.is_empty(), "{body}");
+        assert_eq!(g.d().signals[g.sig("top", "w")].store, StoreKind::Plain);
+    }
+}
+
+/// TC40 の 4〜7・9 (§4.2 の条件 1〜4、§3.4)。
+#[test]
+fn units_by_condition() {
+    check(
+        "wire w; assign w = a; assign w = b;",
+        &["Wire Res4(Strong) w[0+:1] <- d0:0 d1:0"],
+    );
+    check(
+        "tri0 t; assign t = a;",
+        &["Tri0 Res4(Strong) t[0+:1] <- d0:0"],
+    );
+    check("supply0 s;", &["Supply0 Strength s[0+:1] <- "]);
+    check(
+        "wire w; assign (weak0, weak1) w = a;",
+        &["Wire Res4(Weak) w[0+:1] <- d0:0"],
+    );
+    check(
+        "wire #3 w; assign w = a;",
+        &["Wire Res4(Strong) w[0+:1] <- d0:0 #(3,3,None)"],
+    );
+    // 強度の違うドライバ、0 側と 1 側の違う強度、弱い tri1、遅延のある tri0 は強度で解く (§3.4)。
+    check(
+        "wire w; assign (weak0, weak1) w = a; assign w = b;",
+        &["Wire Strength w[0+:1] <- d0:0 d1:0"],
+    );
+    check(
+        "wire w; assign (strong0, highz1) w = a;",
+        &["Wire Strength w[0+:1] <- d0:0"],
+    );
+    check(
+        "tri1 t; assign (weak0, weak1) t = a;",
+        &["Tri1 Strength t[0+:1] <- d0:0"],
+    );
+    check(
+        "tri0 #(1,2) t; assign t = a;",
+        &["Tri0 Strength t[0+:1] <- d0:0 #(1,2,None)"],
+    );
+}
+
+/// §6.6.4、§28.16.2: `trireg` の 3 番目の遅延は減衰時間、電荷強度の既定は medium。
+#[test]
+fn trireg_charge_and_decay() {
+    check(
+        "trireg (small) #(1,2,30) t; assign t = a; trireg u;",
+        &[
+            "Trireg { charge: Small } Strength t[0+:1] <- d0:0 #(1,2,None) decay=30",
+            "Trireg { charge: Medium } Strength u[0+:1] <- ",
+        ],
+    );
+}
+
+/// TC40 の 12: ビットごとに必要な所だけ。1 つのドライバの触る範囲は一緒に枠へ移る (R-7 (c))。
+#[test]
+fn only_the_contended_bits() {
+    let g = check(
+        "wire [1023:0] n; assign n[1023] = a; assign n[1023] = b; assign n[7:0] = p;",
+        &["Wire Res4(Strong) n[1023+:1] <- d0:1023 d1:1023"],
+    );
+    let (d, n) = (g.d(), g.sig("top", "n"));
+    assert_eq!(d.nets.sig_segs.len(), 1);
+    // 初期値 (§4.12 の 1): 直接書くビットは X、ほかは Z。
+    assert!(
+        d.init
+            .iter()
+            .any(|i| matches!(i, InitAction::Const { sig, .. } if *sig == n))
+    );
+    check(
+        "wire [7:0] w; assign w[5:0] = p[5:0]; assign w[7:4] = q[3:0];",
+        &[
+            "Wire Res4(Strong) w[0+:4] <- d0:0",
+            "Wire Res4(Strong) w[4+:2] <- d0:4 d1:4",
+            "Wire Res4(Strong) w[6+:2] <- d1:6",
+        ],
+    );
+}
+
+/// TC40 の 13: 配列は要素ごと。枠は要素 1 個の大きさで、規則 (5) の `SlotEntry.off` は書く要素の先頭を指す。
+#[test]
+fn array_element_units() {
+    let g = check(
+        "wire [7:0] m [0:15]; assign m[5] = p; assign m[5] = q; assign m[9] = p;",
+        &["Wire Res4(Strong) m[5][0+:8] <- d0:0 d1:0"],
+    );
+    let d = g.d();
+    let m = g.sig("top", "m");
+    for s in d.nets.slots.iter() {
+        let x = &d.signals[s.sig];
+        assert_eq!((s.target, s.elem), (m, Some(5)));
+        assert_eq!((x.ty, x.storage.array.is_none()), (d.signals[m].ty, true));
+    }
+    let ds: Vec<_> = drive_entries(&g, "top");
+    assert_eq!(ds.len(), 3);
+    assert_eq!(ds[0].sig, d.nets.slots.iter().next().unwrap().sig);
+    // m[9] は直接。要素 9 の先頭。
+    let base = d.signals[m].storage.off;
+    let step = d.signals[m].ty.storage_words();
+    assert_eq!((ds[2].sig, ds[2].off.0), (m, base.0 + 9 * step));
+}
+
+/// インスタンスの規則 (5) の局所番号の実体。
+fn drive_entries(g: &Gen, hier: &str) -> Vec<svsim_mir::SlotEntry> {
+    let i: InstId = g.inst(hier);
+    let map = &g.g().maps[g.d().insts[i].spec];
+    map.slots
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| matches!(o, svsim_mirgen::slots::SlotOrigin::Drive(..)))
+        .map(|(k, _)| g.d().slot(i, LocalSigId::new(k)))
+        .collect()
+}
+
+/// TC40 の 15 (§4.6): `pullup` は強度の面を持つ定数の枠。
+#[test]
+fn pullup_is_a_constant_slot() {
+    let g = check(
+        "wire w; pullup (w); assign w = a;",
+        &["Wire Strength w[0+:1] <- c0:0 d1:0"],
+    );
+    let s = g.d().nets.slots.iter().next().unwrap();
+    assert_eq!(s.format, SlotFormat::Strength);
+    assert!(s.strength_off.is_some());
+}
+
+/// 配列の全要素が要る種別 (`tri1`) は要素ごとに単位を作る。
+#[test]
+fn array_of_tri1_expands() {
+    let g = check(
+        "tri1 [1:0] m [0:3]; assign m[2] = p[1:0];",
+        &[
+            "Tri1 Res4(Strong) m[2][0+:2] <- d0:0",
+            "Tri1 Res4(Strong) m[0][0+:2] <- ",
+            "Tri1 Res4(Strong) m[1][0+:2] <- ",
+            "Tri1 Res4(Strong) m[3][0+:2] <- ",
+        ],
+    );
+    assert!(g.d().nets.units.iter().all(|u| u.kind == ResKind::Tri1));
+}
+
+/// §10.3.3: 遅延のあるベクタは、ドライバが分かれていても 1 つの単位 (遅延をネット全体の値で選ぶため)。
+#[test]
+fn delayed_vector_is_one_unit() {
+    check(
+        "wire [7:0] #(2,3) w; assign w[3:0] = p[3:0]; assign w[7:4] = q[3:0];",
+        &["Wire Res4(Strong) w[0+:8] <- d0:0 d1:0 #(2,3,None)"],
+    );
+}
+
+/// §23.3.3、§4.5: 部分選択の接続は 1 つの複数メンバの単位で、`PortConn` を作らない。
+#[test]
+fn alias_port_makes_one_unit() {
+    let g = gen_full(
+        "module c(output [1:0] o); assign o = 2'b10; endmodule\n\
+         module top; wire [7:0] w; c u(.o(w[5:4])); endmodule\n",
+    );
+    g.assert_verified();
+    assert_eq!(
+        units(&g),
+        ["Wire Res4(Strong) w[4+:2] o[0+:2] <- d0:0"],
+        "{}",
+        g.dump()
+    );
+    assert!(
+        !g.d()
+            .procs
+            .iter()
+            .any(|p| matches!(p.kind, svsim_mir::ProcKind::PortConn { .. }))
+    );
+}
+
+/// TC41 (§4.3): 本体を共有する 2 つのインスタンスで、片方だけが多重ドライバ。駆動の位置は片方がネット、
+/// もう片方が枠を指し、読む側 (規則 (1)) はどちらも解決した後のネットを指す。
+#[test]
+fn shared_body_with_one_contended_instance() {
+    let g = gen_full(
+        "module leaf(output o, input a, output r); assign o = a; assign r = o; endmodule\n\
+         module top; reg a; wire p, q, x, y; leaf u1(p, a, x); leaf u2(q, a, y);\n\
+           assign q = 1'b0;\n\
+           initial begin a = 1; #1 $display(\"%b%b%b%b\", p, x, q, y); end endmodule\n",
+    );
+    g.assert_verified();
+    let d = g.d();
+    assert_eq!(
+        d.insts[g.inst("top.u1")].spec,
+        d.insts[g.inst("top.u2")].spec
+    );
+    let kind = |e: svsim_mir::SlotEntry| d.signals[e.sig].store;
+    let (e1, e2) = (drive_entries(&g, "top.u1"), drive_entries(&g, "top.u2"));
+    assert_eq!(e1[0].sig, g.sig("top", "p"));
+    assert!(matches!(kind(e2[0]), StoreKind::DriverSlot(_)));
+    assert_eq!(g.sig("top.u2", "o"), g.sig("top", "q"));
+    let (out, _) = run_design(&g, &[]);
+    assert_eq!(out.lines().next(), Some("11xx"));
+}
+
+/// R-4 (§4.5 の判定の順序): 変数とつながる側のネットが単位を要るなら連続代入、要らなければまとめる。
+#[test]
+fn variable_port_is_collapsed_only_without_a_unit() {
+    let src = |pull: &str| {
+        format!(
+            "module c(input i); {pull} endmodule\n\
+             module top; reg r; c u(.i(r)); endmodule\n"
+        )
+    };
+    let g = gen_full(&src(""));
+    g.assert_verified();
+    assert_eq!(g.sig("top.u", "i"), g.sig("top", "r"));
+    let g = gen_full(&src("pullup (i);"));
+    g.assert_verified();
+    assert_ne!(g.sig("top.u", "i"), g.sig("top", "r"));
+    assert_eq!(units(&g).len(), 1);
+}
+
+/// §10.3.2 (表 10-1): 連続代入の左辺は定数の選択だけ。どのビットのドライバか決まらない形は EL0407。
+#[test]
+fn dynamic_select_on_a_resolved_net_is_el0407() {
+    for body in [
+        "wire [3:0] w; integer i; assign w[i] = a; assign w = 4'h0;",
+        "wire m [0:3]; integer i; assign m[i] = a;",
+        "wire [3:0] w; integer i; assign #1 w[i] = a;",
+    ] {
+        let g = gen_src(&format!("module top; reg a; {body} endmodule\n"));
+        assert!(g.front_ok(), "{}", g.dump());
+        let codes: Vec<_> = g.gen_diags.iter().map(|d| d.code.unwrap().0).collect();
+        assert_eq!(codes, ["EL0407"], "{body}");
+    }
+}

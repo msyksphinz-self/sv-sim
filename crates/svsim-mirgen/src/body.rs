@@ -479,6 +479,7 @@ pub fn generate_bodies(g: &mut Generated, elab: &ElabDesign, diags: &mut DiagSin
         design,
         maps,
         proc_src,
+        drives,
         func_src,
         frame_classes,
     } = g;
@@ -530,17 +531,17 @@ pub fn generate_bodies(g: &mut Generated, elab: &ElabDesign, diags: &mut DiagSin
             }
             ProcSource::ContAssign { index } => {
                 let ca = &m.cont_assigns[*index as usize];
-                crate::stmt::cont_assign(&mut lw, ca.lhs, ca.rhs);
+                crate::stmt::cont_assign(&mut lw, ca, &drives[pid]);
                 Terminator::WaitStatic
             }
             ProcSource::NetDeclAssign { decl } => {
-                crate::stmt::net_decl_assign(&mut lw, *decl);
+                crate::stmt::net_decl_assign(&mut lw, *decl, &drives[pid]);
                 Terminator::WaitStatic
             }
             ProcSource::PortConn(pc) => {
                 let csp = &elab.specs[pc.child_spec];
                 let cm = &hir.modules[csp.module];
-                crate::stmt::port_conn(&mut lw, pc, cm, csp);
+                crate::stmt::port_conn(&mut lw, pc, cm, csp, &drives[pid]);
                 Terminator::WaitStatic
             }
         };

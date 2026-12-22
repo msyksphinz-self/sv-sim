@@ -729,7 +729,7 @@ fn tc8_06_driver_position_with_element_select() {
         driver: None,
     };
     expect(&fx.d, VerifyErrorKind::DriverPlace);
-    // M1 の形 (規則 (1) の局所番号 + 要素の選択) は、単位の無い要素 (1) なら M2-T14a まで通す。
+    // M1 の形 (規則 (1) の局所番号 + 要素の選択) は、単位の無い要素 (1) でも誤り (M2-T14a)。
     let mut fx = net_base();
     fx.d.procs[ProcId::new(3)].body.args.push(c(1));
     fx.d.procs[ProcId::new(3)].body.blocks[bb(0)].insts[0] = Inst::Store {
@@ -743,7 +743,7 @@ fn tc8_06_driver_position_with_element_select() {
         src: c(3),
         driver: None,
     };
-    assert_ok(&fx.d);
+    expect(&fx.d, VerifyErrorKind::DriverPlace);
     // DriveDelayed も同じ。
     let mut fx = net_base();
     fx.d.procs[ProcId::new(4)].body.args.push(c(4));
@@ -1234,7 +1234,7 @@ fn two_insts(d: &mut MirDesign, a: SlotEntry, b: SlotEntry) {
 
 #[test]
 fn direct_write_to_unit_bits() {
-    // §4.1: 単位のビットを書くのは解決だけ。Store、DriveDelayed、M1 の形 (要素の選択) のどれも誤り。
+    // §4.1: 単位のビットを書くのは解決だけ。Store、DriveDelayed のどれも誤り。
     let msg = "overlap unit-managed bits";
     let mut fx = net_base();
     set_insts(&mut fx.d, 3, vec![store(7, c(3))]);
@@ -1248,9 +1248,9 @@ fn direct_write_to_unit_bits() {
         let mut fx = net_base();
         unit_mut(&mut fx.d, 1).width = 2;
         fx.d.nets.sig_segs[1].width = 2;
-        fx.d.procs[ProcId::new(3)].body.args.push(c(4));
-        let mut dst = bits(12, lo, width);
-        dst.sel.elem = Some(ArgRange::new(0, 1));
+        fx.d.inst_slots[17].off.0 += L4.storage_words();
+        let dst = bits(17, lo, width);
+        set_insts(&mut fx.d, 4, vec![]); // 同じ位置に全幅で書く別の代入
         let i = store_v(&mut fx.d, dst, width, 0);
         set_insts(&mut fx.d, 3, vec![i]);
         fx.d

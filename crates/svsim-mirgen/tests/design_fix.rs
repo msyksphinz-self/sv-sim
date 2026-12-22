@@ -65,26 +65,25 @@ fn collapsed_with_variable_or_driver_starts_x() {
     assert_eq!(fill(&g, "top", "w"), Some(InitFill::X));
 }
 
-/// minor 4: §22.9 の `unconnected_drive` の下の未接続の入力は UN0401 (M2)。
+/// §22.9: `unconnected_drive` の下のモジュールの未接続の入力は、pull の強度の定数のドライバになる (M2-T14a。
+/// M1 では UN0401)。指令の無いモジュールの未接続は Z のまま。
 #[test]
-fn unconnected_drive_is_un0401() {
+fn unconnected_drive_is_a_constant_slot() {
     let g = gen_src(
         "`unconnected_drive pull1
          module c(input a, input b); endmodule
          `nounconnected_drive
          module top; wire x; c u(.b(x)); endmodule",
     );
-    assert!(g.front_ok(), "{}", g.dump());
-    assert!(g.gen_.is_none());
-    let un: Vec<_> = g
-        .gen_diags
-        .iter()
-        .filter(|x| x.code.map(|c| c.0) == Some("UN0401"))
-        .collect();
-    assert_eq!(un.len(), 1, "{}", g.dump());
-    // 指令の無いモジュールの未接続は Z のまま (診断なし)。
+    g.assert_verified();
+    let n = &g.d().nets;
+    assert_eq!((n.slots.len(), n.units.len()), (1, 1), "{}", g.dump());
+    let s = n.slots.iter().next().unwrap();
+    assert_eq!(s.target, g.sig("top.u", "a"));
+    assert!(s.constant.is_some() && s.driver.is_none());
     let g = gen_src("module c(input a); endmodule module top; c u(); endmodule");
     g.assert_verified();
+    assert!(g.d().nets.units.is_empty());
     assert_eq!(fill(&g, "top.u", "a"), Some(InitFill::Z));
 }
 
@@ -227,7 +226,7 @@ fn port_conn_driver_infos() {
     );
 }
 
-/// TC44: 同じパラメータ値のインスタンス 1 万個は特殊化 1 個、`inst_slots` = 1 万 × 信号数。
+/// TC44: 同じパラメータ値のインスタンス 1 万個は特殊化 1 個、`inst_slots` = 1 万 × (信号数 + 駆動の位置の数)。
 #[test]
 fn ten_thousand_instances_tc44() {
     let mut src = String::from(
@@ -241,7 +240,8 @@ fn ten_thousand_instances_tc44() {
     g.assert_verified();
     let d = g.d();
     assert_eq!(d.specs.len(), 2);
-    assert_eq!(d.inst_slots.len(), 1 + 10_000 * 3);
+    // i, r, w と、`w = i` の駆動の位置 (規則 (5)。M2 plan.md §4.3)。
+    assert_eq!(d.inst_slots.len(), 1 + 10_000 * 4);
     // 本体は 1 組 (ネット宣言の代入 + always)、実体は 2 万個。
     assert_eq!(d.procs.len(), 2);
     assert_eq!(d.proc_insts.len(), 20_000);

@@ -45,37 +45,71 @@ fn no_percent_v_passes() {
     }
 }
 
-/// 別名 (部分選択などの接続) は M2-T14a まで `PortConn` で一方向に実行するので、コラプスした親と子に分かれた
-/// 重なりも UN0499 で止める (§23.3.3、M2 plan.md §4.5。M2-T8 のレビューの M-2)。どれも、止めなければ誤った
-/// 値 (n=1z、n=zz、a=z) で動いていた。T14a で外したら、コメントの値で動くことを確かめるテストに変える。
+/// 別名 (部分選択などの接続) とコラプスした親と子に分かれた重なりは、1 つのネットとして解決する (§23.3.3、
+/// M2 plan.md §4.5)。M2-T14a までは UN0499 で止めていた形。
 #[test]
-fn overlap_across_collapsed_ports_is_guarded() {
+fn overlap_across_collapsed_ports_resolves() {
+    for (src, want) in [
+        // 孫の出力が p[0] に、親が n (= p) の全体に書く。
+        (
+            "module lo(output q); endmodule\n\
+             module mid(output [1:0] p); lo g0(.q(p[0])); endmodule\n\
+             module top; wire [1:0] n; mid m(.p(n)); assign n = 2'b11;\n\
+               initial #1 $display(\"%b\", n); endmodule\n",
+            "11",
+        ),
+        // 孫が入力ポートを駆動する (ポートの強制)。
+        (
+            "module b(input i); assign i = 1'b1; endmodule\n\
+             module a(input i); b x(.i(i)); endmodule\n\
+             module top; wire [1:0] n; a u(.i(n[0]));\n\
+               initial #1 $display(\"%b\", n); endmodule\n",
+            "z1",
+        ),
+        // 同じネットの 2 つのポートで親のネットどうしがつながる。
+        (
+            "module c(.a(x),.b(x)); input x; endmodule\n\
+             module top; wire a,b; assign a=1'b1; c u(.a(a),.b(b));\n\
+               initial #1 $display(\"%b%b\", a, b); endmodule\n",
+            "11",
+        ),
+        // 幅の違う出力 (連続代入) と親の代入の重なり: 0000_0101 と 0000_zzzz。
+        (
+            "module m(output [3:0] y); assign y = 4'h5; endmodule\n\
+             module top; wire [7:0] b; m u(.y(b)); assign b[7:4] = 4'h0;\n\
+               initial #1 $display(\"%b\", b); endmodule\n",
+            "00000101",
+        ),
+    ] {
+        let g = gen_full(src);
+        g.assert_verified();
+        let (out, _) = run_design(&g, &[]);
+        assert_eq!(out.lines().next(), Some(want), "{src}");
+    }
+}
+
+/// 幅の違う (= 一方向の連続代入の) 接続で、逆向きにも値が伝わるはずの形は UN0499 のまま (§23.3.3。M2-T14b)。
+/// 止めなければ、1 つ目は親の a が、2 つ目は子の o が誤った値になる。
+#[test]
+fn bidirectional_mismatched_ports_are_guarded() {
     for src in [
-        // 孫の出力が p[0] に、親が n (= p) の全体に書く。正しくは n=11。
-        "module lo(output q); endmodule\n\
-         module mid(output [1:0] p); lo g0(.q(p[0])); endmodule\n\
-         module top; wire [1:0] n; mid m(.p(n)); assign n = 2'b11; endmodule\n",
-        // 孫が入力ポートを駆動する (ポートの強制)。正しくは n=z1。
-        "module b(input i); assign i = 1'b1; endmodule\n\
-         module a(input i); b x(.i(i)); endmodule\n\
-         module top; wire [1:0] n; a u(.i(n[0])); endmodule\n",
-        // 同じネットの 2 つのポートで親のネットどうしがつながる。正しくは a=b=1。
-        "module c(.a(x),.b(x)); input x; endmodule\n\
-         module top; wire a,b; assign a=1'b1; c u(.a(a),.b(b)); endmodule\n",
-        // 幅の違う出力 (連続代入) と親の代入の重なり。
-        "module m(output [3:0] y); assign y = 4'h5; endmodule\n\
-         module top; wire [7:0] b; m u(.y(b)); assign b[7:4] = 4'h0; endmodule\n",
+        "module c(input [1:0] i, output o); assign i = 2'b01; assign o = i[0]; endmodule\n\
+         module top; wire a, o; c u(a, o); endmodule\n",
+        "module c(output [1:0] o, output r); assign r = o[0]; endmodule\n\
+         module top; wire a, r; assign a = 1'b1; c u(a, r); endmodule\n",
     ] {
         let g = gen_src(src);
         assert!(errors(&g.front_diags).is_empty(), "{src}\n{}", g.dump());
         assert!(g.gen_.is_none(), "{src}");
-        let e = errors(&g.gen_diags);
-        assert!(
-            !e.is_empty() && e.iter().all(|c| *c == "UN0499"),
-            "{src}\n{}",
-            g.dump()
-        );
+        assert_eq!(errors(&g.gen_diags), vec!["UN0499"], "{src}\n{}", g.dump());
     }
+    // 親の側が変数なら、子の値が見える先は無い。
+    let g = gen_src(
+        "module c(input [1:0] i); pullup (i[0]); endmodule\n\
+         module top; reg a; c u(a); endmodule\n",
+    );
+    assert!(errors(&g.gen_diags).is_empty(), "{}", g.dump());
+    g.assert_verified();
 }
 
 /// 重ならない接続は、コラプスと別名が混ざっていても止めない。
