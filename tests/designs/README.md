@@ -85,6 +85,8 @@ order_dependent_reason = "..."       # order_dependent = true のとき必須
 | `m2a_override_concat_follow` | `ICARUS:CRASH`、`V-93` | 連結の左辺 + 信号の右辺の force/assign で Icarus 12 が異常終了 (期待出力なし) |
 | `m2a_force_release` | `ICARUS:FORCE_RHS_EXPR` | Icarus は式を右辺にした force を 1 回しか評価しない (時刻 16 の `w`: Icarus 1、sv-sim 0) |
 | `m2a_strength_display` | `ICARUS:NOTIF_STRENGTH` | 制御 x の `notif1` の `%v`: Icarus `StX`、Table 28-5 と sv-sim は `StL`/`StH` |
+| `m2a_inertial_delay` | `V-99` | x を含む値へのベクタの遅延: Icarus は fall (133)、sv-sim は rise (132) |
+| `m2a_strength_ambiguous` | `V-80`、`V-114` | StL + Pu0 + WeH: Icarus `63X` (値 x)、sv-sim `650` (値 0)。`%v` の数字の順とベクタの区切り |
 | `m2a_wired_logic` | `V-82` | 強度の違うドライバの wand/wor: Icarus は強度を見ずに AND/OR、sv-sim は強い方が勝つ (時刻 25) |
 
 `ICARUS:` の ID があり `expected.icarus.txt` が無い設計は、Icarus がコンパイルできなくても `icarus-golden` を失敗にしません。

@@ -1,0 +1,21 @@
+2 A r4=2
+3 B r4=2
+4 C r4=5
+5 D r4=f
+6 E r4=f
+7 F r4=4
+8 G r4=4
+9 H r4=1
+10 I r4=b
+11 J r4=b
+12 K r4=3
+26 FF q=1
+27 FF clr q=0
+37 FF clr q=0
+47 FF clr q=0
+48 FF q=0
+56 FF q=1
+57 FF pre q=1
+67 FF pre q=1
+77 FF q=0
+top.v:79: $finish called at 78 (1ns)

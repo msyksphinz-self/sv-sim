@@ -1,0 +1,14 @@
+1 A od=x 65X bp0=x 65X bp1=1 651
+2 A a6=x PuX a7=x 63X lh=x StX lw=x 63X
+3 A od=0 St0
+4 A od=1 Pu1
+5 C W1 St1 St1 Pu1 We1 Me1
+6 C W2 Su1 St1 Pu1
+7 C W3 tc=0 St1 Pu0 W7 Su1 HiZ
+8 C W3 tc=1 St1 St1 W7 Su1 Pu1
+9 C W3 tc=x St1 56X W7 Su1 PuH w3q=x w7b=x
+10 D mc=1 mo_n=Pu1 mo_p=HiZ rn=St1 rp=St1 rc=St1 c=St1
+11 D mc=x mo_n=x PuH mo_p=x PuH
+12 D mc=0 mo_n=HiZ mo_p=Pu1
+13 E b4=01zx St0_St1_HiZ_StX
+top.v:78: $finish called at 14 (1ns)

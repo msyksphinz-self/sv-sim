@@ -98,9 +98,9 @@
 | M2-T2 | 強度とスイッチ網の参照モデル (波2、別個体) | implementer | done |
 | M2-T3a | MIR の定義 (M2a) (波2) | implementer | review |
 | M2-T10 | runtime のネット解決の土台 (波3) | implementer | doing |
-| M2-T20 | M2 の VCS 確認用テスト集 (波3) — 153 項目、Icarus での構文確認待ち | implementer | review |
+| M2-T20 | M2 の VCS 確認用テスト集 (波3) — 153 項目、Icarus で構文確認済み | implementer | done |
 | M2-T7 | M2a の設計集 21 本 (波2、別個体) — 16 本の Icarus の期待出力を取り込み済み | implementer | done |
-| M2-T7-fix | Icarus が動かせない 5 本の扱い (分割・known_diff) と、16 本の期待出力の意図との照合 (別個体) — 新 5 本を足して 26 本、Icarus の再実行待ち | implementer | review |
+| M2-T7-fix | Icarus が動かせない 5 本の扱い (分割・known_diff) と、16 本の期待出力の意図との照合 (別個体) — 新 5 本を足して 26 本 | implementer | done |
 | M2-T8 | elab のドライバ表 v2 (波3) | implementer | doing |
 | M2-T4 | ivtest の Compare 段階と基準計測 B0 (波1) | implementer | review |
 | M2-T5 | sema の M2a 部分 (波1、M2-T5-fix 済み) | implementer | done |
@@ -292,6 +292,7 @@
 | 2026-12-22 | M2-T7 の Icarus 結果 | run 49937479112 で 16/21 本が動作、期待出力をコミット。残り 5 本は Icarus 12 の未対応か異常終了で、設計の文法誤りではない: m2a_trireg_hold・m2a_strength_ambiguous (trireg 未対応)、m2a_inertial_delay (ネットの遅延 未対応)、m2a_force_partial (部分選択への force 未対応)、m2a_assign_deassign (vvp_process.c の assert で core dump)。M2-T7-fix で、Icarus で確かめられる部分を分けて残し、未対応の部分は known_diff = ICARUS:<種類> と手計算の expected.svsim.txt にする | マネージャ |
 | 2026-12-22 | M2-T7-fix | 5 本を「Icarus で確かめる側」と「未対応部分 (known_diff = ICARUS:*、手計算の expected.svsim.txt)」に分け、計 26 本。16 本の照合で食い違い 4 件: force の右辺の式 (ICARUS:FORCE_RHS_EXPR)、notif の強度 (ICARUS:NOTIF_STRENGTH)、強度の違う wand/wor (V-82、VCS 待ち) は known_diff。m2a_bidir_bus のタグの先頭が切れるのは設計の表示の誤りで、sv-sim も同じになるのでそのまま。計画 §4.7 の曖昧な trireg を comb(Wire, d, c) に訂正 (v1.2、T10 に連絡済み)。icarus-golden は、ICARUS: と宣言した期待出力なしの設計のコンパイル失敗を失敗にしないよう修正 | マネージャ |
 | 2026-12-22 | M2-T20 | M2a の VCS 確認項目 153 件 (vcs_check_net.v の 76 項目と vcs_check_ce.v の 49 ケース、計 51 実行)。svsim-cli の vcs_check テストでは NOT_RUN_M2A として流さない → **M2-T19a で RUNS に移す**。強度とスイッチ網の項目は net・ce85・ce86 の 3 実行で全部出る (T11 の前に VCS の結果が欲しい部分) | マネージャ |
+| 2026-12-22 | M2-T20 と新設計の Icarus 結果 (run 50979084667、全ジョブ success) | テスト集: net/net_sv はそのまま動作 (75 項目中 diff 13)。コンパイルエラーは trireg・ネットの遅延の未対応か、意図したエラー (ce112b、ce119a/c、ce120b、ce91) だけで、構文の誤りは無し。sv-sim の暫定と Icarus が違う項目 (VCS で決着させる): V-79/V-80 (%v のベクタの区切り `_`、数字の順 631)、V-82 (強度の違う wand/wor)、V-89 (e89a/b)、V-99 (n99e/g)、V-114 (n114a/b)、V-117 (n117a)、V-119 (e119b)、V-121 (関数の中の force/assign を Icarus は受理)。新設計 5 本: m2a_assign_deassign・m2a_force_partial・m2a_override_concat は意図と全行一致、m2a_inertial_delay (V-99) と m2a_strength_ambiguous (V-80、V-114) は known_diff に登録 | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |

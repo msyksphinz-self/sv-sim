@@ -1,0 +1,13 @@
+1 init w=0 w4=0100 ra=0 rb=0 rv=00
+2 A w=1 w4=0101
+3 B w=1 w4=0101
+4 C w=0 w4=1111
+5 D ra=1 rv=10
+6 E ra=1 rv=10
+7 F ra=1 rv=10
+8 G ra=1 rv=01
+9 H ra=0 rb=1
+10 I ra=0 rb=1
+11 J ra=0 rb=1
+12 K ra=1 rb=1
+top.v:51: $finish called at 13 (1ns)
