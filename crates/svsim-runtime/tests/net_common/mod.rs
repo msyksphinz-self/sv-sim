@@ -1,7 +1,7 @@
 //! ネットの核のテストの共通部品 (N-2、M2-T10): 手で組んだ `NetTable` と、クロージャの列を実行する Backend。
 //!
-//! - 信号は `common::Spec` の順 (`SignalId(i)`)。その後ろに、ドライバの枠・強度の面 (2 値の隠れた変数の
-//!   格納を使う) を足す。組んだ設計は MIR の検証器 (`verify`) を通す。
+//! - 信号は `common::Spec` の順 (`SignalId(i)`)。その後ろに、ドライバの枠を足し、
+//!   強度の面は全信号の格納の後ろに置く。組んだ設計は MIR の検証器 (`verify`) を通す。
 //! - プロセス `p` の本体はステップ ([`Step`]) の列で、再開ブロックの番号をプログラムカウンタに使う
 //!   (`common::Mock` と同じ。スナップショットで一緒に戻る)。
 
@@ -17,6 +17,7 @@ use std::sync::Arc;
 use common::build;
 pub use common::{L1, L4, L8, Spec};
 use svsim_common::Idx;
+use svsim_common::arena::{ArenaLayoutBuilder, WordOffset};
 pub use svsim_logic::strength::DriveStrength;
 use svsim_logic::strength::{SVal, Strength, format_strength};
 use svsim_mir::*;
@@ -127,28 +128,26 @@ impl Nets {
             let ty = self.spec.sigs[s.target as usize].1;
             spec.sigs.push((SignalKind::DriverSlot, ty));
         }
-        // 強度の面: 2 値の変数の格納を借りる (1 ビット 1 バイト)。
-        let plane = |spec: &mut Spec, w: u32| {
-            spec.sigs.push((
-                SignalKind::Var,
-                VType::int(w.div_ceil(8) * 64, false, false),
-            ));
-            spec.sigs.len() - 1
-        };
-        let slot_planes: Vec<Option<usize>> = self
+        let mut d = build(&spec);
+        // 強度の面 (1 ビット 1 バイト): 信号の格納の後ろに専用の領域を取る (検証器は重なりを誤りにする)。
+        let mut lb = ArenaLayoutBuilder::new();
+        lb.alloc(d.layout.len_words(), 1).unwrap();
+        let slot_planes: Vec<Option<WordOffset>> = self
             .slots
             .iter()
             .map(|s| {
                 let w = self.spec.sigs[s.target as usize].1.width().unwrap();
-                (s.format == SlotFormat::Strength).then(|| plane(&mut spec, w))
+                (s.format == SlotFormat::Strength).then(|| lb.alloc(w.div_ceil(8), 1).unwrap())
             })
             .collect();
-        let unit_planes: Vec<Option<usize>> = self
+        let unit_planes: Vec<Option<WordOffset>> = self
             .units
             .iter()
-            .map(|u| (u.mode == ResMode::Strength).then(|| plane(&mut spec, u.width)))
+            .map(|u| {
+                (u.mode == ResMode::Strength).then(|| lb.alloc(u.width.div_ceil(8), 1).unwrap())
+            })
             .collect();
-        let mut d = build(&spec);
+        d.layout = lb.finish();
         for &(s, n) in &self.arrays {
             // 要素の格納は、直後に置いた 2 値の変数 (`arrays` を使うテストが足す) まで使う。
             let w = d.signals[sid(s as usize)].ty.storage_words();
@@ -184,7 +183,7 @@ impl Nets {
                 elem: s.elem,
                 format: s.format,
                 strength: s.strength,
-                strength_off: slot_planes[k].map(|p| d.signals[sid(p)].storage.off),
+                strength_off: slot_planes[k],
                 driver: None,
                 constant,
             });
@@ -221,7 +220,7 @@ impl Nets {
                 width: u.width,
                 members: m0..t.members.len() as u32,
                 taps: t0..t.taps.len() as u32,
-                strength_off: unit_planes[ui].map(|p| d.signals[sid(p)].storage.off),
+                strength_off: unit_planes[ui],
                 delay: u.delay,
                 decay: u.decay,
                 comp: u.comp.map(|c| CompId::new(c as usize)),
