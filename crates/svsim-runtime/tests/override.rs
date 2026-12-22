@@ -125,6 +125,26 @@ fn sim_ov(
             span,
         });
     }
+    // 対象と単位を共有する信号も Overridable (検証器の条件)。
+    loop {
+        let shared: Vec<SignalId> = d
+            .nets
+            .units
+            .indices()
+            .flat_map(|u| {
+                let ms = d.nets.unit_members(u);
+                let over = |m: &&UnitMember| d.signals[m.sig].store == StoreKind::Overridable;
+                let any = ms.iter().any(|m| over(&m));
+                ms.iter().filter(move |m| any && !over(m)).map(|m| m.sig)
+            })
+            .collect();
+        if shared.is_empty() {
+            break;
+        }
+        for s in shared {
+            d.signals[s].store = StoreKind::Overridable;
+        }
+    }
     if let Err(e) = verify(&d) {
         panic!("invalid MIR: {e:#?}");
     }
@@ -416,13 +436,15 @@ fn reforce_stops_the_old_follower() {
     }
 }
 
-/// `force a = ~a;` は自分の書き込みでは起きない (0 遅延のループにならない)。
+/// V-124: `force a = ~a;` は連続代入 `assign a = ~a;` と同じく、再実行の上限で止まる (RT0002)。a が x なら
+/// 変わらないので止まらない。手続きの `assign` も同じ。
 #[test]
-fn self_referencing_force_terminates() {
+fn self_inverting_override_hits_the_rerun_limit() {
     let inv = |go: Go| {
         step(move |cx| {
             let off = cx.design().signals[sid(0)].storage.off;
-            let v = [!cx.arena().slice(off, 2)[0] & 1, 0];
+            let w = cx.arena().slice(off, 2);
+            let v = [!w[0] & 1 | w[1], w[1]];
             go.run(cx, 0, ValueRef::new(L1, &v));
             None
         })
@@ -433,11 +455,210 @@ fn self_referencing_force_terminates() {
             .initial()
             .sens(&[(0, EdgeFilter::Any)]),
     );
-    let sites = vec![f(&[all(0)]).follow(0, inv(Go::Write))];
-    let prog = vec![st1(0, '0'), inv(Go::Force), delay(1)];
-    let mut s = sim_ov(&n, vec![prog], sites, SchedOrder::Fifo);
-    run_ok(&mut s);
-    assert_eq!(bin(s.design(), s.arena(), 0), "1");
+    for order in ORDERS {
+        for (site, go) in [(f(&[all(0)]), Go::Force), (a(&[all(0)]), Go::Assign)] {
+            let sites = vec![site.follow(0, inv(Go::Write))];
+            let prog = vec![inv(go), delay(1), rd(&trace(), 0)];
+            let start = |v: char| [vec![st1(0, v)], prog.clone()].concat();
+            let mut s = sim_ov(&n, vec![start('0')], sites, order);
+            let limit = s.options().max_delta;
+            assert_eq!(
+                s.run().reason,
+                ExitReason::Error(RuntimeError::ActiveLimit { time: 0, limit }),
+                "{order}"
+            );
+            let site = match go {
+                Go::Force => f(&[all(0)]),
+                _ => a(&[all(0)]),
+            };
+            let sites = vec![site.follow(0, inv(Go::Write))];
+            let mut s = sim_ov(&n, vec![start('x')], sites, order);
+            run_ok(&mut s);
+            assert_eq!(bin(s.design(), s.arena(), 0), "x");
+        }
+    }
+}
+
+/// V-124: `force {a, b} = {b, c};` は変わらなくなるまで評価し直すので、a も c に追従する (`force b = c;` と
+/// `force a = b;` に分けたときと同じ)。追従の書き込みの途中で起こされても、次の変化を落とさない。
+#[test]
+fn overlapping_target_and_source_converge() {
+    let l2 = VType::int(2, false, true);
+    let n = Nets::new(
+        Spec::default()
+            .var(L1)
+            .var(L1)
+            .var(L1)
+            .initial()
+            .sens(&[(1, EdgeFilter::Any), (2, EdgeFilter::Any)]),
+    );
+    let go = |go: Go| {
+        step(move |cx| {
+            let bit = |s: usize| {
+                let off = cx.design().signals[sid(s)].storage.off;
+                let w = cx.arena().slice(off, 2);
+                (w[0], w[1])
+            };
+            let (b, c) = (bit(1), bit(2));
+            let v = [b.0 << 1 | c.0, b.1 << 1 | c.1];
+            go.run(cx, 0, ValueRef::new(l2, &v));
+            None
+        })
+    };
+    for order in ORDERS {
+        let t = trace();
+        let mut prog = vec![st1(0, '0'), st1(1, '0'), st1(2, '1'), go(Go::Force)];
+        prog.extend([rd(&t, 0), rd(&t, 1)]); // 最初の値は 1 回だけ評価したもの
+        for v in ['1', '0', 'x', 'z', '1'] {
+            prog.extend([st1(2, v), delay(1), rd(&t, 0), rd(&t, 1)]);
+        }
+        let site = f(&[all(0), all(1)]).follow(0, go(Go::Write));
+        let mut s = sim_ov(&n, vec![prog], vec![site], order);
+        run_ok(&mut s);
+        assert_eq!(
+            *t.borrow(),
+            ["0", "1", "1", "1", "0", "0", "x", "x", "z", "z", "1", "1"],
+            "{order}"
+        );
+    }
+}
+
+/// V-90: 単位のメンバが複数のネット (`bus[2]` と `p` が `inout` でつながっている) への `force` は、どちらの名前で
+/// 書いても全メンバに効く。強度、別の名前での `release`、枠の変化、追従、部分の置き換えも見る。
+#[test]
+fn force_reaches_every_alias() {
+    for mode in [ResMode::Res4 { s: Strong }, ResMode::Strength] {
+        for order in ORDERS {
+            let t = trace();
+            // 0 = bus、1 = p、2 = 右辺。
+            let mut n = Nets::new(
+                Spec::default()
+                    .sig(SignalKind::Net, L4)
+                    .sig(SignalKind::Net, L1)
+                    .var(L1)
+                    .initial()
+                    .sens(&[(2, EdgeFilter::Any)]),
+            );
+            let (kb, kp) = (n.slot(0, ST), n.slot(1, ST));
+            for (lo, w) in [(0, 2), (2, 1), (3, 1)] {
+                let mut u = Unit::new(ResKind::Wire, mode, w, 0, lo).taps(&[(kb, lo)]);
+                if lo == 2 {
+                    u.members.push((1, None, 0));
+                    u.taps.push((kp, 0));
+                }
+                n.units.push(u);
+            }
+            let (db, dp) = (n.slot_sig(kb), n.slot_sig(kp));
+            let sites = vec![
+                f(&[all(1)]),
+                f(&[all(0)]),
+                f(&[bits(0, 2, 1)]).follow(0, from_sig(Go::Write, 2, 2)),
+            ];
+            let r = || {
+                let t = t.clone();
+                step(move |cx| {
+                    let v = |s| bin(cx.design(), cx.arena(), s);
+                    let (b, p) = (
+                        cx.strength_of(sid(0), None, 2),
+                        cx.strength_of(sid(1), None, 0),
+                    );
+                    assert_eq!(b, p);
+                    t.borrow_mut().push(format!("{} {}", v(0), v(1)));
+                    None
+                })
+            };
+            let prog = vec![
+                st(db, 0, 4, 0, 0b0100), // bus の枠は 0z00
+                st1(dp, '0'),
+                force(0, 1, 1),
+                r(), // 0100 1
+                st1(dp, 'z'),
+                st(db, 0, 4, 0b1011, 0),
+                r(), // 1111 1
+                force(1, 4, 0b0001),
+                r(), // 0001 0
+                release(0),
+                r(), // 0001 0: bus[2] だけがドライバの値 0 に戻る
+                st1(dp, '1'),
+                r(), // 0x01 x
+                release(1),
+                r(), // 1x11 x
+                st1(2, '0'),
+                from_sig(Go::Force, 2, 2),
+                r(), // 1011 0
+                st1(2, '1'),
+                delay(1),
+                r(), // 1111 1
+                force(0, 1, 0),
+                st1(2, '0'),
+                st1(2, '1'),
+                delay(1),
+                r(), // 1011 0: 追従の持ち分はもう無い
+                release(2),
+                r(), // 1x11 x
+            ];
+            let mut s = sim_ov(&n, vec![prog], sites, order);
+            run_ok(&mut s);
+            assert_eq!(
+                *t.borrow(),
+                [
+                    "0100 1", "1111 1", "0001 0", "0001 0", "0x01 x", "1x11 x", "1011 0", "1111 1",
+                    "1011 0", "1x11 x"
+                ],
+                "{mode:?} {order}"
+            );
+            assert!(s.sched().overrides().is_empty());
+            assert_eq!(detached(&s), 0);
+        }
+    }
+}
+
+/// V-90: 同じ信号のビットが 1 つの単位に 2 回入る (`n[0]` と `n[2]` がつながっている)。片方への `force` はもう
+/// 片方にも効く。左辺の複数のビットが同じ単位のビットに当たれば、右辺の下位のビットを使う。
+#[test]
+fn force_on_a_net_connected_to_itself() {
+    for order in ORDERS {
+        let t = trace();
+        let mut n = Nets::new(Spec::default().sig(SignalKind::Net, L4).initial());
+        let k = n.slot(0, ST);
+        let res4 = ResMode::Res4 { s: Strong };
+        let mut u = Unit::new(ResKind::Wire, res4, 1, 0, 0).taps(&[(k, 0), (k, 2)]);
+        u.members.push((0, None, 2));
+        n.units.push(u);
+        for lo in [1, 3] {
+            n.units
+                .push(Unit::new(ResKind::Wire, res4, 1, 0, lo).taps(&[(k, lo)]));
+        }
+        let d = n.slot_sig(k);
+        let sites = vec![
+            f(&[bits(0, 2, 2)]),
+            f(&[all(0)]),
+            f(&[bits(0, 0, 1)]),
+            f(&[all(0), all(0)]),
+        ];
+        let r = || rd(&t, 0);
+        let prog = vec![
+            st(d, 0, 4, 0, 0),
+            force(0, 2, 0b11),
+            r(), // 1101
+            release(2),
+            r(), // 1000
+            force(1, 4, 0b0110),
+            r(), // 0010: ビット 0 が右辺のビット 0 (0) を取り、ビット 2 もそれに従う
+            force(3, 8, 0b0000_1001),
+            r(), // 1101: 同じ信号を 2 回書いた左辺は下位の側
+            release(1),
+            r(), // 0000
+        ];
+        let mut s = sim_ov(&n, vec![prog], sites, order);
+        run_ok(&mut s);
+        assert_eq!(
+            *t.borrow(),
+            ["1101", "1000", "0010", "1101", "0000"],
+            "{order}"
+        );
+        assert!(s.sched().overrides().is_empty());
+    }
 }
 
 /// 64 ビットを超える値・2 値・実数の変数への `force`/`assign` (§6.11.2: 2 値には X/Z が 0 で入る)。

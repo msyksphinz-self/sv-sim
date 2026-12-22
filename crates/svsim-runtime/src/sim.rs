@@ -606,11 +606,25 @@ impl<B: Backend> Simulation<B> {
     }
 
     /// `Suspend` を処理する (plan.md §6.2)。`$finish`/`$stop` なら `Some`。
+    ///
+    /// 実行中に強制終了されたスレッド ([`RtCtx::current_killed`]) は、backend が中断の種類を何と返しても
+    /// ここで終わる (終了とエラーはそのまま伝える)。
     fn handle_suspend(
         &mut self,
         th: ThreadId,
         s: Suspend,
     ) -> Result<Option<ExitReason>, RuntimeError> {
+        if self.sched.doomed == th
+            && !matches!(
+                s,
+                Suspend::Finish { .. } | Suspend::Stop | Suspend::Error(_)
+            )
+        {
+            // 印が付いた後に fork の子を起動していれば、それも一緒に終わる。
+            let (mut cx, _) = self.parts(CtxMode::Normal);
+            crate::thread::kill_thread(&mut cx, th)?;
+            return Ok(None);
+        }
         match s {
             Suspend::Delay { ticks } => {
                 if ticks == 0 {
@@ -626,10 +640,7 @@ impl<B: Backend> Simulation<B> {
             }
             Suspend::Wait { sens } => {
                 let inst = self.sched.th(th).top().inst;
-                for item in &self.design.sens[sens].items {
-                    let sig = self.design.slot(inst, item.slot).sig;
-                    self.sched.register_wait(th, sig, item.edge);
-                }
+                self.sched.wait_on(&self.design, th, inst, sens);
             }
             Suspend::WaitStatic => {
                 let code = self.sched.th(th).top().code;

@@ -1602,6 +1602,48 @@ fn force_target_net_bits_are_unit_managed() {
     }
 }
 
+/// V-90: runtime は `force` を単位の全メンバに広げるので、別名の信号も Overridable でなければならない。
+#[test]
+fn force_target_aliases_are_overridable() {
+    // unit0 (w = s7 の 4 ビット) に、s7 と同じ形の信号を 2 つ目のメンバとして足す。
+    let mut fx = net_base();
+    let off = grow(&mut fx.d, 2);
+    let mut w2 = fx.d.signals[sid(7)].clone();
+    w2.storage.off = off;
+    let segs = fx.d.nets.sig_segs.len() as u32;
+    let seg = fx.d.nets.sig_segs[0];
+    fx.d.nets.sig_segs.push(seg);
+    w2.net.as_mut().unwrap().segs = segs..segs + 1;
+    let alias = fx.d.signals.push(w2);
+    for t in [&mut fx.d.nets.gate_sens, &mut fx.d.nets.gate_strength_sens] {
+        t.starts.push(t.items.len() as u32);
+    }
+    let n = fx.d.nets.comp_sens.items.len() as u32;
+    fx.d.nets.comp_sens.starts.push(n);
+    let n = fx.d.static_sens.procs.len() as u32;
+    fx.d.static_sens.starts.push(n);
+    let m = &mut fx.d.nets.members;
+    m.insert(
+        1,
+        UnitMember {
+            sig: alias,
+            elem: None,
+            bit_lo: 0,
+        },
+    );
+    for (i, u) in fx.d.nets.units.iter_mut().enumerate() {
+        u.members.start += u32::from(i > 0);
+        u.members.end += 1;
+    }
+    assert_ok(&fx.d);
+    fx.d.signals[alias].store = StoreKind::Unit;
+    expect_msg(&fx.d, Ovr, "is not Overridable");
+    // `force` の対象でなければ混ざっていてよい。
+    fx.d.specs[MirSpecId::new(0)].overrides[site(0)].kind = OverrideKind::Assign;
+    let errs = verify(&fx.d).unwrap_err();
+    assert!(!format!("{errs:?}").contains("shares unit"));
+}
+
 #[test]
 fn force_target_variable_rules() {
     // §5.1: 手続きだけが書く変数は単位なしで force できる。

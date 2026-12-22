@@ -208,7 +208,6 @@ pub(crate) fn store_slot(
     if !changed || cx.mode == CtxMode::Init {
         return Ok(());
     }
-    cx.vcd.changes.record(dst.sig);
     slot_changed(cx, k, dst.bit_lo, w)
 }
 
@@ -271,7 +270,6 @@ pub(crate) fn drive_slot_strength(
     if cx.mode == CtxMode::Init || !(word_changed || plane_changed) {
         return Ok(());
     }
-    cx.vcd.changes.record(dst.sig);
     if plane_changed {
         // 単位が読むのは面だけ。
         slot_changed(cx, k, bit, 1)?;

@@ -202,6 +202,9 @@ impl Drop for WorkDir {
     }
 }
 
+/// 作業ディレクトリの根の通し番号。時刻の刻みが粗いと、同じプロセスの 2 スレッドの名前が衝突するため付ける。
+static ROOT_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// 作業ディレクトリを作るもの。最初に使うときに、一時ディレクトリ ([`std::env::temp_dir`]) の下に
 /// この実行だけの親ディレクトリを作り、その下にケースごとの番号のディレクトリを作る。捨てると親ごと消す。
 #[derive(Debug, Default)]
@@ -217,8 +220,11 @@ impl WorkDirs {
                 let nanos = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_nanos());
-                let p = std::env::temp_dir()
-                    .join(format!("svsim-corpus-work-{}-{nanos}", std::process::id()));
+                let p = std::env::temp_dir().join(format!(
+                    "svsim-corpus-work-{}-{nanos}-{}",
+                    std::process::id(),
+                    ROOT_SEQ.fetch_add(1, Ordering::Relaxed)
+                ));
                 std::fs::create_dir(&p)
                     .map(|()| p.clone())
                     .map_err(|e| format!("cannot create {}: {e}", p.display()))
@@ -2367,6 +2373,20 @@ mod tests {
     }
 
     // M2-T4 (TC54 #9): ケースごとの作業ディレクトリ。Simulate が Pass でなければすぐ消え、Compare の後も消える
+    /// 同じ時刻に別々の `WorkDirs` を作っても名前が衝突しない (CI でまれに `File exists` で失敗した)。
+    #[test]
+    fn work_dir_roots_do_not_collide() {
+        std::thread::scope(|sc| {
+            for _ in 0..8 {
+                sc.spawn(|| {
+                    for _ in 0..200 {
+                        WorkDirs::default().create().unwrap();
+                    }
+                });
+            }
+        });
+    }
+
     #[test]
     fn work_dirs_are_per_case_and_removed() {
         let (_d, env) = setup(&[

@@ -169,10 +169,7 @@ pub(crate) fn spawn_waiting(
     if cx.mode == CtxMode::Init {
         start(cx, th);
     } else {
-        for item in &design.sens[sens].items {
-            let sig = design.slot(inst, item.slot).sig;
-            cx.sched.register_wait(th, sig, item.edge);
-        }
+        cx.sched.wait_on(design, th, inst, sens);
     }
     Ok(th)
 }
@@ -180,11 +177,10 @@ pub(crate) fn spawn_waiting(
 /// [`RtCtx::kill_thread`] の中身 (M2 plan §5.2)。
 ///
 /// - 終えるのは `th` と fork の子孫。切り離したスレッドは親を持たないので残る (m-10 (b))。
-/// - Active・Inactive・未来のスロットの要素と待ち合わせは、`SchedState::finish_thread` が世代を進めることで
-///   無効になる (m-11)。予約済みの NBA は文の効果として残る (plan §5.2、[要VCS確認 V-96])。
+/// - Active・Inactive・未来のスロットの要素と待ち合わせは、`SchedState::cancel_wakeups` が無効にする (m-11)。予約済みの NBA は文の効果として残る (plan §5.2、[要VCS確認 V-96])。
 /// - `th` の親の `join_pending` は減る (0 になれば親が動き出す)。
 /// - 実行中のスレッドはフレームを使っているので、その場では終えずに印だけを付ける
-///   ([`RtCtx::current_killed`])。backend が `Suspend::Done` を返したときに終わる。
+///   ([`RtCtx::current_killed`])。backend が戻ったときに終わる (`Simulation` の `handle_suspend`)。
 /// - 生きていない `th` には何もしない。
 pub(crate) fn kill_thread(cx: &mut RtCtx<'_>, th: ThreadId) -> Result<(), RuntimeError> {
     let sched = &mut *cx.sched;

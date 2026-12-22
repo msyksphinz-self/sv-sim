@@ -382,7 +382,7 @@ fn var_type(decl: Option<&VarDecl>, kind: SignalKind, ty: VType) -> (&'static st
     match (kind, ty) {
         (_, VType::Event) | (SignalKind::Event, _) => ("event", 1),
         (_, VType::Real) => ("real", 64),
-        (SignalKind::Net, t) => ("wire", t.width().unwrap_or(1)),
+        (SignalKind::Net | SignalKind::Hidden, t) => ("wire", t.width().unwrap_or(1)),
         (_, t) if t == VType::INTEGER => ("integer", 32),
         (_, t) => ("reg", t.width().unwrap_or(1)),
     }
@@ -473,14 +473,18 @@ impl Hier {
             if !dumpable(design, sig) {
                 continue;
             }
-            let n = h.scope_node(design, names, info.inst, info.scope);
-            h.nodes[n as usize].vars.push(VarEntry {
-                sig,
-                inst: info.inst,
-                name: sym_name(names, info.name),
-                decl: info.decl,
-                selected: false,
-            });
+            // ソースに無い信号 (ドライバの枠、隠れたネット) は自分の名前では出さない。隠れたネットにつながった
+            // ポートの名前 (別名) はソースにあるので出す。
+            if !matches!(info.kind, SignalKind::DriverSlot | SignalKind::Hidden) {
+                let n = h.scope_node(design, names, info.inst, info.scope);
+                h.nodes[n as usize].vars.push(VarEntry {
+                    sig,
+                    inst: info.inst,
+                    name: sym_name(names, info.name),
+                    decl: info.decl,
+                    selected: false,
+                });
+            }
             for a in &info.aliases {
                 let n = h.module_node(design, a.inst);
                 h.nodes[n as usize].vars.push(VarEntry {

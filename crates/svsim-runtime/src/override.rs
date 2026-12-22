@@ -23,6 +23,16 @@
 //! `force w = b; b = 1;` と中断せずに続けたときの `b` の変化を落とさないため (Active から取り出されて
 //! 初めて待つのでは遅い。`--sched-order` にもよらない)。
 //!
+//! 登録は**値を書く前**に行う (最初の値も、追従の書き込みも)。右辺が自分の対象を読んでいて書き込みで変われば、
+//! 連続代入と同じくもう一度評価するため ([要VCS確認 V-124]): `force {a, b} = {b, c};` は変わらなくなるまで
+//! 評価し直し、`force a = ~a;` は再実行の上限 (`RT0002`、`SchedState::note_run`) で止まる。
+//!
+//! # 別名 (V-90)
+//! 解決単位のメンバが複数ある (`inout` でつながった別の信号など) ビットの `force`/`release`/追従は、`targets` が
+//! 単位の全メンバに広げる。別名の相手はインスタンスごとに違うので、特殊化ごとの表 (`OverrideSite`) には書けない。
+//! 全メンバが同じ持ち主の同じ右辺のビットになるので、メンバの値は `force` の間も等しい。手続きの `assign` は
+//! 変数だけに効くので広げない。
+//!
 //! # `release` の後の値 (§10.6.2、[要VCS確認 V-91])
 //! `assign` が有効ならその値、単位で管理するビット (ネットと、連続のドライバを持つ変数。m-21) は
 //! ドライバの解決の値、ほかの変数は今の値のまま。上書きされていなかったビットには何もしない。
@@ -40,7 +50,7 @@ use svsim_mir::{
 
 use crate::ctx::{CtxMode, ResolvedPlace, RtCtx, RuntimeError, ValueRef, get_bits};
 use crate::net::resolve::{patch_planar, refresh_signal_range, wake_strength_gates};
-use crate::net::{read_bits, value_offset};
+use crate::net::{read_bits, segs_overlapping, value_offset};
 use crate::thread::{ThreadId, kill_thread, spawn_waiting};
 
 /// 上書きの持ち主: `force`/`assign` の文の位置と、それを実行したインスタンス (R-8)。
@@ -291,8 +301,145 @@ fn site_info(design: &MirDesign, inst: InstId, site: OverrideSiteId) -> &Overrid
     &design.specs[design.insts[inst].spec].overrides[site]
 }
 
-/// 位置の対象をインスタンス `inst` で解決する (宣言の順)。範囲外の要素・ビットは対象にしない (§11.5.1)。
+/// 位置の対象をインスタンス `inst` で解決する。範囲外の要素・ビットは対象にしない (§11.5.1)。
+///
+/// 戻り値の範囲は互いに重ならない。`force`/`release` では、対象のビットの単位のメンバを全部含む (V-90)。
+/// 左辺の複数のビットが同じ格納か同じ単位のビットを指すとき (`force {a, a} = …`、`inout` で互いにつながった
+/// 2 ビット) は、右辺の最も下位のビットを使う (規格に規定は無い。順に書くと、追従のたびに値が往復する)。
+///
+/// 順は、別名も重なりも無ければ宣言の順、あれば (信号, 位置) の昇順。
 fn targets(design: &MirDesign, inst: InstId, site: &OverrideSite) -> Vec<Target> {
+    let direct = direct_targets(design, inst, site);
+    let force = site.kind == OverrideKind::Force;
+    if (force && direct.iter().any(|t| has_alias(design, t))) || overlapping(&direct) {
+        expand(design, &direct, force)
+    } else {
+        direct
+    }
+}
+
+/// 対象 `t` のビットに、メンバが複数の単位のビットがあるか。
+fn has_alias(design: &MirDesign, t: &Target) -> bool {
+    segs_overlapping(design, t.sig, t.elem, t.lo, t.hi - t.lo)
+        .iter()
+        .any(|g| design.nets.units[g.unit].members.len() > 1)
+}
+
+/// 範囲が重なる対象があるか。
+fn overlapping(ts: &[Target]) -> bool {
+    if ts.len() < 2 {
+        return false;
+    }
+    let mut v: Vec<_> = ts.iter().map(|t| (t.sig, t.off.0, t.lo, t.hi)).collect();
+    v.sort_unstable();
+    v.windows(2)
+        .any(|w| (w[0].0, w[0].1) == (w[1].0, w[1].1) && w[1].2 < w[0].3)
+}
+
+/// 使用済みのビットの範囲 (鍵ごとに `先頭 → 末尾の次`。重ならず、くっついた範囲は 1 つにする)。
+type Claimed<K> = BTreeMap<K, BTreeMap<u32, u32>>;
+
+/// 鍵 `key` の `[lo, hi)` のうち、まだ使っていない範囲 (昇順) を使用済みにして返す。
+fn claim<K: Ord>(used: &mut Claimed<K>, key: K, lo: u32, hi: u32) -> Vec<(u32, u32)> {
+    let m = used.entry(key).or_default();
+    // `[lo, hi)` に掛かるか接する範囲 (前から始まるものは高々 1 つ)。
+    let from = match m.range(..lo).next_back() {
+        Some((&s, &e)) if e >= lo => s,
+        _ => lo,
+    };
+    let hit: Vec<(u32, u32)> = m.range(from..=hi).map(|(&s, &e)| (s, e)).collect();
+    let (mut free, mut at) = (Vec::new(), lo);
+    let (mut s0, mut e0) = (lo, hi);
+    for (s, e) in hit {
+        if at < s.min(hi) {
+            free.push((at, s.min(hi)));
+        }
+        at = at.max(e);
+        (s0, e0) = (s0.min(s), e0.max(e));
+        m.remove(&s);
+    }
+    if at < hi {
+        free.push((at, hi));
+    }
+    m.insert(s0, e0);
+    free
+}
+
+/// 対象を重なりの無い範囲に分け、`alias` なら単位の全メンバに広げる ([`targets`])。
+///
+/// 使用済みのビットは、単位で管理するビットなら単位のビットごとに数える (別名どうしが同じ右辺のビットになる)。
+fn expand(design: &MirDesign, direct: &[Target], alias: bool) -> Vec<Target> {
+    let mut by_src: Vec<Target> = direct.to_vec();
+    by_src.sort_unstable_by_key(|t| t.src_lo);
+    let mut out: Vec<Target> = Vec::new();
+    let mut used_bits = Claimed::new();
+    let mut used_units = Claimed::new();
+    for t in &by_src {
+        // 単位で管理しない範囲 `[lo, hi)`。
+        let mut plain = |lo: u32, hi: u32| {
+            for (a, b) in claim(&mut used_bits, (t.sig, t.off.0), lo, hi) {
+                out.push(Target {
+                    lo: a,
+                    hi: b,
+                    src_lo: t.src_lo + (a - t.lo),
+                    ..*t
+                });
+            }
+        };
+        if !alias {
+            plain(t.lo, t.hi);
+            continue;
+        }
+        let mut at = t.lo;
+        let mut managed = Vec::new();
+        for g in segs_overlapping(design, t.sig, t.elem, t.lo, t.hi - t.lo) {
+            let (a, b) = (t.lo.max(g.sig_bit_lo), t.hi.min(g.sig_bit_lo + g.width));
+            if at < a {
+                plain(at, a);
+            }
+            at = b;
+            let ulo = g.unit_bit_lo + (a - g.sig_bit_lo);
+            managed.push((g.unit, ulo, ulo + (b - a), t.src_lo + (a - t.lo)));
+        }
+        if at < t.hi {
+            plain(at, t.hi);
+        }
+        for (u, ulo, uhi, src) in managed {
+            for (a, b) in claim(&mut used_units, u, ulo, uhi) {
+                for m in design.nets.unit_members(u) {
+                    let Some(off) = value_offset(design, m.sig, m.elem) else {
+                        continue;
+                    };
+                    out.push(Target {
+                        sig: m.sig,
+                        elem: m.elem,
+                        off,
+                        lo: m.bit_lo + a,
+                        hi: m.bit_lo + b,
+                        src_lo: src + (a - ulo),
+                    });
+                }
+            }
+        }
+    }
+    // 単位の境目で切れた範囲をつなぎ直す (1 つの信号への書き込みを 1 回にまとめる)。
+    out.sort_unstable_by_key(|t| (t.sig, t.off.0, t.lo));
+    out.dedup_by(|t, p| {
+        let next = t.sig == p.sig
+            && t.off == p.off
+            && t.lo == p.hi
+            && t.src_lo == p.src_lo + (p.hi - p.lo);
+        if next {
+            p.hi = t.hi;
+        }
+        next
+    });
+    debug_assert!(!overlapping(&out));
+    out
+}
+
+/// 位置の左辺そのものの対象 (宣言の順。別名に広げる前)。
+fn direct_targets(design: &MirDesign, inst: InstId, site: &OverrideSite) -> Vec<Target> {
     let mut out = Vec::with_capacity(site.targets.len());
     // 連結の左辺は先頭が最上位なので、後ろから右辺のビットを数える (§11.4.12)。
     let mut src_at = 0u32;
@@ -469,7 +616,7 @@ fn stop_follower(cx: &mut RtCtx<'_>, owner: OverrideOwner) -> Result<(), Runtime
     }
 }
 
-/// 右辺の追従を始める (値を書いた後に呼ぶ。`force a = ~a;` が自分の書き込みで起きないため)。
+/// 右辺の追従を始める。値を書く前に呼ぶ (モジュールの doc の「追従」)。
 fn start_follower(cx: &mut RtCtx<'_>, owner: OverrideOwner) -> Result<(), RuntimeError> {
     let Some(body) = site_info(cx.design, owner.0, owner.1).body else {
         return Ok(()); // 右辺が信号を読まない (m-18)
@@ -497,12 +644,13 @@ pub(crate) fn force(
         cx.sched.overrides.add_force(t, owner);
     }
     retire(cx, gone)?;
+    start_follower(cx, owner)?;
     for t in &ts {
         write_ranges(cx, (t.sig, t.off), t.lo, src, t.src_lo, &[(t.lo, t.hi)]);
         // 4 値が同じでも強度は strong に変わりうる (R-2)。
         wake_strength_gates(cx, t.sig);
     }
-    start_follower(cx, owner)
+    Ok(())
 }
 
 /// `release` (§10.6.2)。戻る値はモジュールの doc。
@@ -575,10 +723,11 @@ pub(crate) fn proc_assign(
         values.push(words);
     }
     retire(cx, gone)?;
+    start_follower(cx, owner)?;
     for (t, words) in ts.iter().zip(&values) {
         write_assigned(cx, t, words);
     }
-    start_follower(cx, owner)
+    Ok(())
 }
 
 /// `deassign` (§10.6.1)。変数は値を保つ。
@@ -608,8 +757,19 @@ pub(crate) fn override_write(
     src: ValueRef<'_>,
 ) -> Result<(), RuntimeError> {
     let owner = (inst, site);
-    let kind = site_info(cx.design, inst, site).kind;
-    for t in check_mode(cx, inst, site)? {
+    let info = site_info(cx.design, inst, site);
+    let kind = info.kind;
+    let ts = check_mode(cx, inst, site)?;
+    // 自分の書き込みで右辺が変わったらもう一度実行するように、書く前に待ち合わせに登録する。この後の
+    // `Suspend::Wait` は登録し直さない (`SchedState::wait_on`)。強制終了の印が付いた後のスレッドは、持ち主の
+    // 追従ではなくなっている。
+    let me = cx.sched.current;
+    if let Some(sens) = info.sens
+        && cx.sched.overrides.follower(owner) == Some(me)
+    {
+        cx.sched.wait_on(cx.design, me, inst, sens);
+    }
+    for t in ts {
         let Some(st) = cx.sched.overrides.states.get_mut(&t.sig) else {
             continue;
         };

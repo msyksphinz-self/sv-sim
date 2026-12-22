@@ -31,7 +31,7 @@ use std::str::FromStr;
 use svsim_common::IndexVec;
 use svsim_logic::ops::edge::Edge;
 use svsim_mir::{
-    CompId, EdgeFilter, FuncId, GateId, InstId, MirDesign, ProcInstId, SignalId, VType,
+    CompId, EdgeFilter, FuncId, GateId, InstId, MirDesign, ProcInstId, SensId, SignalId, VType,
 };
 
 use crate::ctx::{ResolvedPlace, RuntimeError, ValueRef};
@@ -522,12 +522,29 @@ impl SchedState {
     }
 
     /// Active の末尾に入れる (既に入っていれば何もしない)。
+    ///
+    /// # 不変条件: Active のスレッドは待ち合わせの登録を持たない
+    /// 登録を持ったまま Active に入れると、取り出される前の変化事象が [`notify_change`](Self::notify_change) で
+    /// 世代を進め、Active の要素は古い世代のものとして捨てられる。`queued` は立ったままなので入れ直しもされず、
+    /// 起動が失われる。そのため、起こすときは登録を消してから入れ ([`notify_change`](Self::notify_change)、
+    /// [`cancel_wakeups`](Self::cancel_wakeups))、Active にあるスレッドは登録しない
+    /// ([`register_wait`](Self::register_wait))。未来のスロットと Inactive の要素も同じ。
     pub(crate) fn enqueue(&mut self, th: ThreadId) {
+        self.debug_assert_unregistered(th);
         if !self.queued[th] {
             self.queued[th] = true;
             let generation = self.gens[th];
             self.active.push_back(ActiveItem::Thread { th, generation });
         }
+    }
+
+    /// [`enqueue`](Self::enqueue) の不変条件の検査 (debug ビルドだけ)。
+    #[inline(always)]
+    fn debug_assert_unregistered(&self, th: ThreadId) {
+        debug_assert!(
+            self.th(th).registered.is_empty(),
+            "{th:?} is scheduled while it is registered in wait lists"
+        );
     }
 
     /// ゲートの評価を Active の末尾に入れる (既に入っていれば何もしない)。
@@ -625,6 +642,7 @@ impl SchedState {
     /// スレッドを終える (`Suspend::Done`。plan.md §6.3)。フレームを返し、世代を進め、ID を空きにする。
     /// fork の子なら親の `join_pending` を 1 減らし、0 になったら親を Active の末尾へ (規則 6)。
     pub(crate) fn finish_thread(&mut self, th: ThreadId, frames: &mut FrameArena) {
+        self.cancel_wakeups(th);
         let t = self.threads[th]
             .take()
             .unwrap_or_else(|| panic!("SchedState::finish_thread: {th:?} is not alive"));
@@ -636,15 +654,9 @@ impl SchedState {
         if self.doomed == th {
             self.doomed = ThreadId::NONE;
         }
-        self.gens[th] += 1;
-        for &s in &t.registered {
-            self.waits[s].mark_dead();
-        }
         if let Some(pi) = t.proc_inst {
             self.proc_threads[pi] = None;
         }
-        // Active・Inactive・未来のスロットに残った要素は、世代の不一致で捨てられる (m-11)。
-        self.queued[th] = false;
         if let Some(p) = t.parent {
             let pt = self.th_mut(p);
             debug_assert!(pt.join_pending > 0, "join_pending underflow");
@@ -656,10 +668,59 @@ impl SchedState {
         self.free_threads.push(th);
     }
 
+    /// スレッド `th` を起こす予定を全部取り消す: 世代を進めて Active・Inactive・未来のスロットの要素を無効にし
+    /// (取り出したときに捨てる。m-11)、待ち合わせの登録を消し、`queued` を戻す。スレッドは生きたままで、
+    /// このままでは二度と動かない。
+    ///
+    /// スレッドを別の場所から続けさせる (`disable`。M2 plan §5.2) ときは、次の順で使う:
+    /// 1. 終わらせる子を [`kill_thread`](crate::thread::kill_thread) する。最後の子が終わると親は Active に入る
+    ///    ので、取り消しより先に行う。
+    /// 2. `cancel_wakeups(th)`。
+    /// 3. 活性化を降ろし、`resume` を設定する。
+    /// 4. [`enqueue`](Self::enqueue)。2 より後なら、新しい世代の要素が 1 つだけ入る。
+    ///
+    /// 実行中のスレッドには 4 をしない (backend が続きを実行するので、二重に動いてしまう)。
+    ///
+    /// # Panics
+    /// `th` が生きていないとき。
+    pub(crate) fn cancel_wakeups(&mut self, th: ThreadId) {
+        self.gens[th] += 1;
+        self.queued[th] = false;
+        self.clear_registered(th);
+    }
+
+    /// スレッド `th` の登録 (世代は進めてあること) を無効として数え、一覧を空にする。
+    fn clear_registered(&mut self, th: ThreadId) {
+        let mut regs = std::mem::take(&mut self.th_mut(th).registered);
+        for &s in &regs {
+            self.waits[s].mark_dead();
+        }
+        // 容量は使い回す (N-12)。
+        regs.clear();
+        self.th_mut(th).registered = regs;
+    }
+
     // ---- 待ち合わせ ----
 
-    /// 信号 `sig` の変化を待つ登録を足す (R-2)。
+    /// `inst` の感度 `sens` の全部の信号を待つ。起こされて Active にあるか、既に登録済みなら何もしない
+    /// ([`enqueue`](Self::enqueue) の不変条件)。
+    ///
+    /// 中断したスレッドがどちらかになっているのは、書く前に登録する追従のスレッドだけ
+    /// ([`crate::r#override`]。待つ感度は 1 つなので、登録済みならその感度)。
+    pub(crate) fn wait_on(&mut self, design: &MirDesign, th: ThreadId, inst: InstId, sens: SensId) {
+        if self.queued[th] || !self.th(th).registered.is_empty() {
+            return;
+        }
+        for item in &design.sens[sens].items {
+            let sig = design.slot(inst, item.slot).sig;
+            self.register_wait(th, sig, item.edge);
+        }
+    }
+
+    /// 信号 `sig` の変化を待つ登録を足す (R-2)。Active にあるスレッドは登録しない
+    /// ([`enqueue`](Self::enqueue) の不変条件)。
     pub(crate) fn register_wait(&mut self, th: ThreadId, sig: SignalId, edge: EdgeFilter) {
+        debug_assert!(!self.queued[th], "{th:?} waits while it is in Active");
         let generation = self.gens[th];
         self.waits[sig].push(
             WaitEntry {
@@ -728,14 +789,7 @@ impl SchedState {
             }
         }
         for &th in &woken {
-            let regs = std::mem::take(&mut self.th_mut(th).registered);
-            for &s in &regs {
-                self.waits[s].mark_dead();
-            }
-            // 容量は使い回す (N-12)。
-            let mut regs = regs;
-            regs.clear();
-            self.th_mut(th).registered = regs;
+            self.clear_registered(th);
             self.enqueue(th);
         }
         self.waits[sig].maybe_compact(&self.gens);
@@ -747,6 +801,7 @@ impl SchedState {
 
     /// 時刻 `t` のスロットの Active にスレッドを予約する (規則 3: 予約順)。
     pub(crate) fn schedule_thread_at(&mut self, th: ThreadId, t: SimTime) {
+        self.debug_assert_unregistered(th);
         let item = self.thread_item(th);
         self.schedule_item_at(item, t);
     }
@@ -1003,6 +1058,45 @@ mod tests {
             assert_eq!(s.active().len(), 2);
             assert_eq!(s.pop_active(), Some(s.thread_item(c)));
             assert_eq!(s.pop_active(), None);
+        }
+    }
+
+    /// [`SchedState::cancel_wakeups`] (`disable` の土台): Active・Inactive・未来の要素と待ち合わせが無効になり、
+    /// スレッドは生きたまま、その後の `enqueue` で 1 回だけ動く。その後の待ち合わせも普通に起きる。
+    #[test]
+    fn cancel_wakeups_then_enqueue_runs_once() {
+        let d = crate::net::empty_design();
+        let sig = SignalId::from_u32(0);
+        for order in [
+            SchedOrder::Fifo,
+            SchedOrder::Reverse,
+            SchedOrder::Shuffle { seed: 3 },
+        ] {
+            for place in 0..4 {
+                let mut s = SchedState::new(&d, order, u64::MAX);
+                let th = s.alloc_thread(thread());
+                match place {
+                    0 => s.enqueue(th),
+                    1 => s.inactive.push(s.thread_item(th)),
+                    2 => s.schedule_thread_at(th, 7),
+                    _ => s.register_wait(th, sig, EdgeFilter::Any),
+                }
+                s.cancel_wakeups(th);
+                assert!(s.thread(th).is_some() && !s.is_queued(th));
+                assert!(s.th(th).registered.is_empty());
+                assert_eq!(s.waits(sig).live(), 0);
+                s.notify_change(&d, sig, Edge::None); // 取り消した待ち合わせは起きない
+                s.enqueue(th);
+                s.move_inactive();
+                assert_eq!(s.pop_active(), Some(s.thread_item(th)), "{order} {place}");
+                assert_eq!(s.pop_active(), None, "{order} {place}");
+                assert_eq!(s.next_slot_time(), None, "{order} {place}");
+                s.register_wait(th, sig, EdgeFilter::Any);
+                s.notify_change(&d, sig, Edge::None);
+                s.notify_change(&d, sig, Edge::None);
+                assert_eq!(s.pop_active(), Some(s.thread_item(th)), "{order} {place}");
+                assert_eq!(s.pop_active(), None);
+            }
         }
     }
 

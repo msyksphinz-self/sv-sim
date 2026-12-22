@@ -33,7 +33,8 @@
 //! # 上書きの位置 (`SpecInfo.overrides`、R-8)
 //! 対象は局所番号 + 定数の選択 (`Sel.elem` は `OverrideSite.args` の定数、ビットは静的)。`force` の対象は
 //! 変数全体・ネット・ネットの定数の選択 (配列のネットの要素を含む)、`assign` は変数全体だけ。全インスタンスで
-//! 対象の信号が `StoreKind::Overridable`。`body` と `sens` は両方あるか両方無いかで、`body` は同じ位置の
+//! 対象の信号が `StoreKind::Overridable`。`force` の対象のビットの単位は、全メンバの信号が `Overridable`
+//! (runtime が別名に広げる。V-90)。`body` と `sens` は両方あるか両方無いかで、`body` は同じ位置の
 //! `ProcKind::Override` で、その `WaitEvent` の感度は `sens` と同じ。`ProcKind::Override` の本体は位置から指され、
 //! 時刻 0 に起動しない。
 //! `force`/`release` の対象のネットのビットは、全インスタンスで単位に管理される (§4.2 の 6)。対象が変数なら、
@@ -1583,12 +1584,34 @@ impl Verifier<'_> {
         }
         // §4.2 の 6: 解放したときに戻す値を枠に残すため、対象のネットのビットは単位で管理する。
         // 変数の連続のドライバは `write_ok` とゲートの検査が確かめる。
-        if netlike && let Some((ElemSel::One(elem), lo, hi)) = self.touched(spec, e, t, &o.args) {
+        if (netlike || o.kind == OverrideKind::Force)
+            && let Some((ElemSel::One(elem), lo, hi)) = self.touched(spec, e, t, &o.args)
+        {
             let segs = s.net.as_ref().map_or(&[][..], |x| d.nets.segs_of(&x.segs));
-            if !segs_cover(segs, elem, lo, hi) {
+            if netlike && !segs_cover(segs, elem, lo, hi) {
                 return Err(format!(
                     "bits [{lo}, {hi}) of net signal{sn} are not all unit-managed (§4.2)"
                 ));
+            }
+            // runtime は `force` を単位の全メンバに広げる (V-90)。
+            for g in overlapping_segs(segs, elem, lo, hi) {
+                let members = d.nets.units.get(g.unit).and_then(|u| {
+                    let r = u.members.start as usize..u.members.end as usize;
+                    d.nets.members.get(r)
+                });
+                for m in members.unwrap_or(&[]) {
+                    let plain = d
+                        .signals
+                        .get(m.sig)
+                        .is_some_and(|s| s.store != StoreKind::Overridable);
+                    if plain {
+                        return Err(format!(
+                            "signal{} shares unit{} with signal{sn} and is not Overridable",
+                            m.sig.as_u32(),
+                            g.unit.as_u32()
+                        ));
+                    }
+                }
             }
         }
         Ok(())

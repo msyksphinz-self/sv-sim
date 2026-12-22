@@ -4,6 +4,7 @@
 mod net_common;
 
 use net_common::*;
+use svsim_common::Interner;
 use svsim_logic::strength::Strength::*;
 use svsim_mir::*;
 use svsim_runtime::*;
@@ -515,4 +516,70 @@ fn result_is_order_independent() {
         assert_eq!(mk(o).1, base.1, "{o}");
     }
     assert_eq!(mk(SchedOrder::Fifo), base);
+}
+
+/// §21.7.1.2: ソースに無い信号 (ドライバの枠 `w$drv0`・`w$drv1` と、ゲートの入力の式などの隠れたネット) は、全体の
+/// `$dumpvars` に出ず、信号として指定しても出せない。隠れたネットにつながったポートの名前 (別名) は出る。
+#[test]
+fn hidden_signals_are_not_dumped() {
+    let mut n = Nets::new(
+        Spec::default()
+            .sig(SignalKind::Net, L4)
+            .sig(SignalKind::Hidden, L1)
+            .sig(SignalKind::Hidden, L1)
+            .initial(),
+    );
+    let (k0, k1) = (n.slot(0, ST), n.slot(0, ST));
+    let mode = ResMode::Res4 { s: Strong };
+    n.units
+        .push(Unit::new(ResKind::Wire, mode, 4, 0, 0).taps(&[(k0, 0), (k1, 0)]));
+    let (s0, s1) = (n.slot_sig(k0), n.slot_sig(k1));
+    let mut d = n.build();
+    let mut names = Interner::new();
+    d.insts[InstId::from_u32(0)].hier_name = names.intern("top");
+    for (i, name) in [
+        (0, "w"),
+        (1, "g$in0"),
+        (2, "g$in1"),
+        (s0, "w$drv0"),
+        (s1, "w$drv1"),
+    ] {
+        d.signals[sid(i)].name = names.intern(name);
+    }
+    d.signals[sid(2)].aliases.push(SignalAlias {
+        inst: InstId::from_u32(0),
+        name: names.intern("port"),
+        decl: None,
+    });
+    let prog = vec![
+        st(s0, 0, 4, 5, 0),
+        st(s1, 0, 4, 0, 0xf), // zzzz
+        delay(1),
+        st(s1, 0, 4, 6, 0),
+        delay(1),
+    ];
+    let mut s = Simulation::new(
+        std::sync::Arc::new(d),
+        StepBackend { progs: vec![prog] },
+        SimOptions::default(),
+        Box::new(MemorySink::new()),
+    );
+    let vcd = svsim_runtime::vcd::MemoryVcd::new();
+    let d = s.design().clone();
+    s.vcd_mut().set_opener(Box::new(vcd.clone()));
+    s.vcd_mut().dump_all(&d, Some(&names), "a.vcd");
+    for hidden in [s0, 1] {
+        let target = svsim_runtime::vcd::DumpTarget::Signal {
+            inst: InstId::from_u32(0),
+            sig: sid(hidden),
+        };
+        let warns = s.vcd_mut().dumpvars(&d, Some(&names), 0, &[target]);
+        assert_eq!(warns.len(), 1, "{warns:?}");
+    }
+    run_ok(&mut s);
+    let text = vcd.get_string("a.vcd").unwrap();
+    let vars: Vec<&str> = text.lines().filter(|l| l.starts_with("$var")).collect();
+    assert_eq!(vars, ["$var wire 4 ! w $end", "$var wire 1 # port $end"]);
+    assert!(!text.contains("$drv"), "{text}");
+    assert!(text.contains("b101 !") && text.contains("b1xx !"), "{text}");
 }
