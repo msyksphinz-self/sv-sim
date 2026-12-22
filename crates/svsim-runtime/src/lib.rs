@@ -10,16 +10,24 @@
 //! - [`wait`] — [`WaitList`] (§6.3、R-2)
 //! - [`sim`] — [`Simulation`]、[`SimOptions`]、[`SimResult`] (§6.2)
 //! - [`snapshot`] — [`SimSnapshot`]
+//! - [`net`] — ドライバの枠・解決単位・遅延・強度 (`docs/milestones/M2/plan.md` §4、M2-T10)
+//! - [`mod@override`] — `force`/`assign` の上書き (同 §5.1、M2-T12)
 //! - [`output`] — [`OutputSink`]
 //! - [`systask`] — システムタスクの実行 (M1-T16)
 //! - [`vcd`] — VCD (M1-T17。変化の記録のフックは M1-T13)
 
 #![forbid(unsafe_code)]
 
+// 単体テストが `tests/net_common` (crate を名前で参照する) を共用するため。
+#[cfg(test)]
+extern crate self as svsim_runtime;
+
 pub mod codes;
 pub mod ctx;
 pub mod frame;
+pub mod net;
 pub mod output;
+pub mod r#override;
 pub mod sched;
 pub mod sim;
 pub mod snapshot;
@@ -33,10 +41,14 @@ pub use ctx::{
     SysOut, SysOutcome, ValueMut, ValueRef,
 };
 pub use frame::{FrameArena, FrameError, FrameRef};
+pub use net::delay::{
+    Pending, PendingId, PendingKey, PendingTable, select_delay_scalar, select_delay_vector,
+};
 pub use output::{MemorySink, OutputSink, RtDiag, StdSink};
+pub use r#override::{OverrideState, OverrideTable};
 pub use sched::{
-    MonitorState, NbaUpdate, ParseSchedOrderError, Region, SchedOrder, SchedState, SimTime,
-    TimeSlot,
+    ActiveItem, MonitorState, NbaUpdate, ParseSchedOrderError, Region, SchedOrder, SchedState,
+    SimTime, TimeSlot,
 };
 pub use sim::{ContentHashes, ExitReason, SimOptions, SimResult, Simulation};
 pub use snapshot::SimSnapshot;

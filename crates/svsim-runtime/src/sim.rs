@@ -5,7 +5,8 @@
 //! while 時刻スロットがある:
 //!   now = 最も早いスロットの時刻。そのスロットの Active・NBA を移す (デルタ = 0)
 //!   loop:
-//!     Active が空でない   → 1 つ取り出して backend.run_proc、Suspend を処理
+//!     Active が空でない   → 1 つ取り出して、スレッドなら backend.run_proc、Suspend を処理
+//!                           (ゲート・スイッチ網・遅延の事象は net::run_item。M2)
 //!     Inactive が空でない → デルタ += 1、全部 Active へ
 //!     NBA が空でない      → デルタ += 1、予約順に全部反映 (起きたスレッドは Active の末尾へ)
 //!     どれも空           → break
@@ -32,8 +33,9 @@ use crate::ctx::{
     Backend, CtxLimits, CtxMode, FuncOutcome, RtCtx, RuntimeError, Suspend, ValueRef,
 };
 use crate::frame::{FrameArena, FrameRef, fill_x, fill_z};
+use crate::net;
 use crate::output::{OutputSink, RtDiag};
-use crate::sched::{SchedOrder, SchedState, SimTime};
+use crate::sched::{ActiveItem, SchedOrder, SchedState, SimTime};
 use crate::snapshot::SimSnapshot;
 use crate::systask;
 use crate::thread::{Activation, Thread, ThreadId};
@@ -130,6 +132,8 @@ pub struct ContentHashes {
     pub arena: u64,
     /// [`FrameArena::content_hash`]。
     pub frames: u64,
+    /// [`SchedState::content_hash`] (遅延の予約・上書き・切り離したスレッドの要約。M2 の m-17)。
+    pub sched: u64,
 }
 
 /// シミュレーション (plan.md §6.2)。状態は `WordArena` + `FrameArena` + `SchedState` で全部。
@@ -274,6 +278,7 @@ impl<B: Backend> Simulation<B> {
         ContentHashes {
             arena: self.arena.content_hash(),
             frames: self.frames.content_hash(),
+            sched: self.sched.content_hash(),
         }
     }
 
@@ -445,9 +450,22 @@ impl<B: Backend> Simulation<B> {
                 }
             }
         }
+        // ドライバの枠と全単位の初期値 (M2 plan §4.12 の 3)。単位の無い設計では何もしない。
+        if !design.nets.is_empty() {
+            let (mut cx, _) = self.parts(CtxMode::Init);
+            net::initialize(&mut cx)?;
+        }
         // 手順 3: proc_insts の順にフレームとスレッドを作り、時刻 0 の Active に入れる (§6.5 規則 1)。
+        // 連続代入・ポート接続の後、`initial`/`always` の前に、全ゲートと全スイッチ網を 1 回評価する
+        // (M2 plan §4.4 の 6、[要VCS確認 V-102])。
+        let is_cont = |k| matches!(k, ProcKind::ContAssign { .. } | ProcKind::PortConn { .. });
+        let mut nets_done = false;
         for (pi, p) in design.proc_insts.iter_enumerated() {
             let proc = &design.procs[p.proc];
+            if !nets_done && !is_cont(proc.kind) {
+                self.schedule_nets_at_zero();
+                nets_done = true;
+            }
             let f = self.frames.alloc(&proc.body.frame, FrameRef::NONE)?;
             self.frames.init_autos(f, &proc.body.autos);
             let th = self.sched.alloc_thread(Thread {
@@ -463,19 +481,50 @@ impl<B: Backend> Simulation<B> {
                 registered: Vec::new(),
                 permanent: !matches!(proc.kind, ProcKind::Initial | ProcKind::ForkChild { .. }),
                 proc_inst: Some(pi),
+                detached: false,
             });
             self.sched.proc_threads[pi] = Some(th);
             self.sched.schedule_thread_at(th, 0);
         }
+        if !nets_done {
+            self.schedule_nets_at_zero();
+        }
         Ok(None)
+    }
+
+    /// 全ゲート (`GateId` 順) と全スイッチ網 (`CompId` 順) を時刻 0 の Active に入れる。
+    fn schedule_nets_at_zero(&mut self) {
+        for g in self.design.nets.gates.indices() {
+            self.sched.schedule_item_at(ActiveItem::Gate(g), 0);
+        }
+        for c in self.design.nets.comps.indices() {
+            self.sched.schedule_item_at(ActiveItem::Comp(c), 0);
+        }
+    }
+
+    /// 単体テスト用: 初期化だけを済ませる (時刻 0 のスロットは予約されたまま)。
+    #[cfg(test)]
+    pub(crate) fn test_init(&mut self) {
+        assert_eq!(self.initialize(), Ok(None));
+    }
+
+    /// 単体テスト用: 通常モードの `RtCtx`。
+    #[cfg(test)]
+    pub(crate) fn test_cx(&mut self) -> RtCtx<'_> {
+        self.parts(CtxMode::Normal).0
     }
 
     /// 今のスロットを最後まで実行する。`$finish`/`$stop` なら `Some`。
     fn run_slot(&mut self) -> Result<Option<ExitReason>, RuntimeError> {
         loop {
-            while let Some(th) = self.sched.pop_active() {
+            while let Some(item) = self.sched.pop_active() {
                 // Active 領域の中で互いに起こし合うループの上限 (M1-T28)。
-                self.sched.note_run(th, self.opts.max_delta)?;
+                self.sched.note_run(item, self.opts.max_delta)?;
+                let ActiveItem::Thread { th, .. } = item else {
+                    let (mut cx, _) = self.parts(CtxMode::Normal);
+                    net::run_item(&mut cx, item)?;
+                    continue;
+                };
                 self.sched.current = th;
                 let s = {
                     let (mut cx, backend) = self.parts(CtxMode::Normal);
@@ -566,7 +615,8 @@ impl<B: Backend> Simulation<B> {
             Suspend::Delay { ticks } => {
                 if ticks == 0 {
                     // R-14: 実行時に 0 になった遅延も Inactive。
-                    self.sched.inactive.push(th);
+                    let item = self.sched.thread_item(th);
+                    self.sched.inactive.push(item);
                 } else if let Some(t) = crate::sched::wake_time(self.sched.now, ticks) {
                     self.sched.schedule_thread_at(th, t);
                 } else {

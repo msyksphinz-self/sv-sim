@@ -5,9 +5,11 @@
 //! `Clone` で複製できる (M4 のスナップショット)。
 
 use svsim_common::define_index;
-use svsim_mir::{BlockId, CodeRef, InstId, ProcInstId, SignalId};
+use svsim_mir::{BlockId, CodeRef, InstId, ProcId, ProcInstId, SignalId};
 
+use crate::ctx::{RtCtx, RuntimeError, ValueRef};
 use crate::frame::FrameRef;
+use crate::net::not_implemented;
 
 define_index! {
     /// スレッドの ID。`Done` で返した ID は LIFO で再利用する (決定的。plan.md §6.3)。
@@ -49,6 +51,30 @@ pub struct Thread {
     pub permanent: bool,
     /// プロセス本体のスレッドならその実体 (`Done` で `proc_threads` を `None` にするため。N-6)。
     pub proc_inst: Option<ProcInstId>,
+    /// 切り離したスレッド ([`crate::RtCtx::spawn_detached`]) か。親を持たず、`disable` では終わらない
+    /// (M2 plan §5.2、§5.3)。
+    pub detached: bool,
+}
+
+/// [`RtCtx::spawn_detached`] の中身。**M2-T10 はシグネチャだけを確定させた。中身は M2-T12。**
+///
+/// `Thread { parent: None, detached: true, .. }` を作り、`init` を子の automatic 変数の先頭から順にコピーして、
+/// `SchedState::enqueue` で Active の末尾に入れる。
+pub(crate) fn spawn_detached(
+    _cx: &mut RtCtx<'_>,
+    _inst: InstId,
+    _proc: ProcId,
+    _init: &[ValueRef<'_>],
+) -> Result<ThreadId, RuntimeError> {
+    Err(not_implemented("detached threads (M2-T12)"))
+}
+
+/// [`RtCtx::kill_thread`] の中身。**M2-T10 はシグネチャだけを確定させた。中身は M2-T12。**
+///
+/// Active・Inactive・未来のスロットの要素と待ち合わせは、`SchedState::finish_thread` が世代を進めることで
+/// 無効になる (m-11。要素を探して消さなくてよい)。
+pub(crate) fn kill_thread(_cx: &mut RtCtx<'_>, _th: ThreadId) -> Result<(), RuntimeError> {
+    Err(not_implemented("killing threads (M2-T12)"))
 }
 
 impl Thread {
@@ -101,6 +127,7 @@ mod tests {
             registered: vec![],
             permanent: false,
             proc_inst: None,
+            detached: false,
         };
         assert_eq!(t.call_depth(), 0);
         t.stack.push(act);

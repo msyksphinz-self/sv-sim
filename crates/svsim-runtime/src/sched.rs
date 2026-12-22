@@ -16,6 +16,13 @@
 //! 7. 逆順モード (N-4): 挿入は通常順と同じで、**Active からの取り出しだけ**を末尾から (LIFO) にする。
 //!    shuffle モード (Q-11): Active からの取り出しを、決定的な乱数 (seed から) で選んだ位置にする。
 //!    どちらも NBA の反映順と begin-end の中の順は変えない (§4.6)。
+//!
+//! # M2 の拡張 (docs/milestones/M2/plan.md §4.4、M2-T10)
+//! - Active・Inactive・未来のスロットの要素は [`ActiveItem`] (スレッド、ゲート、スイッチ網、遅延の事象)。
+//!   規則 7 の取り出しは要素の種類によらない。スレッドだけの設計の順は M1 と同じ。
+//! - 規則 1: 連続代入・ポート接続 → 全ゲート (`GateId` 順) → 全スイッチ網 (`CompId` 順) → `initial`/`always`。
+//! - 規則 2: 静的な感度 → ゲート → スイッチ網 → 動的な待ち合わせ。
+//! - スレッドの要素は世代を持ち、終わった (強制終了した) スレッドの古い要素は取り出したときに捨てる (m-11)。
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -23,10 +30,15 @@ use std::str::FromStr;
 
 use svsim_common::IndexVec;
 use svsim_logic::ops::edge::Edge;
-use svsim_mir::{EdgeFilter, FuncId, InstId, MirDesign, ProcInstId, SignalId, VType};
+use svsim_mir::{
+    CompId, EdgeFilter, FuncId, GateId, InstId, MirDesign, ProcInstId, SignalId, VType,
+};
 
 use crate::ctx::{ResolvedPlace, RuntimeError, ValueRef};
-use crate::frame::FrameArena;
+use crate::frame::{FrameArena, fnv1a_words};
+use crate::net::NetScratch;
+use crate::net::delay::{PendingId, PendingTable};
+use crate::r#override::OverrideTable;
 use crate::systask::SysState;
 use crate::thread::{Thread, ThreadId};
 use crate::wait::{WaitEntry, WaitList};
@@ -135,6 +147,73 @@ impl FromStr for SchedOrder {
     }
 }
 
+/// Active 領域 (と Inactive、未来のスロットの Active) の要素 (M2 plan §4.4 の 3)。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ActiveItem {
+    /// スレッドの再開。`generation` は入れたときの ID の枠の世代 ([`SchedState::generation`]) で、
+    /// 取り出したときに違えば捨てる (強制終了したスレッドの要素が、ID を再利用した新しいスレッドを
+    /// 走らせないため。m-11)。
+    Thread {
+        /// スレッド。
+        th: ThreadId,
+        /// 入れたときの世代。
+        generation: u64,
+    },
+    /// ゲートの評価 (§4.10)。
+    Gate(GateId),
+    /// スイッチ網の再計算 (§4.9)。
+    Comp(CompId),
+    /// 遅延の事象 (§4.11)。世代が予約の表と違えば取り消されている。
+    Pending {
+        /// 予約の枠。
+        id: PendingId,
+        /// 予約したときの世代。
+        generation: u64,
+    },
+}
+
+/// 信号の静的な「見ているもの」の旗 (`static_sens`・`gate_sens`・`comp_sens`・`gate_strength_sens` を
+/// まとめたもの。無い表を書き込みのたびに引かないため。m-12)。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct NetWatch(u8);
+
+impl NetWatch {
+    /// 静的な感度のプロセスがある。
+    pub(crate) const PROC: NetWatch = NetWatch(1);
+    /// 4 値の変化で起こすゲートかスイッチ網がある。
+    pub(crate) const NET: NetWatch = NetWatch(2);
+    /// 強度を読むゲートがある (強度だけの変化で起こす。R-2)。
+    pub(crate) const STRENGTH: NetWatch = NetWatch(4);
+
+    /// 旗 `f` を含むか。
+    #[inline]
+    pub(crate) const fn contains(self, f: NetWatch) -> bool {
+        self.0 & f.0 != 0
+    }
+
+    /// 信号ごとの旗を設計の表から作る。
+    fn table(design: &MirDesign) -> IndexVec<SignalId, NetWatch> {
+        let n = &design.nets;
+        design
+            .signals
+            .indices()
+            .map(|s| {
+                let mut f = 0;
+                if !design.static_sens.get(s).is_empty() {
+                    f |= Self::PROC.0;
+                }
+                if !n.gate_sens.get(s).is_empty() || !n.comp_sens.get(s).is_empty() {
+                    f |= Self::NET.0;
+                }
+                if !n.gate_strength_sens.get(s).is_empty() {
+                    f |= Self::STRENGTH.0;
+                }
+                NetWatch(f)
+            })
+            .collect()
+    }
+}
+
 /// ノンブロッキング代入の更新 1 件。値は [`SchedState`] のワード列にコピーして持つ (ポインタを持たない)。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct NbaUpdate {
@@ -151,8 +230,8 @@ pub struct NbaUpdate {
 /// 未来の時刻スロット (M1。時間ホイールは M5)。
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct TimeSlot {
-    /// その時刻の Active に入れるスレッド (予約順)。
-    pub active: Vec<ThreadId>,
+    /// その時刻の Active に入れる要素 (予約順)。
+    pub active: Vec<ActiveItem>,
     /// その時刻の NBA 領域で反映する更新 (予約順。代入内遅延 `a <= #d b`)。
     pub nba: Vec<NbaUpdate>,
     /// `nba` の値のワード列。
@@ -197,8 +276,8 @@ pub struct SchedState {
     pub(crate) order: SchedOrder,
     /// shuffle モードの乱数の状態 (splitmix64)。スナップショットに含まれる。
     rng: u64,
-    pub(crate) active: VecDeque<ThreadId>,
-    pub(crate) inactive: Vec<ThreadId>,
+    pub(crate) active: VecDeque<ActiveItem>,
+    pub(crate) inactive: Vec<ActiveItem>,
     pub(crate) nba: Vec<NbaUpdate>,
     pub(crate) nba_values: Vec<u64>,
     pub(crate) future: BTreeMap<SimTime, TimeSlot>,
@@ -209,6 +288,16 @@ pub struct SchedState {
     pub(crate) gens: IndexVec<ThreadId, u64>,
     /// 同じスレッドを Active に二重に入れない。
     pub(crate) queued: IndexVec<ThreadId, bool>,
+    /// 同じゲートを Active に二重に入れない。
+    gate_queued: IndexVec<GateId, bool>,
+    /// 同じスイッチ網を Active に二重に入れない。
+    comp_queued: IndexVec<CompId, bool>,
+    /// 遅延の予約 (M2 plan §4.11)。
+    pub(crate) pending: PendingTable,
+    /// 上書き (`force`/`assign`) の状態 (M2 plan §5.1)。
+    pub(crate) overrides: OverrideTable,
+    /// 信号ごとの静的な「見ているもの」の旗 (設計から決まり、変わらない)。
+    net_watch: IndexVec<SignalId, NetWatch>,
     /// 終わったスレッド (`initial`) は `None` (N-6)。
     pub(crate) proc_threads: IndexVec<ProcInstId, Option<ThreadId>>,
     pub(crate) waits: IndexVec<SignalId, WaitList>,
@@ -223,6 +312,10 @@ pub struct SchedState {
     pub(crate) phase: u64,
     /// スレッドの ID の枠ごとの (最後に実行した区切りの番号, その区切りの中での再実行の回数) (M1-T28)。
     pub(crate) reruns: IndexVec<ThreadId, (u64, u64)>,
+    /// ゲートの再実行の回数 (形は `reruns` と同じ。M2 plan §4.4 の 3)。
+    gate_reruns: IndexVec<GateId, (u64, u64)>,
+    /// スイッチ網の再実行の回数。
+    comp_reruns: IndexVec<CompId, (u64, u64)>,
     /// 残りの燃料。
     pub(crate) fuel: u64,
     /// 実行中のスレッド (無ければ [`ThreadId::NONE`])。
@@ -233,6 +326,8 @@ pub struct SchedState {
     pub(crate) warned_time_overflow: bool,
     /// 起こすスレッドの作業領域 (中身は呼び出しの間で空)。
     wake_buf: Vec<ThreadId>,
+    /// ネットの処理の作業領域 (中身は呼び出しの間で空)。
+    pub(crate) scratch: NetScratch,
 }
 
 impl SchedState {
@@ -255,6 +350,11 @@ impl SchedState {
             free_threads: Vec::new(),
             gens: IndexVec::new(),
             queued: IndexVec::new(),
+            gate_queued: design.nets.gates.iter().map(|_| false).collect(),
+            comp_queued: design.nets.comps.iter().map(|_| false).collect(),
+            pending: PendingTable::default(),
+            overrides: OverrideTable::default(),
+            net_watch: NetWatch::table(design),
             proc_threads: design.proc_insts.iter().map(|_| None).collect(),
             waits: design.signals.iter().map(|_| WaitList::new()).collect(),
             postponed: Vec::new(),
@@ -263,11 +363,14 @@ impl SchedState {
             delta: 0,
             phase: 1,
             reruns: IndexVec::new(),
+            gate_reruns: design.nets.gates.iter().map(|_| (0, 0)).collect(),
+            comp_reruns: design.nets.comps.iter().map(|_| (0, 0)).collect(),
             fuel,
             current: ThreadId::NONE,
             started: false,
             warned_time_overflow: false,
             wake_buf: Vec::new(),
+            scratch: NetScratch::default(),
         }
     }
 
@@ -318,8 +421,8 @@ impl SchedState {
         &self.waits[sig]
     }
 
-    /// Active の中身 (並び順)。
-    pub fn active(&self) -> impl ExactSizeIterator<Item = ThreadId> + '_ {
+    /// Active の中身 (並び順。終わったスレッドの古い要素を含みうる)。
+    pub fn active(&self) -> impl ExactSizeIterator<Item = ActiveItem> + '_ {
         self.active.iter().copied()
     }
 
@@ -341,6 +444,32 @@ impl SchedState {
     /// このスロットで予約された `$strobe`。
     pub fn postponed(&self) -> &[(FuncId, InstId)] {
         &self.postponed
+    }
+
+    /// 遅延の予約の表。
+    pub fn pending(&self) -> &PendingTable {
+        &self.pending
+    }
+
+    /// 上書きの表。
+    pub fn overrides(&self) -> &OverrideTable {
+        &self.overrides
+    }
+
+    /// 決定性テスト用の要約のハッシュ (m-17): 遅延の予約の表、上書きの表、切り離したスレッドの集合。
+    pub fn content_hash(&self) -> u64 {
+        let mut w = Vec::new();
+        self.pending.digest(&mut w);
+        w.push(u64::MAX);
+        self.overrides.digest(&mut w);
+        w.push(u64::MAX);
+        w.extend(
+            self.threads
+                .iter_enumerated()
+                .filter(|(_, t)| t.as_ref().is_some_and(|t| t.detached))
+                .map(|(th, _)| u64::from(th.as_u32())),
+        );
+        fnv1a_words(&w)
     }
 
     /// 未来の時刻スロットの時刻 (昇順)。
@@ -387,13 +516,82 @@ impl SchedState {
     pub(crate) fn enqueue(&mut self, th: ThreadId) {
         if !self.queued[th] {
             self.queued[th] = true;
-            self.active.push_back(th);
+            let generation = self.gens[th];
+            self.active.push_back(ActiveItem::Thread { th, generation });
         }
     }
 
-    /// Active から 1 つ取り出す (規則 7)。
-    pub(crate) fn pop_active(&mut self) -> Option<ThreadId> {
-        let th = match self.order {
+    /// ゲートの評価を Active の末尾に入れる (既に入っていれば何もしない)。
+    pub(crate) fn enqueue_gate(&mut self, g: GateId) {
+        if !self.gate_queued[g] {
+            self.gate_queued[g] = true;
+            self.active.push_back(ActiveItem::Gate(g));
+        }
+    }
+
+    /// スイッチ網の再計算を Active の末尾に入れる (既に入っていれば何もしない)。
+    pub(crate) fn enqueue_comp(&mut self, c: CompId) {
+        if !self.comp_queued[c] {
+            self.comp_queued[c] = true;
+            self.active.push_back(ActiveItem::Comp(c));
+        }
+    }
+
+    /// スレッド `th` の今の世代の要素。
+    pub(crate) fn thread_item(&self, th: ThreadId) -> ActiveItem {
+        ActiveItem::Thread {
+            th,
+            generation: self.gens[th],
+        }
+    }
+
+    /// 要素がまだ有効か (スレッドは世代が同じ (m-11)、遅延の事象は取り消されていない)。
+    #[inline(always)]
+    fn is_live(&self, item: ActiveItem) -> bool {
+        match item {
+            ActiveItem::Thread { th, generation } => self.gens[th] == generation,
+            ActiveItem::Gate(_) | ActiveItem::Comp(_) => true,
+            ActiveItem::Pending { id, generation } => self.pending.is_live(id, generation),
+        }
+    }
+
+    /// Inactive・未来のスロットから移す要素を Active の末尾に入れる。無効になった要素は捨てる。
+    fn enqueue_item(&mut self, item: ActiveItem) {
+        if !self.is_live(item) {
+            return;
+        }
+        match item {
+            ActiveItem::Thread { th, .. } => self.enqueue(th),
+            ActiveItem::Gate(g) => self.enqueue_gate(g),
+            ActiveItem::Comp(c) => self.enqueue_comp(c),
+            // 有効な要素は予約ごとに 1 つしか無い。
+            ActiveItem::Pending { .. } => self.active.push_back(item),
+        }
+    }
+
+    /// Active から有効な要素を 1 つ取り出す (規則 7)。無効になった要素 (世代の不一致) は捨てて次を取る。
+    #[inline]
+    pub(crate) fn pop_active(&mut self) -> Option<ActiveItem> {
+        loop {
+            let item = self.pop_any()?;
+            if !self.is_live(item) {
+                // 旗は触らない (ID を再利用した新しいスレッドのもの)。
+                continue;
+            }
+            match item {
+                ActiveItem::Thread { th, .. } => self.queued[th] = false,
+                ActiveItem::Gate(g) => self.gate_queued[g] = false,
+                ActiveItem::Comp(c) => self.comp_queued[c] = false,
+                ActiveItem::Pending { .. } => {}
+            }
+            return Some(item);
+        }
+    }
+
+    /// 取り出し方の規則で 1 つ取り出す (要素の種類・有効かどうかを見ない)。
+    #[inline(always)]
+    fn pop_any(&mut self) -> Option<ActiveItem> {
+        match self.order {
             SchedOrder::Fifo => self.active.pop_front(),
             SchedOrder::Reverse => self.active.pop_back(),
             SchedOrder::Shuffle { .. } => {
@@ -407,9 +605,7 @@ impl SchedState {
                     self.active.remove(i)
                 }
             }
-        }?;
-        self.queued[th] = false;
-        Some(th)
+        }
     }
 
     /// splitmix64。
@@ -439,11 +635,8 @@ impl SchedState {
         if let Some(pi) = t.proc_inst {
             self.proc_threads[pi] = None;
         }
-        if self.queued[th] {
-            // 終わったスレッドが Active に残っていてはならない (ID の再利用で別のスレッドになる)。
-            self.queued[th] = false;
-            self.active.retain(|&x| x != th);
-        }
+        // Active・Inactive・未来のスロットに残った要素は、世代の不一致で捨てられる (m-11)。
+        self.queued[th] = false;
         if let Some(p) = t.parent {
             let pt = self.th_mut(p);
             debug_assert!(pt.join_pending > 0, "join_pending underflow");
@@ -471,17 +664,37 @@ impl SchedState {
         self.th_mut(th).registered.push(sig);
     }
 
-    /// 信号 `sig` を見ているもの (有効な待ち合わせか静的な感度) があるか (plan.md §2.6)。
-    pub(crate) fn has_watchers(&self, design: &MirDesign, sig: SignalId) -> bool {
-        self.waits[sig].live() > 0 || !design.static_sens.get(sig).is_empty()
+    /// 信号 `sig` の静的な「見ているもの」の旗。
+    #[inline]
+    pub(crate) fn net_watch(&self, sig: SignalId) -> NetWatch {
+        self.net_watch[sig]
     }
 
-    /// 信号 `sig` が変化した (`edge` は LSB の遷移)。静的な感度 (`ProcInstId` 順) → 動的な待ち合わせ
-    /// (登録順) の順に Active の末尾へ入れる (規則 2、R-21)。
+    /// 信号 `sig` を見ているもの (有効な待ち合わせ、静的な感度、ゲート・スイッチ網) があるか
+    /// (plan.md §2.6、M2 の m-12)。
+    #[inline]
+    pub(crate) fn has_watchers(&self, sig: SignalId) -> bool {
+        self.net_watch[sig] != NetWatch::default() || self.waits[sig].live() > 0
+    }
+
+    /// 信号 `sig` が変化した (`edge` は LSB の遷移)。静的な感度 (`ProcInstId` 順) → ゲート (`GateId` 順) →
+    /// スイッチ網 (`CompId` 順) → 動的な待ち合わせ (登録順) の順に Active の末尾へ入れる (規則 2、R-21、
+    /// M2 plan §4.4 の 5)。
     pub(crate) fn notify_change(&mut self, design: &MirDesign, sig: SignalId, edge: Edge) {
-        for &pi in design.static_sens.get(sig) {
-            if let Some(th) = self.proc_threads[pi] {
-                self.enqueue(th);
+        let watch = self.net_watch[sig];
+        if watch.contains(NetWatch::PROC) {
+            for &pi in design.static_sens.get(sig) {
+                if let Some(th) = self.proc_threads[pi] {
+                    self.enqueue(th);
+                }
+            }
+        }
+        if watch.contains(NetWatch::NET) {
+            for &g in design.nets.gate_sens.get(sig) {
+                self.enqueue_gate(g);
+            }
+            for &c in design.nets.comp_sens.get(sig) {
+                self.enqueue_comp(c);
             }
         }
         if self.waits[sig].live() == 0 {
@@ -526,7 +739,13 @@ impl SchedState {
 
     /// 時刻 `t` のスロットの Active にスレッドを予約する (規則 3: 予約順)。
     pub(crate) fn schedule_thread_at(&mut self, th: ThreadId, t: SimTime) {
-        self.future.entry(t).or_default().active.push(th);
+        let item = self.thread_item(th);
+        self.schedule_item_at(item, t);
+    }
+
+    /// 時刻 `t` のスロットの Active に要素を予約する (規則 3: 予約順)。
+    pub(crate) fn schedule_item_at(&mut self, item: ActiveItem, t: SimTime) {
+        self.future.entry(t).or_default().active.push(item);
     }
 
     /// NBA の更新を予約する。`at` が `None` なら今のスロットの NBA 領域、`Some(t)` なら時刻 `t` の
@@ -550,8 +769,17 @@ impl SchedState {
     }
 
     /// 次の時刻スロットの時刻。
-    pub(crate) fn next_slot_time(&self) -> Option<SimTime> {
-        self.future.keys().next().copied()
+    ///
+    /// 取り消された要素だけが残ったスロットは捨てる (取り消した予約がシミュレーションの終わりの時刻を
+    /// 延ばさないように)。
+    pub(crate) fn next_slot_time(&mut self) -> Option<SimTime> {
+        loop {
+            let (&t, slot) = self.future.first_key_value()?;
+            if !slot.nba.is_empty() || slot.active.iter().any(|&i| self.is_live(i)) {
+                return Some(t);
+            }
+            self.future.pop_first();
+        }
     }
 
     /// 時刻 `t` のスロットを始める: そのスロットの Active・NBA を移し、デルタを 0 にする。
@@ -561,11 +789,8 @@ impl SchedState {
         self.delta = 0;
         self.phase += 1;
         if let Some(slot) = self.future.remove(&t) {
-            for th in slot.active {
-                // 予約の後に終わったスレッドは無い (Delay 中のスレッドは終わらない)。
-                if self.threads.get(th).is_some_and(|x| x.is_some()) {
-                    self.enqueue(th);
-                }
+            for item in slot.active {
+                self.enqueue_item(item);
             }
             self.nba = slot.nba;
             self.nba_values = slot.values;
@@ -585,7 +810,7 @@ impl SchedState {
         Ok(())
     }
 
-    /// Active から取り出したスレッド `th` を実行する前に、今の Active 領域の区切りの中での再実行を
+    /// Active から取り出した要素 `item` を実行する前に、今の Active 領域の区切りの中での再実行を
     /// 数える (M1-T28)。
     ///
     /// 区切り = スロットの開始、または直前のデルタ ([`bump_delta`](Self::bump_delta)) から、次のデルタ
@@ -596,9 +821,22 @@ impl SchedState {
     ///
     /// 数え方はスレッドの ID と区切りの番号だけで決まるので決定的 (取り出し方 `--sched-order` を変えても、
     /// ループの中の同じスレッドが上限に達する)。費用は実行 1 回ごとに表の 1 要素の比較と加算。
-    pub(crate) fn note_run(&mut self, th: ThreadId, max_delta: u64) -> Result<(), RuntimeError> {
+    ///
+    /// ゲートとスイッチ網も同じ規則で数える (0 遅延のゲートの発振を止める。M2 plan §4.4 の 3)。遅延の事象は
+    /// 必ず後の時刻に起きるので数えない。
+    #[inline]
+    pub(crate) fn note_run(
+        &mut self,
+        item: ActiveItem,
+        max_delta: u64,
+    ) -> Result<(), RuntimeError> {
         let phase = self.phase;
-        let e = &mut self.reruns[th];
+        let e = match item {
+            ActiveItem::Thread { th, .. } => &mut self.reruns[th],
+            ActiveItem::Gate(g) => &mut self.gate_reruns[g],
+            ActiveItem::Comp(c) => &mut self.comp_reruns[c],
+            ActiveItem::Pending { .. } => return Ok(()),
+        };
         if e.0 != phase {
             *e = (phase, 0);
             return Ok(());
@@ -616,8 +854,8 @@ impl SchedState {
     /// Inactive を全部 Active の末尾に移す (規則 3)。
     pub(crate) fn move_inactive(&mut self) {
         let mut v = std::mem::take(&mut self.inactive);
-        for &th in &v {
-            self.enqueue(th);
+        for &item in &v {
+            self.enqueue_item(item);
         }
         v.clear();
         self.inactive = v;
@@ -660,6 +898,65 @@ mod tests {
         assert_eq!(wake_time(1, u64::MAX - 1), None);
         assert_eq!(wake_time(0, u64::MAX - 1), Some(u64::MAX - 1));
         assert_eq!(wake_time(5, 3), Some(8));
+    }
+
+    fn thread() -> Thread {
+        Thread {
+            stack: Vec::new(),
+            parent: None,
+            join_pending: 0,
+            registered: Vec::new(),
+            permanent: false,
+            proc_inst: None,
+            detached: false,
+        }
+    }
+
+    /// TC30-1 (m-11): 終わったスレッドの古い要素 (Active・Inactive・未来のスロット) は、ID を再利用した
+    /// 新しいスレッドを走らせない。古い要素を捨てるときに新しいスレッドの旗を壊さない。
+    #[test]
+    fn stale_thread_items_are_dropped() {
+        let d = crate::net::empty_design();
+        for order in [
+            SchedOrder::Fifo,
+            SchedOrder::Reverse,
+            SchedOrder::Shuffle { seed: 9 },
+        ] {
+            let mut s = SchedState::new(&d, order, u64::MAX);
+            let mut frames = FrameArena::new(1024);
+            let a = s.alloc_thread(thread());
+            s.enqueue(a);
+            let item = s.thread_item(a);
+            s.inactive.push(item);
+            s.schedule_thread_at(a, 7);
+            s.finish_thread(a, &mut frames);
+            // 要素が残っているだけの未来のスロットは実行しない。
+            assert_eq!(s.clone().next_slot_time(), None, "{order}");
+
+            let b = s.alloc_thread(thread());
+            assert_eq!(a, b);
+            assert!(!s.is_queued(b));
+            s.move_inactive();
+            assert_eq!(s.pop_active(), None, "{order}");
+            s.enqueue(b);
+            // 新しい要素だけが 1 回出る。
+            assert!(s.is_queued(b));
+            assert_eq!(s.pop_active(), Some(s.thread_item(b)));
+            assert_eq!(s.pop_active(), None);
+            s.schedule_thread_at(b, 9);
+            assert_eq!(s.next_slot_time(), Some(9));
+            s.begin_slot(9);
+            assert_eq!(s.pop_active(), Some(s.thread_item(b)));
+
+            // 古い要素と新しい要素が同時に Active にあっても、新しい要素は 1 回だけ。
+            s.enqueue(b);
+            s.finish_thread(b, &mut frames);
+            let c = s.alloc_thread(thread());
+            s.enqueue(c);
+            assert_eq!(s.active().len(), 2);
+            assert_eq!(s.pop_active(), Some(s.thread_item(c)));
+            assert_eq!(s.pop_active(), None);
+        }
     }
 
     #[test]

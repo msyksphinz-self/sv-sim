@@ -1448,7 +1448,7 @@ plan §3.8 の総当たりの定義を独立に書いて計算した: 各源 (�
 | V-81 | 集合の定義 (A-2、E-23、§6.3 の StL + StH + Pu1 = StX) | TC14, TC44 | M2a |
 | V-82 | wand/wor の強さの違うドライバは強い方、同じ強さの逆の値は wand 0 / wor 1 | TC14, TC22, TC46 | M2a |
 | V-83 | tri0 + We1 → 0 (Pu0)、tri1 + We0 → 1 | TC18, TC22, TC46 | M2a |
-| V-84 | trireg の保持は Me (既定)、減衰で x (`MeX`)、曖昧な駆動は comb(d, c) (plan v1.2) | TC26, TC46 | M2a |
+| V-84 | trireg の保持は Me (既定)、減衰で x (`MeX`)、曖昧な駆動は d の両端と c の hull (plan v1.5) | TC26, TC46 | M2a |
 | V-85 | 容量の大きい方が勝つ (W-11) | TC28 | M2a |
 | V-86 | Table 28-8 の減衰 (W-1, W-2, W-5, W-12) | TC16, TC47 | M2a |
 | V-87 | `tranif` の制御 x/z は HiZ までの範囲 (W-3, W-6, W-7, W-9) | TC21, TC47 | M2a |

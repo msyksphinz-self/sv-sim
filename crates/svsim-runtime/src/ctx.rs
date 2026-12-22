@@ -35,15 +35,19 @@ use svsim_common::diag::{DiagCode, Severity};
 use svsim_common::source::SourceMap;
 use svsim_common::{Interner, WordArena, WordOffset};
 use svsim_logic::ops::edge::{Edge, edge_l64};
+use svsim_logic::strength::SVal;
 use svsim_logic::{BitRef, L64, LogicRef, words_for};
 use svsim_mir::{
     FmtId, FrameLayout, FuncId, InstId, InstLoc, InstRefId, LocalSigId, MirDesign, MirScopeId,
-    ProcId, SignalId, SignalKind, SlotEntry, SysFuncId, SysTaskId, VType,
+    OverrideSiteId, ProcId, SignalId, SignalKind, SlotEntry, StoreKind, SysFuncId, SysTaskId,
+    VType,
 };
 
 use crate::codes;
 use crate::frame::{FrameArena, FrameError, FrameRef};
+use crate::net;
 use crate::output::{OutputSink, RtDiag};
+use crate::r#override as over;
 use crate::sched::{SchedState, SimTime};
 use crate::systask;
 use crate::thread::{Activation, Thread, ThreadId};
@@ -392,8 +396,8 @@ impl fmt::Display for RuntimeError {
             ),
             RuntimeError::ActiveLimit { time, limit } => write!(
                 f,
-                "a process was re-activated more than {limit} times in one Active region at time \
-                 {time} (--max-delta {limit}); zero-delay loop between processes?"
+                "a process (or gate/switch network) was re-activated more than {limit} times in one \
+                 Active region at time {time} (--max-delta {limit}); zero-delay loop between processes?"
             ),
             RuntimeError::CallDepth { limit } => {
                 write!(f, "subroutine call depth exceeds --max-call-depth {limit}")
@@ -561,8 +565,16 @@ impl RtCtx<'_> {
     /// Postponed モードでは `SubrStatic` 以外の信号への書き込みを `RT` エラーにする (書かない)。
     /// Postponed モードの `SubrStatic` への書き込みは値を書くだけで、待ち合わせも静的な感度も起こさない
     /// (N-7)。初期化モードの書き込みも変化事象を起こさない (R-26)。
+    ///
+    /// ドライバの枠への書き込みは、変化があれば書いたビットの範囲の単位をその場で解き、結果をネットに書いて
+    /// ネットの読み手を起こす (M2 plan §4.4 の 1)。`force`/`assign` の対象の信号は上書き中のビットを
+    /// 書かない (§10.6)。
     pub fn store(&mut self, dst: ResolvedPlace, src: ValueRef<'_>) -> Result<(), RuntimeError> {
         let info = &self.design.signals[dst.sig];
+        // PERF-1: 普通の信号の経路に足すのはこの分岐 1 つだけ (M2 plan §13.3 T10)。
+        if info.store != StoreKind::Plain {
+            return self.store_special(info.store, dst, src);
+        }
         let wake = match self.mode {
             CtxMode::Normal => true,
             CtxMode::Init => false,
@@ -573,10 +585,47 @@ impl RtCtx<'_> {
                 false
             }
         };
+        self.write_tracked(dst, info.ty, src, wake);
+        Ok(())
+    }
+
+    /// `StoreKind::Plain` でない信号への [`store`](Self::store)。
+    #[inline(never)] // 普通の信号の経路 (`store`) を小さく保つ
+    fn store_special(
+        &mut self,
+        kind: StoreKind,
+        dst: ResolvedPlace,
+        src: ValueRef<'_>,
+    ) -> Result<(), RuntimeError> {
+        if self.mode == CtxMode::Postponed {
+            return Err(RuntimeError::PostponedStore { sig: dst.sig });
+        }
+        match kind {
+            // 単位で管理しない (直接の) ビットへの書き込み。
+            StoreKind::Plain | StoreKind::Unit => {
+                self.write_signal(dst, src);
+                Ok(())
+            }
+            StoreKind::DriverSlot(k) => net::store_slot(self, k, dst, src),
+            StoreKind::Overridable => over::store(self, dst, src),
+        }
+    }
+
+    /// 信号の格納に `StoreKind` を見ずに書き、変われば読み手を起こす (初期化モードでは起こさない)。
+    /// ネットの解決の結果と上書きの値の書き込み用。Postponed では使わない。
+    #[inline(never)] // 普通の信号の経路 (`store`) を小さく保つ
+    pub(crate) fn write_signal(&mut self, dst: ResolvedPlace, src: ValueRef<'_>) {
+        let ty = self.design.signals[dst.sig].ty;
+        self.write_tracked(dst, ty, src, self.mode == CtxMode::Normal);
+    }
+
+    /// 値を書き、変われば VCD に記録し、`wake` なら読み手を起こす。
+    #[inline(always)]
+    fn write_tracked(&mut self, dst: ResolvedPlace, ty: VType, src: ValueRef<'_>, wake: bool) {
         // 見ているもの (待ち合わせ・静的な感度・VCD) が無ければ旧値と比べない (plan.md §2.6)。
         let record = self.mode != CtxMode::Init && self.vcd.changes.wants(dst.sig);
-        let track = record || (wake && self.sched.has_watchers(self.design, dst.sig));
-        let (changed, edge) = write_value(self.arena, dst, info.ty, src, track);
+        let track = record || (wake && self.sched.has_watchers(dst.sig));
+        let (changed, edge) = write_value(self.arena, dst, ty, src, track);
         if changed {
             if record {
                 self.vcd.changes.record(dst.sig);
@@ -585,7 +634,73 @@ impl RtCtx<'_> {
                 self.sched.notify_change(self.design, dst.sig, edge);
             }
         }
-        Ok(())
+    }
+
+    /// 遅延付きの駆動 (`assign #d w = e;`。`Inst::DriveDelayed`。§10.3.3、M2 plan §4.11、§5.4)。
+    ///
+    /// `delays` は全体の精度の刻みに換算済みの `[d]`、`[rise, fall]`、`[rise, fall, turnoff]`。慣性遅延:
+    /// 予約中の値と同じなら何もせず、違えば予約を取り消し、今の値と違うときだけ予約し直す (R-1)。全部 0 なら
+    /// [`store`](Self::store) と同じ (m-9)。`dst` の幅が 1 なら Table 28-9、2 以上なら §10.3.3 の規則で
+    /// 遅延を選ぶ。`src` は `dst` と同じ幅。
+    pub fn drive_delayed(
+        &mut self,
+        dst: ResolvedPlace,
+        src: ValueRef<'_>,
+        delays: &[u64],
+    ) -> Result<(), RuntimeError> {
+        net::delay::drive_delayed(self, dst, src, delays)
+    }
+
+    /// 信号 `sig` (配列なら要素の通し番号 `elem`) のビット `bit` の強度付きの値 (`%v`、MOS の入力。
+    /// §21.2.1.5、M2 plan §3.4、§7)。
+    ///
+    /// 強度の単位 (`trireg`・`supply*` を含む) は強度の面、`Res4 { s }` の単位は「4 値 + s」(`tri0`/`tri1` で
+    /// 全ドライバが z のビットは pull)、単位でないネットと変数は「4 値 + strong」(z は HiZ)。
+    pub fn strength_of(&self, sig: SignalId, elem: Option<u64>, bit: u32) -> SVal {
+        net::strength_of(self, sig, elem, bit)
+    }
+
+    // ---- 上書き (§10.6。中身は M2-T12) ----
+
+    /// `force` (§10.6.2): インスタンス `inst` の上書きの位置 `site` の対象を `src` で上書きする
+    /// (すぐに効く)。右辺の追従の本体があれば切り離して起動する。
+    pub fn force(
+        &mut self,
+        inst: InstId,
+        site: OverrideSiteId,
+        src: ValueRef<'_>,
+    ) -> Result<(), RuntimeError> {
+        over::force(self, inst, site, src)
+    }
+
+    /// `release` (§10.6.2)。
+    pub fn release(&mut self, inst: InstId, site: OverrideSiteId) -> Result<(), RuntimeError> {
+        over::release(self, inst, site)
+    }
+
+    /// 手続きの `assign` (§10.6.1)。
+    pub fn proc_assign(
+        &mut self,
+        inst: InstId,
+        site: OverrideSiteId,
+        src: ValueRef<'_>,
+    ) -> Result<(), RuntimeError> {
+        over::proc_assign(self, inst, site, src)
+    }
+
+    /// `deassign` (§10.6.1)。
+    pub fn deassign(&mut self, inst: InstId, site: OverrideSiteId) -> Result<(), RuntimeError> {
+        over::deassign(self, inst, site)
+    }
+
+    /// 追従の本体 (`ProcKind::Override`) の `Inst::OverrideWrite`。
+    pub fn override_write(
+        &mut self,
+        inst: InstId,
+        site: OverrideSiteId,
+        src: ValueRef<'_>,
+    ) -> Result<(), RuntimeError> {
+        over::override_write(self, inst, site, src)
     }
 
     /// ノンブロッキング代入を予約する (§10.4.2)。`delay = 0` なら今のスロットの NBA、> 0 なら
@@ -736,10 +851,27 @@ impl RtCtx<'_> {
             registered: Vec::new(),
             permanent: false,
             proc_inst: None,
+            detached: false,
         });
         self.sched.th_mut(parent).join_pending += 1;
         self.sched.enqueue(th);
         Ok(th)
+    }
+
+    /// 切り離したスレッドを起動する (`force` の追従、§9.4.5 の代入内イベントの子。M2 plan §5.1、§5.3。
+    /// 中身は M2-T12)。`init` の値を子の automatic 変数の先頭から順にコピーし、Active の末尾に入れる。
+    pub fn spawn_detached(
+        &mut self,
+        inst: InstId,
+        proc: ProcId,
+        init: &[ValueRef<'_>],
+    ) -> Result<ThreadId, RuntimeError> {
+        crate::thread::spawn_detached(self, inst, proc, init)
+    }
+
+    /// スレッド `th` と、その fork の子孫を強制終了する (M2 plan §5.2。中身は M2-T12)。
+    pub fn kill_thread(&mut self, th: ThreadId) -> Result<(), RuntimeError> {
+        crate::thread::kill_thread(self, th)
     }
 
     // ---- システムタスク (svsim-runtime::systask に委譲。N-9) ----
@@ -830,7 +962,7 @@ impl RtCtx<'_> {
 
 /// `plane` のビット `[lo, lo + n)` (n ≤ 64) を読む。スライスの外は 0。
 #[inline]
-fn get_bits(plane: &[u64], lo: u32, n: u32) -> u64 {
+pub(crate) fn get_bits(plane: &[u64], lo: u32, n: u32) -> u64 {
     debug_assert!((1..=64).contains(&n));
     let wi = (lo / 64) as usize;
     let sh = lo % 64;
@@ -845,7 +977,7 @@ fn get_bits(plane: &[u64], lo: u32, n: u32) -> u64 {
 
 /// `plane` のビット `[lo, lo + n)` (n ≤ 64) に `v` を書く。
 #[inline]
-fn set_bits(plane: &mut [u64], lo: u32, n: u32, v: u64) {
+pub(crate) fn set_bits(plane: &mut [u64], lo: u32, n: u32, v: u64) {
     debug_assert!((1..=64).contains(&n));
     let mask = if n < 64 { (1u64 << n) - 1 } else { u64::MAX };
     let v = v & mask;
@@ -861,7 +993,8 @@ fn set_bits(plane: &mut [u64], lo: u32, n: u32, v: u64) {
 
 /// アリーナの `dst` に `src` を書く。戻り値は (変化したか、値の LSB の遷移)。
 /// `track` が偽なら旧値と比べずに書き、`(false, Edge::None)` を返す。
-fn write_value(
+#[inline(always)] // 呼び出し元が増えても `store` の中で展開する (PERF-1)
+pub(crate) fn write_value(
     arena: &mut WordArena,
     dst: ResolvedPlace,
     ty: VType,

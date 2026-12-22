@@ -37,7 +37,7 @@
 //!
 //! | 層 | 関数 |
 //! |---|---|
-//! | 層 1 (1 ビット) | [`comb`]、[`SVal::from_logic`]、[`SVal::to_logic`]、[`reduce_nonresistive`]、[`reduce_resistive`]、[`gate_nary`]、[`gate_buf`]、[`gate_bufif`]、[`gate_mos`]、[`gate_cmos`] |
+//! | 層 1 (1 ビット) | [`comb`]、[`comb_table`]、[`SVal::from_logic`]、[`SVal::to_logic`]、[`reduce_nonresistive`]、[`reduce_resistive`]、[`gate_nary`]、[`gate_buf`]、[`gate_bufif`]、[`gate_mos`]、[`gate_cmos`] |
 //! | 層 2 (ビット列) | [`resolve_strength`] |
 //! | 書式 | [`format_strength`]、[`strength_code`] |
 //!
@@ -540,6 +540,33 @@ pub fn comb(k: WiredKind, a: SVal, b: SVal) -> SVal {
     lookup(&COMB_TABLES[k as usize], a, b)
 }
 
+/// 1 種類の配線の組み合わせの表への参照 ([`comb_table`]。M2-T10)。
+///
+/// [`comb`] は呼ぶたびに `LazyLock` の初期化の確認と種類の選択をするので、同じ種類で何ビットも組み合わせる
+/// 側 (runtime のネットの解決・スイッチ網) はこれを 1 回取り出してビットごとに [`CombTableRef::comb`] を引く。
+#[derive(Clone, Copy)]
+pub struct CombTableRef(&'static CombTable);
+
+impl CombTableRef {
+    /// [`comb`]`(k, a, b)` と同じ (`k` は [`comb_table`] に渡した種類)。
+    #[inline(always)]
+    pub fn comb(self, a: SVal, b: SVal) -> SVal {
+        lookup(self.0, a, b)
+    }
+}
+
+impl std::fmt::Debug for CombTableRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CombTableRef")
+    }
+}
+
+/// 配線の種類 `k` の組み合わせの表 (初回の使用時に作る。ヒープ確保はしない)。
+#[inline]
+pub fn comb_table(k: WiredKind) -> CombTableRef {
+    CombTableRef(&COMB_TABLES[k as usize])
+}
+
 /// 複数のドライバのビット列を解決する (層 2、§28.12、§6.6。plan §3.2 の 3)。
 ///
 /// `out[i] = comb(comb(drivers[0][i], drivers[1][i]), …)` (ドライバの順の左畳み込み)。
@@ -847,6 +874,19 @@ pub fn format_strength(v: SVal, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `comb_table(k).comb` は `comb(k, ..)` と全件で同じ (§28.12)。
+    #[test]
+    fn comb_table_matches_comb() {
+        for k in WiredKind::ALL {
+            let t = comb_table(k);
+            for a in SVal::ALL {
+                for b in SVal::ALL {
+                    assert_eq!(t.comb(a, b), comb(k, a, b));
+                }
+            }
+        }
+    }
 
     #[test]
     fn all_is_120_distinct_valid() {

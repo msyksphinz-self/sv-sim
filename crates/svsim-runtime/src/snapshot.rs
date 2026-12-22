@@ -1,7 +1,7 @@
 //! スナップショットと復元 (plan.md §2.3, §6.2、M1-T13。M4 の土台)。
 //!
 //! シミュレーションの状態は `WordArena` (信号) + [`FrameArena`] (活性化のフレーム) + [`SchedState`]
-//! (スレッド、キュー、待ち合わせ、`$monitor`、shuffle の乱数、燃料) で全部で、どれも添字とワード列だけ
+//! (スレッド、キュー、待ち合わせ、`$monitor`、shuffle の乱数、燃料、M2 の遅延の予約と上書き) で全部で、どれも添字とワード列だけ
 //! なので複製で取れる。VCD の書き出し状態は含まない (R-25)。backend は状態を持たない (plan.md §6.6)。
 
 use svsim_common::ArenaSnapshot;
@@ -24,6 +24,7 @@ impl SimSnapshot {
         ContentHashes {
             arena: self.arena.content_hash(),
             frames: self.frames.content_hash(),
+            sched: self.sched.content_hash(),
         }
     }
 
