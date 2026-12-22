@@ -424,3 +424,51 @@ fn eval_expression_directly() {
         assert_eq!(int_of(&eval_const(cx, id).unwrap()), 10);
     });
 }
+
+/// §5.7.1: 桁がマクロで分かれた数値は、つないだ綴りの値。桁として使えない部品はエラー (SM0036) で、
+/// 黙って捨てない。
+#[test]
+fn split_based_literal_values_5_7_1() {
+    for (src, want) in [
+        (
+            "`define W 8\nmodule m; parameter P = `W'hff; endmodule",
+            255,
+        ),
+        (
+            "`define V 1f\nmodule m; parameter P = 8'h`V; endmodule",
+            0x1f,
+        ),
+        (
+            "`define V 2e3\nmodule m; parameter P = 16'h`V; endmodule",
+            0x2e3,
+        ),
+        (
+            "`define B 'sh\nmodule m; parameter P = 8`B fe; endmodule",
+            -2,
+        ),
+    ] {
+        let l = lower(src);
+        l.assert_clean();
+        with_typeck(&l, "m", |cx| {
+            assert_eq!(int_of(&param(cx, &l, "P").0), want, "{src}");
+        });
+    }
+    lower("`define V 12\nmodule m; parameter P = 8'b`V; endmodule").assert_has("SM0036");
+}
+
+/// §11.7、§11.8.1: `$signed`/`$unsigned` の符号は定数でも残る。`?:` の結果の符号は選んだ枝でなく式の型。
+#[test]
+fn constant_signedness_11_8_1() {
+    let l = lower(
+        "module m; parameter [7:0] U = 8'hfe; parameter signed [7:0] S = 8'hfe;
+         parameter integer A = $signed(U); parameter integer B = $unsigned(S);
+         parameter integer C = 1 ? $signed(U) : U; parameter integer D = 1 ? $signed(U) : S;
+         endmodule",
+    );
+    l.assert_clean();
+    with_typeck(&l, "m", |cx| {
+        for (n, want) in [("A", -2), ("B", 254), ("C", 254), ("D", -2)] {
+            assert_eq!(int_of(&param(cx, &l, n).0), want, "{n}");
+        }
+    });
+}

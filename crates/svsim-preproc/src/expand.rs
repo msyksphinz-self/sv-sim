@@ -307,6 +307,31 @@ impl Preprocessor<'_> {
             }
             let mut text = self.spelling(l.span).to_vec();
             text.extend_from_slice(self.spelling(r.span));
+            if matches!(
+                l.kind,
+                TokenKind::IntBase | TokenKind::IntDigits | TokenKind::Punct(Punct::Apostrophe)
+            ) {
+                // 基数の後ろの桁 (`'h``v` の `v` が `1f` や `1?0`) は、字句解析器が桁と知らずに複数の
+                // トークンに切っている。元のテキストで続いている分は 1 つの桁の並びとしてつなぐ (§5.7.1)。
+                let mut end = r.span;
+                while let Some(n) = list.toks.get(i)
+                    && n.span.file == end.file
+                    && n.span.lo == end.hi
+                    && n.tv_len == 0
+                    && matches!(
+                        n.kind,
+                        TokenKind::Ident
+                            | TokenKind::UnsizedDecimal
+                            | TokenKind::RealLit
+                            | TokenKind::TimeLit
+                            | TokenKind::Punct(Punct::Question)
+                    )
+                {
+                    text.extend_from_slice(self.spelling(n.span));
+                    end = n.span;
+                    i += 1;
+                }
+            }
             let ltv: Vec<Trivia> = out.trivia_of(&l).to_vec();
             out.toks.pop();
             out.trivia.truncate(l.tv_start as usize);

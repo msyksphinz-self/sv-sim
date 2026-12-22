@@ -301,7 +301,28 @@ impl Preprocessor<'_> {
 
         // 本体: 行の残り (マクロ展開の中なら展開の残り)。
         let mut body = TokList::default();
-        while let Some(t) = self.take(mode, TriviaKind::Directive) {
+        let formal = |s: &[u8]| {
+            params
+                .as_ref()
+                .and_then(|ps| ps.iter().position(|q| q.name == s))
+                .map_or(u32::MAX, |i| i as u32)
+        };
+        let mut formal_of: Vec<u32> = Vec::new();
+        while let Some((next, _)) = self.peek(mode) {
+            // 基数の後に空白を挟んで書いた仮引数 (`8'h v`) は、字句解析器には数字の並び (`IntDigits`) に
+            // 見える。単語としては仮引数なので置き換える (§22.5.1)。空白が無い `8'hv` は 1 つの数値の一部。
+            let is_digits = next.kind == TokenKind::IntDigits
+                && (next.tv_len > 0 || next.flags.contains(TokenFlags::SPACE_BEFORE));
+            let f = if is_name(next.kind) || is_digits {
+                formal(self.spelling(next.span))
+            } else {
+                u32::MAX
+            };
+            self.mute_lex = is_digits && f != u32::MAX;
+            let t = self.take(mode, TriviaKind::Directive);
+            self.mute_lex = false;
+            let Some(t) = t else { break };
+            formal_of.push(f);
             last_span = t.tok.span;
             let mut x = t.tok;
             x.flags.remove(TokenFlags::AT_LINE_START);
@@ -313,20 +334,6 @@ impl Preprocessor<'_> {
                 body.push(x, &self.cur_triv, None);
             }
         }
-        let formal_of: Vec<u32> = body
-            .toks
-            .iter()
-            .map(|t| {
-                if !is_name(t.kind) {
-                    return u32::MAX;
-                }
-                let s = self.spelling(t.span);
-                params
-                    .as_ref()
-                    .and_then(|ps| ps.iter().position(|q| q.name == s))
-                    .map_or(u32::MAX, |i| i as u32)
-            })
-            .collect();
         let def_span = if last_span.file == p.tok.span.file && last_span.hi >= p.tok.span.lo {
             Span::new(p.tok.span.file, p.tok.span.lo, last_span.hi)
         } else {

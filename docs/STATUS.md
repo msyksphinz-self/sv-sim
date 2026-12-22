@@ -123,9 +123,10 @@
 | M2-T14a-slot レビュー | T14a-fix・T12-fix・T14a-slot のコードレビュー | code-reviewer | done |
 | M2-T11c | gate_sens・gate_strength_sens を (信号, ビット範囲) 単位にする (性能)。T14b-2 と T11b-fix の後、**M2a の受け入れの前** | implementer | done |
 | M2-T11c/T14b-1-fix/T11b-fix レビュー | 3 つの修正のコードレビュー | code-reviewer | done |
-| M2-T11e | 遅延の付いた強度のネットで、ビットごとの駆動が N 個のときの二次 (`delay.rs` の `schedule_unit_strength`) と nit 3 件。T11d の後 | implementer | todo |
+| M2-T11e | 遅延の付いた強度のネットで、ビットごとの駆動が N 個のときの二次 (`delay.rs` の `schedule_unit_strength`) と nit 3 件、`$value$plusargs` の変換できない文字 (B6)、trireg の模型との不一致の確認。T11d の後 | implementer | doing |
 | M2a 受け入れ | test-plan §4.1・§4.2 の全項目 → test-report.md。60 項目中 59 合格、条件付き 1 (IV-1 の分母)。**ユーザの承認待ち** | test-runner | blocked |
-| M2-FIX1 | 受け入れで見つかった黙って誤る 2 件 (`$display` の引数の `$signed`、`` `W'hff ``) と B3・B4・B6、性能・スナップショットのテストの追加 | implementer | doing |
+| M2-FIX1 | 受け入れで見つかった黙って誤る 2 件 (`$display` の引数の `$signed`、`` `W'hff ``) と B3・B4・B6、性能・スナップショットのテストの追加 | implementer | done |
+| M2-FIX1/T11d レビュー | 2 つの修正のコードレビュー | code-reviewer | doing |
 | M2-T11d | 連続代入の感度もビットの範囲で引く (性能。`generate` で効く)。M2b の最初 | implementer | done |
 | M2-T11f | `@(v[i])`・`@(posedge v[i])` の待ち合わせもビットの範囲で引く。`always @*` は V-133 の結果まで信号全体のまま。引数だけで決まる関数を呼ぶ assign も候補 | implementer | todo |
 | M2-T20b | VCS 確認集に V-122〜V-131 を足す | test-planner | done |
@@ -366,6 +367,7 @@
 | 2026-12-22 | M2a の受け入れ | 60 項目中 59 合格、未実施 0。IV-1 (ivtest 70%) は分母で変わる: 元の分母 176/272 = 64.7%、M2b の機能 33・specify/SDF 25・INFLOOP 9 を外すと 176/205 = 85.9% (test-runner の独立の判断。`$countdrivers` と V-123 は外さない)。plan の U-2 は分母をユーザに再確認する前提なので、**承認まで M2a を完了にしない**。M2b の 33 件は M2b の受け入れで分母に戻す。ivtest の Unexpected 109 件に M2a の機能の誤りは無し。**M1 からの誤り 2 件をマネージャが再現**: `$display("%0d",$signed(8'hfe))` が 254、`` `define W 8 `` の `` `W'hff `` が 8 → M2-FIX1 で最優先に直す | マネージャ |
 | 2026-12-22 | M2-T11c・T14b-1-fix・T11b-fix のレビュー | 3 つとも承認 (blocker 0、major 0、minor 1、nit 3)。読み手を全部起こす版との照合 23,700 設計 × 4 順で不一致 0。minor (以前からある): `wire [N-1:0] #1 y;` を強度付きのゲート N 個で駆動すると N² (12,000 個で 4 回の全反転に 4.6 秒) → T11e。trireg ありの Python の模型との不一致 10 設計は、変更前の版と出力が同じ。模型が途中の時刻の駆動を見ないためと見るが、1 件ずつは追っていない → T11e で確かめる | マネージャ |
 | 2026-12-22 | M2-T11d | 取り込み。`assign y[i]=~v[i];` 12,288 個の 1 ビットの変化 2.0 ms → 約 1 µs、鎖 129 → 約 3 ms。乱数 2 万設計で「全部起こす」表と不一致 0。4,491 ファイル × 4 順の出力の差は `pr2901556` の shuffle だけ (同じ時刻の `$display` の分かれ方。最終の値は同じ)。counter の命令数 0.00%、フィールドで読む小さい RTL は +1〜2.3% (承認)。メモリ +4.7% (assign 10 万個)。**残り**: `always @*`・`@(v[i])` の待ち合わせの同じ二次 (12,288 個で 2〜8 ms) → T11f。`always @*` を狭めると本体の `$display` の回数が変わるので、V-133 で VCS を確かめるまで狭めない | マネージャ |
+| 2026-12-22 | M2-FIX1 | 取り込み。(B1) `$display`・`$itor`・遅延・添字などの引数で `$signed`/`$unsigned` が効かない誤り。同じ原因で、親子で符号の違うポートと、定数式の `?:` の符号も直した。(B2) 大きさ・基数・桁が別トークンの数値 (`` `W'hff ``、`` `define H(a) 8'h a ``、`` 'h``v ``)。使えないトークンが残れば必ず SM0036。(B3) 条件が x の実数の `?:` は両辺が等しければその値。(B4) `{0{f(x)}}` のオペランドを 1 回評価。ivtest **1285 / 102 / 382**。TC11・TC52・TC53 の自動テストを追加。**決定 (B6)**: `$value$plusargs` は変換できない文字があれば変数を `'bx` にする (§21.6 (記憶)、ivtest pr2202706c と同じ)。V-74 の暫定も変える → T11e で直す | マネージャ |
 
 ## M1 に持ち越す作業 (バックログ)
 | 項目 | 由来 |

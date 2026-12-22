@@ -30,7 +30,7 @@ use svsim_sema::hir::{
 
 use crate::body::{Lw, Src, reserve_fork_child, stmt_scope};
 use crate::expr::{
-    StoreKind, U32_2, coerce, drive, expr, int_const, lv_read, lvalue, pin, store, to_drive,
+    StoreKind, U32_2, coerce, drive, exact, expr, int_const, lv_read, lvalue, pin, store, to_drive,
     to_temp, truth, ty_of,
 };
 use crate::ports::PortConnSource;
@@ -348,7 +348,10 @@ fn timing(lw: &mut Lw<'_, '_>, t: &Timing, body: Option<StmtId>) {
     match t {
         Timing::Delay(e) => {
             let amount = match src.typed.root(*e) {
-                Some(r) => expr(lw, src, r),
+                Some(r) => {
+                    let v = expr(lw, src, r);
+                    exact(lw, src, r, v)
+                }
                 None => int_const(lw, U32_2, 0),
             };
             let r = lw.b.new_block();
@@ -471,6 +474,7 @@ fn assign(
             let v = coerce(lw, v, rt, lt);
             let dl = src.typed.root(*d).map(|dr| {
                 let x = expr(lw, src, dr);
+                let x = exact(lw, src, dr, x);
                 pin(lw, x, ty_of(src, dr))
             });
             store(lw, &lv, v, StoreKind::Nba(dl));
@@ -524,6 +528,7 @@ fn drive_delay(lw: &mut Lw<'_, '_>, delay: Option<&HirDelay>) -> Option<[Option<
     Some([Some(d.rise), d.fall, d.turnoff].map(|e| {
         let e = src.typed.root(e?)?;
         let v = expr(lw, src, e);
+        let v = exact(lw, src, e, v);
         Some(pin(lw, v, ty_of(src, e)))
     }))
 }

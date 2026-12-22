@@ -432,10 +432,18 @@ impl Ev<'_, '_> {
         }
         let cv = truth_of(&self.vals.pop().expect("value"));
         match cv {
-            Logic::L1 => self.ev_chain(t),
-            Logic::L0 => self.ev_chain(f),
+            Logic::L1 | Logic::L0 => {
+                let r = self.ev_chain(if cv == Logic::L1 { t } else { f });
+                if r.is_ok() {
+                    // 結果の符号は選んだ枝ではなく式の型 (両辺で決まる。§11.8.1)。
+                    let ty = self.cx.texprs[e].ty;
+                    let v = self.vals.pop().expect("value");
+                    self.vals.push(with_sign_of(v, ty));
+                }
+                r
+            }
             _ => {
-                // 両方を評価してビットごとに合成 (実数は 0.0。暫定)。
+                // 両方を評価して合成 ([`cond_merge`])。
                 if let Err(x) = self.ev_chain(t) {
                     return Err(x);
                 }
@@ -483,11 +491,22 @@ impl Ev<'_, '_> {
             TExprKind::Repl { count, .. } => count,
             _ => 1,
         };
+        let items = match &x.kind {
+            TExprKind::Concat(items) | TExprKind::Repl { items, .. } => items,
+            _ => unreachable!(),
+        };
+        // 回数 0 の複製は評価だけして値に入れない (§11.4.12.1)。
         let parts: Vec<LogicVec> = self
             .vals
             .drain(self.vals.len() - n..)
-            .map(|v| int_of(&v, 1).0)
+            .zip(items)
+            .filter(|(_, i)| !self.cx.texprs[**i].is_zero_repl())
+            .map(|(v, _)| int_of(&v, 1).0)
             .collect();
+        if count == 0 {
+            self.vals.push(mk_int(LogicVec::filled(1, Logic::X), x.ty));
+            return;
+        }
         let refs: Vec<&LogicVec> = parts.iter().collect();
         let v = LogicVec::concat(&refs);
         let v = if count == 1 { v } else { v.replicate(count) };
@@ -1105,7 +1124,7 @@ fn apply1(cx: &TyCx<'_>, e: TExprId, v: ConstValue) -> R<ConstValue> {
             ConstValue::int(lv(r), false)
         }
         TExprKind::Conv { .. } => conv(x, v),
-        TExprKind::MinTypMax { .. } => v,
+        TExprKind::MinTypMax { .. } => with_sign_of(v, x.ty),
         TExprKind::Select {
             sel: SelectKind::BitsConst { lo, width },
             ..
@@ -1206,10 +1225,25 @@ fn logical(op: LogicalOp, a: Logic, b: &ConstValue) -> ConstValue {
     )
 }
 
-/// `?:` の条件が X/Z のときの合成 (§11.4.11)。実数は 0.0 (暫定)。
+/// 値はそのままで、符号だけ型 `ty` のものにする。
+fn with_sign_of(v: ConstValue, ty: VType) -> ConstValue {
+    match v {
+        ConstValue::Int { v, .. } => ConstValue::Int {
+            v,
+            signed: ty.is_signed(),
+        },
+        v => v,
+    }
+}
+
+/// `?:` の条件が X/Z のときの合成 (§11.4.11)。実数は、両辺が等しければその値、
+/// 等しくなければ 0.0 (型の既定値、表 7-1)。
 fn cond_merge(a: ConstValue, b: ConstValue, ty: VType) -> ConstValue {
     if ty == VType::Real {
-        return ConstValue::Real(0.0);
+        return match (a, b) {
+            (ConstValue::Real(a), ConstValue::Real(b)) if a == b => ConstValue::Real(a),
+            _ => ConstValue::Real(0.0),
+        };
     }
     let w = ty.width().unwrap_or(1);
     let (a, sa) = int_of(&a, w);

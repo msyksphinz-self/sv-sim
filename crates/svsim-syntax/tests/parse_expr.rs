@@ -810,3 +810,20 @@ fn diag_codes_are_registered() {
         assert!(svsim_syntax::codes::ALL.contains(c));
     }
 }
+
+// ------------------------------------------------------------------------------------------------
+// 部品に分かれた基数付きの数値 (§5.7.1)
+// ------------------------------------------------------------------------------------------------
+
+#[test]
+fn based_number_takes_every_token_5_7_1() {
+    // 大きさ・基数・桁は 1 つの LiteralExpr になる (間の空白は許される)。
+    for src in ["8'hff", "8 'h ff", "8 'hff", "'h ff"] {
+        let p = parse_expr(src);
+        assert!(p.codes().is_empty(), "{src}: {:?}", p.codes());
+        assert_eq!(find_all(&p.tree, SyntaxKind::LiteralExpr).len(), 1, "{src}");
+        p.assert_lossless(src);
+    }
+    // 桁の後の空白の先は数値の一部ではない。
+    assert!(!parse_expr("8'h 1 f").codes().is_empty());
+}

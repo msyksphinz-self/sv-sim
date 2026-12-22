@@ -137,13 +137,18 @@ ast_node!(
     LiteralExpr
 );
 impl<'t> LiteralExpr<'t> {
-    /// リテラルのトークン (基数付きの数値は 2〜3 個)。
+    /// リテラルのトークン (基数付きの数値は 2〜3 個。マクロ展開で部品が分かれればもっと多い)。
     pub fn tokens(self) -> impl Iterator<Item = TokenRef<'t>> {
         self.0.child_tokens()
     }
     /// 基数付きの数値 (`[size] base digits`、§5.7.1) なら `true`。
     pub fn is_based(self) -> bool {
-        self.tokens().any(|t| t.kind() == TokenKind::IntBase)
+        self.tokens().any(|t| {
+            matches!(
+                t.kind(),
+                TokenKind::IntBase | TokenKind::Punct(Punct::Apostrophe)
+            )
+        })
     }
 }
 

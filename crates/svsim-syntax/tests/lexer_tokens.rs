@@ -735,3 +735,19 @@ fn verilog_module_smoke() {
     assert!(k.contains(&IntSize));
     assert_eq!(*k.last().unwrap(), Kw(Keyword::Endmodule));
 }
+
+/// §22.5.1: マクロの本体は改行で終わるので、本体の最後の基数 (`'h`) は次の行の語を桁にしない。行の継続の先と、
+/// 普通のテキストの改行の先 (§5.7.1) は桁。
+#[test]
+fn s22_5_1_base_at_the_end_of_a_define() {
+    for src in ["`define B 'h\nface", "`define B 'h // c\r\nface"] {
+        assert_eq!(
+            lex(src).kinds(),
+            [Directive, Ident, IntBase, Ident],
+            "{src}"
+        );
+    }
+    let l = lex("`define B 'h \\\nface");
+    assert_eq!(l.kinds(), [Directive, Ident, IntBase, IntDigits]);
+    assert_eq!(lex("8 'h\nface").kinds(), [IntSize, IntBase, IntDigits]);
+}

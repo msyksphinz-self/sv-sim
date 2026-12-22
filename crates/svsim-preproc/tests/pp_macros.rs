@@ -409,3 +409,34 @@ fn predefined_coverage_macros_override() {
     let r = run_files_with(&[("a.sv", "`SV_COV_OK\n")], opts);
     assert_eq!(r.out(), "9");
 }
+
+/// §5.7.1、§22.5.1: 基数の後ろの仮引数は、間に空白があれば (`8'h v`) 置き換える。仮引数の名前が 16 進の
+/// 桁 (`a`) や x でも同じ。空白の無い `8'hv` は 1 つの数値の一部なので置き換えない。
+#[test]
+fn formal_after_a_based_number_base_5_7_1() {
+    assert_eq!(ok("`define H(v) 8'h v\nx = `H(1f);\n"), "x = 8 'h 1 f ;");
+    assert_eq!(ok("`define H(a) 8'h a\nx = `H(35);\n"), "x = 8 'h 35 ;");
+    assert_eq!(ok("`define H(a) 8'ha\nx = `H(35);\n"), "x = 8 'h a ;");
+}
+
+/// §22.5.1 (` `` `)、§5.7.1: 貼り付けた桁は、複数のトークンに切れていても 1 つの桁の並びになる。
+#[test]
+fn paste_joins_all_digits_after_a_base_5_7_1() {
+    assert_eq!(ok("`define P(v) 8'h``v\nx = `P(1f);\n"), "x = 8 'h 1f ;");
+    assert_eq!(ok("`define P(v) 4'b``v\nx = `P(1?0);\n"), "x = 4 'b 1?0 ;");
+}
+
+/// `svsim preprocess` の出力では、分かれた桁の間に空白を入れず、条件演算子の `?` の前には入れる (§5.7.1)。
+#[test]
+fn rendered_split_digits_stay_one_number_5_7_1() {
+    let text = |src: &str| {
+        let r = run_files_with(&[("t.v", src)], PreprocOptions::default());
+        assert!(r.errors().is_empty(), "{}", r.rendered());
+        svsim_preproc::render_text(&r.sm, &r.outs[0])
+            .trim()
+            .to_string()
+    };
+    assert_eq!(text("`define V 1F\nx = 8'h`V;\n"), "x = 8'h1F;");
+    assert_eq!(text("`define B b\nx = 8'`B 10xz;\n"), "x = 8'b 10xz;");
+    assert_eq!(text("`define V 1\nx = 4'h`V?5:6;\n"), "x = 4'h1 ?5:6;");
+}

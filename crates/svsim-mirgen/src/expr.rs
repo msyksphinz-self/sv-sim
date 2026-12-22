@@ -23,12 +23,22 @@
 //! - `a && b`/`a || b`: 右の `effects` が偽なら両方を評価して論理演算。真なら左の真理値で分岐し、
 //!   確定 0 (`&&`)・確定 1 (`||`) のときだけ右を評価しない。X/Z と、もう一方の値では右も評価して論理演算で
 //!   合わせる。
+//!
+//! # 値の符号 (§11.7、§11.8.1)
+//! 実行系は、演算の符号は命令 (`Extend`/`Lt`/`ToReal` など) から取るが、システムタスク・関数の引数
+//! (`$display("%0d", e)`、`$itor(e)`)、遅延、配列の添字では**オペランドの型**から取る。そこで `expr` が返す
+//! 一時値・定数の型は、いつも型付きの木のノードの型と符号まで同じにする (符号だけが変わる `$signed`/
+//! `$unsigned`・`+e` などは `retype` で型を付け替える)。命令が符号を持つ演算の子だけは、写しを
+//! 省くため付け替えない (`W::EvalAny`)。
+//! 信号の直接の読み出しの型は、ポートの接続で親の宣言の型になることがあるので、オペランドの型を見る使い手は
+//! `exact` を通す。
 
 use svsim_logic::{BitVec, Logic, LogicVec};
 use svsim_mir::{
     AutoPlace, BitSel, BlockId, Inst, MirOp, Operand, Place, ReduceOp as MReduce, Sel, SigPlace,
     TempId, Terminator, VType,
 };
+use svsim_sema::hir::DeclRole;
 use svsim_sema::typeck::{
     CompareOp, ConvKind, LogicalOp, ReduceOp, SelectKind, ShiftOp, TBinaryOp, TExprId, TExprKind,
     TUnaryOp,
@@ -42,8 +52,12 @@ use crate::slots::{DriveLeaf, DrivePart};
 /// 式の作業 1 個。
 #[derive(Clone, Copy, Debug)]
 enum W {
-    /// 評価して値を値の列に積む。
+    /// 評価して値を値の列に積む。値の型は符号までノードの型と同じ (信号の直接の読み出しを除く)。
     Eval(TExprId),
+    /// `Eval` と同じだが、値の型の符号は問わない (親の命令が符号を持つ)。
+    EvalAny(TExprId),
+    /// 値の列の先頭 (ノード `.0` の値) を、ノード `.1` の型に付け替える (符号だけが違う)。
+    Retype(TExprId, TExprId),
     /// 値の列の先頭が信号の直接の読み出しなら一時値に写す (後ろの兄弟の副作用から守る)。
     Pin(TExprId),
     /// 子の値 (値の列の最後の n 個) から演算を出す。
@@ -164,6 +178,52 @@ pub(crate) fn to_temp(lw: &mut Lw<'_, '_>, v: Operand, ty: VType) -> TempId {
         unreachable!()
     };
     t
+}
+
+/// 値 `v` (型 `from`) を、符号だけが違う型 `ty` の値にする (§11.7: ビットは変えない)。
+fn retype(lw: &mut Lw<'_, '_>, v: Operand, from: VType, ty: VType) -> Operand {
+    if from.is_signed() == ty.is_signed() || !from.same_shape(ty) {
+        return v;
+    }
+    match v {
+        Operand::Const(c) => {
+            let w = lw.d.consts.words(c).to_vec();
+            Operand::Const(lw.d.consts.push_words(ty, &w))
+        }
+        _ => emit_op(lw, MirOp::Copy, &[v], ty),
+    }
+}
+
+/// 式 `e` の値 `v` を、**オペランドの型を見る使い手** (システムタスク・関数の引数、遅延) に渡せる形にする。
+///
+/// ポートは、接続した相手の宣言と 1 つの信号にまとめられることがあり (§23.3.3)、そのとき信号の型は外側の
+/// 宣言のもの (符号が違ってよい) になる。ポートと階層名の直接の読み出しは、宣言の型の一時値に写す。
+pub(crate) fn exact(lw: &mut Lw<'_, '_>, src: Src<'_>, e: TExprId, v: Operand) -> Operand {
+    let Operand::Sig(p) = v else { return v };
+    let ty = ty_of(src, e);
+    if p.sel.bits != BitSel::All || !ty.is_int() {
+        return v; // ビットの選択は符号なし (§11.5.1)
+    }
+    let mut cur = e;
+    let shared = loop {
+        match &src.typed.texprs[cur].kind {
+            TExprKind::Select { base, .. } => cur = *base,
+            TExprKind::MinTypMax { chosen } => cur = *chosen,
+            TExprKind::Unary {
+                op: TUnaryOp::Plus,
+                arg,
+            } => cur = *arg,
+            TExprKind::Signal(d) => {
+                break matches!(src.m.decls[*d].role, DeclRole::Port { .. });
+            }
+            _ => break true,
+        }
+    };
+    if shared {
+        emit_op(lw, MirOp::Copy, &[v], ty)
+    } else {
+        v
+    }
 }
 
 /// 値 `v` が信号・automatic 変数の直接の読み出しなら一時値に写す。
@@ -379,14 +439,16 @@ fn kids(lw: &Lw<'_, '_>, src: Src<'_>, id: TExprId) -> Vec<TExprId> {
 }
 
 /// 子を左から評価する作業を積む (後ろの兄弟に副作用があれば前の子を一時値に写す)。
-fn push_kids(work: &mut Vec<W>, src: Src<'_>, ks: &[TExprId]) {
+///
+/// `any`: 親の命令が符号を持ち、子の値の型の符号を見ない。
+fn push_kids(work: &mut Vec<W>, src: Src<'_>, ks: &[TExprId], any: bool) {
     // 後ろから積むので、「後ろの兄弟のどれかに副作用がある」を累積で持てば O(n)。
     let mut later = false;
     for &k in ks.iter().rev() {
         if later {
             work.push(W::Pin(k));
         }
-        work.push(W::Eval(k));
+        work.push(if any { W::EvalAny(k) } else { W::Eval(k) });
         later |= src.typed.texprs[k].effects;
     }
 }
@@ -404,7 +466,12 @@ pub fn expr(lw: &mut Lw<'_, '_>, src: Src<'_>, root: TExprId) -> Operand {
     let mut logs: Vec<LogSt> = Vec::new();
     while let Some(w) = work.pop() {
         match w {
-            W::Eval(id) => eval_node(lw, src, id, &mut work, &mut vals),
+            W::Eval(id) => eval_node(lw, src, id, true, &mut work, &mut vals),
+            W::EvalAny(id) => eval_node(lw, src, id, false, &mut work, &mut vals),
+            W::Retype(arg, id) => {
+                let v = vals.pop().expect("value");
+                vals.push(retype(lw, v, ty_of(src, arg), ty_of(src, id)));
+            }
             W::Pin(id) => {
                 let v = vals.pop().expect("value");
                 let v = pin(lw, v, ty_of(src, id));
@@ -571,7 +638,17 @@ pub fn expr(lw: &mut Lw<'_, '_>, src: Src<'_>, root: TExprId) -> Operand {
         }
     }
     debug_assert_eq!(vals.len(), 1);
-    vals.pop().expect("expression value")
+    let v = vals.pop().expect("expression value");
+    debug_assert!(
+        match v {
+            Operand::Temp(t) => lw.b.temps[t].ty == ty_of(src, root),
+            Operand::Const(c) => lw.d.consts.ty(c) == ty_of(src, root),
+            _ => true,
+        },
+        "the operand type differs from the type of the expression {:?}",
+        src.typed.texprs[root]
+    );
+    v
 }
 
 /// `dst = v` (一時値・automatic 変数は `Copy`、信号は `Store`)。
@@ -594,16 +671,26 @@ pub(crate) fn set(lw: &mut Lw<'_, '_>, dst: Place, v: Operand, ty: VType) {
     }
 }
 
-/// ノード 1 個の評価を始める。
+/// ノード 1 個の評価を始める (`exact`: 値の型の符号をノードの型に合わせる)。
 fn eval_node(
     lw: &mut Lw<'_, '_>,
     src: Src<'_>,
     id: TExprId,
+    exact: bool,
     work: &mut Vec<W>,
     vals: &mut Vec<Operand>,
 ) {
     let x = &src.typed.texprs[id];
     let ty = x.ty;
+    // 値をそのまま通すノード (`arg` の値がこのノードの値)。
+    let mut pass = |arg: TExprId| {
+        if exact {
+            work.push(W::Retype(arg, id));
+            work.push(W::Eval(arg));
+        } else {
+            work.push(W::EvalAny(arg));
+        }
+    };
     match &x.kind {
         TExprKind::Const(c) => {
             let v = const_of(lw, src, *c, ty);
@@ -627,19 +714,19 @@ fn eval_node(
             let v = x_const(lw, ty);
             vals.push(v);
         }
-        TExprKind::MinTypMax { chosen } => work.push(W::Eval(*chosen)),
+        TExprKind::MinTypMax { chosen } => pass(*chosen),
         TExprKind::Unary {
             op: TUnaryOp::Plus,
             arg,
-        } => work.push(W::Eval(*arg)),
+        } => pass(*arg),
         TExprKind::SysCall { func, args }
             if matches!(
                 func,
                 svsim_mir::SysFuncId::Signed | svsim_mir::SysFuncId::Unsigned
             ) && args.first().copied().flatten().is_some() =>
         {
-            // §11.7: 値はそのまま (符号は使う側の演算が持つ)。
-            work.push(W::Eval(args[0].expect("arg")));
+            // §11.7: ビットはそのままで、型の符号だけが変わる。
+            pass(args[0].expect("arg"));
         }
         TExprKind::Cond { c, t, e }
             if src.typed.texprs[*t].effects || src.typed.texprs[*e].effects =>
@@ -654,12 +741,14 @@ fn eval_node(
         TExprKind::Select { .. } if place_select(src, id) => {
             let ks = select_indices(src, id);
             work.push(W::SelPlace(id));
-            push_kids(work, src, &ks);
+            push_kids(work, src, &ks, false);
         }
         _ => {
             let ks = kids(lw, src, id);
             work.push(W::Apply(id));
-            push_kids(work, src, &ks);
+            // 利用者の関数の引数は仮引数の型の変数に写すので、符号を見ない。
+            let any = !matches!(x.kind, TExprKind::SysCall { .. } | TExprKind::Select { .. });
+            push_kids(work, src, &ks, any);
         }
     }
 }
@@ -680,9 +769,25 @@ fn apply(lw: &mut Lw<'_, '_>, src: Src<'_>, id: TExprId, ops: &[Operand]) -> Ope
     let x = &src.typed.texprs[id];
     let ty = x.ty;
     let signed = ty.is_signed();
+    // 回数 0 の複製は、要素を評価するだけで値に入れない (§11.4.12.1)。
+    let mut kept = Vec::new();
+    let ops = match &x.kind {
+        TExprKind::Repl { count: 0, .. } => return x_const(lw, ty),
+        TExprKind::Concat(items) | TExprKind::Repl { items, .. }
+            if items.iter().any(|i| src.typed.texprs[*i].is_zero_repl()) =>
+        {
+            for (i, o) in items.iter().zip(ops) {
+                if !src.typed.texprs[*i].is_zero_repl() {
+                    kept.push(*o);
+                }
+            }
+            &kept[..]
+        }
+        _ => ops,
+    };
     let op = match &x.kind {
         TExprKind::Unary { op, .. } => match op {
-            TUnaryOp::Plus => return ops[0],
+            TUnaryOp::Plus => unreachable!("evaluated by eval_node"),
             TUnaryOp::Minus => MirOp::Neg,
             TUnaryOp::BitNot => MirOp::Not,
         },
@@ -725,11 +830,14 @@ fn apply(lw: &mut Lw<'_, '_>, src: Src<'_>, id: TExprId, ops: &[Operand]) -> Ope
         TExprKind::Cond { .. } => MirOp::Cond,
         TExprKind::Concat(_) => MirOp::Concat,
         TExprKind::Repl { count, items } => {
-            if items.len() == 1 {
+            if ops.len() == 1 {
                 MirOp::Repl { count: *count }
             } else {
                 let (mut w, mut f) = (0u32, false);
                 for it in items {
+                    if src.typed.texprs[*it].is_zero_repl() {
+                        continue;
+                    }
                     let t = ty_of(src, *it);
                     w += t.width().unwrap_or(0);
                     f |= t.is_four_state();
@@ -738,7 +846,18 @@ fn apply(lw: &mut Lw<'_, '_>, src: Src<'_>, id: TExprId, ops: &[Operand]) -> Ope
                 return emit_op(lw, MirOp::Repl { count: *count }, &[cat], ty);
             }
         }
-        TExprKind::Conv { arg, kind } => return conv(lw, ops[0], ty_of(src, *arg), *kind, ty),
+        TExprKind::Conv { arg, kind } => {
+            let at = ty_of(src, *arg);
+            if at.same_shape(ty) {
+                // 形の変わらない変換。子の値の符号は問わずに作っている (`W::EvalAny`)。
+                return match ops[0] {
+                    Operand::Temp(t) => retype(lw, ops[0], lw.b.temps[t].ty, ty),
+                    Operand::Const(c) => retype(lw, ops[0], lw.d.consts.ty(c), ty),
+                    o => retype(lw, o, at, ty),
+                };
+            }
+            return conv(lw, ops[0], at, *kind, ty);
+        }
         TExprKind::Select { base, sel } => {
             let lt = match sel {
                 SelectKind::BitsDyn { lo, .. } => ty_of(src, *lo),

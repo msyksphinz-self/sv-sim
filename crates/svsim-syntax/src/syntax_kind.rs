@@ -81,7 +81,9 @@ define_syntax_kinds! {
     HierNameExpr,
     /// リテラル (§5.7〜§5.9)。子はリテラルのトークン: `UnsizedDecimal` / `RealLit` / `StringLit` /
     /// `TimeLit` / `UnbasedUnsized`、または基数付きの数値 `[IntSize] IntBase IntDigits`
-    /// (§5.7.1。空白を挟んでよいので 2〜3 トークン)。
+    /// (§5.7.1。空白を挟んでよいので 2〜3 トークン)。マクロ展開でできた部品は、サイズが `UnsizedDecimal`、
+    /// 基数が `'''` と `Ident`、桁が空白なしに並ぶ複数のトークン (`Ident`、`UnsizedDecimal`、`RealLit`、
+    /// `TimeLit`、`?`) のこともある。
     /// [`SyntaxKind::Delay`] の直下では `IntSize` 1 トークンだけのこともある (`#1 'h5` の `1`。値は 10 進の
     /// 符号なし整数として読む。A.2.2.3 delay_value は unsigned_number だけなので、後ろの基数は次の式に属する)。
     LiteralExpr,

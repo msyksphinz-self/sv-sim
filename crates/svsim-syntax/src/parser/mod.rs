@@ -48,6 +48,7 @@ use crate::cst::{SyntaxTree, SyntaxTreeBuilder};
 use crate::keywords::{Keyword, KeywordVersion};
 use crate::syntax_kind::SyntaxKind;
 use crate::token::{Punct, Token, TokenFlags, TokenKind, TokenStream};
+use crate::trivia::TriviaKind;
 
 // ------------------------------------------------------------------------------------------------
 // 診断コード
@@ -728,6 +729,18 @@ impl<'a> Parser<'a> {
     /// `n` 個先のトークンの属性 (`(*` が続けて書かれているか等の判断用)。
     pub fn nth_flags(&self, n: usize) -> TokenFlags {
         self.nth_token(n).map_or(TokenFlags::NONE, |t| t.flags)
+    }
+
+    /// `n` 個先のトークンが、その前のトークンと空白・改行・コメントを挟まずに並んでいるか (間にあってよいのは
+    /// マクロの使用だけ)。マクロ展開で 2 つ以上のトークンに分かれた数値の桁 (`` 8'h`V`` の `1F` → `1` と `F`)
+    /// を 1 つにまとめるときに使う (§5.7.1、§22.5.1)。
+    pub fn nth_glued(&self, n: usize) -> bool {
+        self.nth_token(n).is_some_and(|t| {
+            self.stream
+                .leading(t)
+                .iter()
+                .all(|x| x.kind == TriviaKind::MacroUsage)
+        })
     }
 
     /// 次のトークンが `kind` なら `true`。

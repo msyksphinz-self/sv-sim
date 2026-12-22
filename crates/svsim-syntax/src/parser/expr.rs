@@ -558,6 +558,9 @@ fn primary(p: &mut Parser<'_>) -> Option<CompletedExpr> {
 #[inline(never)]
 fn primary_other(p: &mut Parser<'_>) -> Option<CompletedExpr> {
     let k = p.current();
+    if at_split_base(p) {
+        return Some(literal(p));
+    }
     match k {
         TokenKind::Punct(Punct::ApostropheLBrace) => {
             // §10.9 代入パターン。
@@ -609,8 +612,12 @@ fn primary_other(p: &mut Parser<'_>) -> Option<CompletedExpr> {
 ///
 /// 基数付きの数値の部品は、マクロ展開でできたものも受ける:
 /// - サイズの位置の `UnsizedDecimal` (`` `W'hFF`` の展開。直後が `IntBase` のとき)。
-/// - 数字の位置の `Ident`・`UnsizedDecimal` (`` 8'h`V`` の展開。lexer は基数の直後でないので
-///   `IntDigits` にしない)。値の検査は sema (`svsim_logic::literal`) が行う。
+/// - 数字の位置の `Ident`・`UnsizedDecimal` など (`` 8'h`V`` の展開。lexer は基数の直後でないので
+///   `IntDigits` にしない)。`1F` は `1` と `F`、`10xz` は `10` と `xz` のように複数のトークンになる
+///   ([`based_digits`])。
+/// - `'` の後ろの基数 (`` 4'`B`` の展開。`B` は `b1010`、`h` など)。`'` と `Ident` になる ([`split_base`])。
+///
+/// 部品のつなぎ合わせと値の検査は sema が行う (余ったトークンは誤りにする)。
 fn literal(p: &mut Parser<'_>) -> CompletedExpr {
     let m = p.start();
     match p.current() {
@@ -629,8 +636,11 @@ fn literal(p: &mut Parser<'_>) -> CompletedExpr {
             if p.at(TokenKind::IntBase) {
                 p.bump();
                 based_digits(p);
+            } else if at_split_base(p) {
+                split_base(p);
             }
         }
+        TokenKind::Punct(Punct::Apostrophe) => split_base(p),
         TokenKind::IntBase => {
             p.bump();
             based_digits(p);
@@ -645,16 +655,67 @@ fn literal(p: &mut Parser<'_>) -> CompletedExpr {
     p.complete_expr(m, SyntaxKind::LiteralExpr, 0)
 }
 
-/// 基数の後の数字 (`IntDigits`、マクロ展開由来の `Ident`/`UnsizedDecimal`)。
+/// 基数付きの数値の桁になりうるトークン。lexer が `IntDigits` にしたもの以外は、マクロ展開由来 (`ff`・`x` は
+/// `Ident`、`10` は `UnsizedDecimal`、`1e5` は `RealLit`、`1s` は `TimeLit`、`?` は記号)。
+fn is_digits_kind(k: TokenKind) -> bool {
+    matches!(
+        k,
+        TokenKind::IntDigits
+            | TokenKind::Ident
+            | TokenKind::UnsizedDecimal
+            | TokenKind::RealLit
+            | TokenKind::TimeLit
+            | TokenKind::Punct(Punct::Question)
+    )
+}
+
+/// 基数の後の数字。
 fn based_digits(p: &mut Parser<'_>) {
-    if matches!(
-        p.current(),
-        TokenKind::IntDigits | TokenKind::Ident | TokenKind::UnsizedDecimal
-    ) {
+    if is_digits_kind(p.current()) {
         p.bump();
+        glued_digits(p);
     } else {
         let found = super::describe_kind(p.current());
         p.error(format!("expected digits after the base, found {found}"));
+    }
+}
+
+/// 空白を挟まずに続く桁のトークンを全部読む (1 つの桁の並びが、マクロ展開で複数のトークンになったもの)。
+/// `?` は条件演算子かもしれないので、同じテキストの中で続いているときだけ桁とみなす。
+fn glued_digits(p: &mut Parser<'_>) {
+    while is_digits_kind(p.current()) && p.nth_glued(0) {
+        if p.at_punct(Punct::Question) {
+            let next = p.current_span();
+            if !p
+                .prev_span()
+                .is_some_and(|s| s.file == next.file && s.hi == next.lo)
+            {
+                break;
+            }
+        }
+        p.bump();
+    }
+}
+
+/// 次が `'` とそれに空白なしで続く `Ident` か (`` 4'`B`` の展開)。それ以外の `'` はキャスト (§6.24)。
+fn at_split_base(p: &Parser<'_>) -> bool {
+    p.at_punct(Punct::Apostrophe) && p.nth_at(1, TokenKind::Ident) && p.nth_glued(1)
+}
+
+/// `'` と、マクロ展開でできた基数 (と桁)。基数だけのとき (`b`、`sh`) は、後ろの桁の前に空白があってよい。
+fn split_base(p: &mut Parser<'_>) {
+    p.bump(); // '
+    let first = p.current_span();
+    p.bump(); // Ident
+    glued_digits(p);
+    if p.prev_span() != Some(first) || !is_digits_kind(p.current()) {
+        return;
+    }
+    // 2 文字は `sb` か `b1` で、綴りを見ないと分からない。`?` は `b1 ? x : y` の条件演算子とみなす
+    // (`sb ?` なら桁が無いので sema が誤りにする)。
+    let len = first.hi - first.lo;
+    if len == 1 || (len == 2 && !p.at_punct(Punct::Question)) {
+        based_digits(p);
     }
 }
 

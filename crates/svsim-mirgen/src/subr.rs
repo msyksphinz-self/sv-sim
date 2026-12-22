@@ -40,7 +40,7 @@ use svsim_sema::typeck::{TCallee, TExprId, TExprKind};
 use crate::body::{BodyBuilder, DeclPlace, Lw, Src, install_spans, reserve_sysargs};
 use crate::codes;
 use crate::expr::{
-    LValue, StoreKind, coerce, expr, lv_read, lvalue, pin, store, to_temp, ty_of, x_const,
+    LValue, StoreKind, coerce, exact, expr, lv_read, lvalue, pin, store, to_temp, ty_of, x_const,
 };
 use crate::slots::SiteRes;
 
@@ -247,7 +247,10 @@ pub(crate) fn apply_syscall(
         if info.args.dir_of(i) == Some(ArgDir::Out) {
             sargs.push(out_arg(lw, src, a, &mut post));
         } else {
-            let v = ins.next().unwrap_or_else(|| x_const(lw, ty_of(src, a)));
+            let v = match ins.next() {
+                Some(v) => exact(lw, src, a, v),
+                None => x_const(lw, ty_of(src, a)),
+            };
             sargs.push(SysArg::Val(v));
         }
     }
@@ -524,6 +527,7 @@ pub(crate) fn sys_task(lw: &mut Lw<'_, '_>, task: SysTaskId, args: &[Option<Expr
                     }
                     Some(r) => {
                         let v = expr(lw, src, r);
+                        let v = exact(lw, src, r, v);
                         let later = args[i + 1..]
                             .iter()
                             .flatten()

@@ -339,6 +339,9 @@ pub struct Preprocessor<'a> {
     pub(crate) stringify_depth: u32,
     /// コマンドラインの定義を処理中 (本体のキーワードを使用位置で決める)。
     pub(crate) cmdline: bool,
+    /// 読むトークンの字句解析の診断を出さない (マクロ本体の `'h v` の `v` が仮引数のとき。
+    /// [`Preprocessor::define`])。
+    pub(crate) mute_lex: bool,
     pub(crate) out: FileOut,
 }
 
@@ -432,6 +435,7 @@ impl<'a> Preprocessor<'a> {
             fuel_exhausted: false,
             stringify_depth: 0,
             cmdline: false,
+            mute_lex: false,
             out: FileOut::new(DirectiveState::default(), KeywordVersion::V1800_2023),
         };
         // §20.14: カバレッジ制御の定義済みマクロ (仮想ファイル `<built-in>`)。コマンドラインの定義より先に
@@ -617,7 +621,7 @@ impl<'a> Preprocessor<'a> {
                         file: ff.file,
                         include: ff.include,
                     };
-                    if active {
+                    if active && !self.mute_lex {
                         let (a, b) = (ff.diag_start[pos] as usize, ff.diag_start[pos + 1] as usize);
                         if a < b {
                             let ds: Vec<Diagnostic> = ff.diags[a..b].to_vec();

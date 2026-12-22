@@ -389,3 +389,35 @@ fn fix_frame_overflow() {
         g.dump()
     );
 }
+
+/// §11.7: システムタスクの引数のオペランドの型は、式の符号を持つ (実行系はここから符号を取る)。
+#[test]
+fn systask_argument_type_has_the_sign_of_the_expression_11_7() {
+    let g = gen_full(&module(
+        "reg [7:0] u; reg signed [7:0] s;
+         initial $display(\"%0d %0d %0d %0d\", $signed(u), $unsigned(s), u, s);",
+    ));
+    g.assert_verified();
+    let (out, _) = run_design(&g, &[]);
+    assert_eq!(out, "x x x x\n");
+    let g = gen_full(&module(
+        "reg [7:0] u; reg signed [7:0] s;
+         initial begin u = 8'hfe; s = 8'hfe;
+         $display(\"%0d %0d %0d %0d\", $signed(u), $unsigned(s), u, s); end",
+    ));
+    let (out, _) = run_design(&g, &[]);
+    assert_eq!(out, "-2 254 254 -2\n");
+}
+
+/// §23.3.3: ポートの信号は親の宣言の型になることがあるが、子の中の式の符号は子の宣言で決まる。
+#[test]
+fn collapsed_port_keeps_its_own_sign_23_3_3() {
+    let g = gen_full(
+        "`timescale 1ns/1ns
+         module c(input signed [3:0] a); initial #1 $display(\"%0d\", a); endmodule
+         module top; wire [3:0] u; assign u = 4'he; c i(u); initial #2 $display(\"%0d\", u);
+         endmodule",
+    );
+    g.assert_verified();
+    assert_eq!(run_design(&g, &[]).0, "-2\n14\n");
+}

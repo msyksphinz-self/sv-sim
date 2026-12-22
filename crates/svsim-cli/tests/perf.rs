@@ -14,6 +14,8 @@
 //!   起動とコンパイルの時間は、変化 0 回の実行との差で除く。比だけを調べる。
 //! - `assign_chain_on_one_vector_is_linear`、`one_bit_changes_wake_only_the_assigns_that_read_it`: 上の 2 つと同じ形を
 //!   連続代入で (M2-T11d)。
+//! - `perf2_*`: M2-TC53 (PERF-2。ネットの解決)、`perf3_1_*`: M2-TC11 (PERF-3 (1)。解く範囲が書いたビットに
+//!   限られること)。どちらも 100 万回の変化で、上限は 5 秒か 10 秒 (3 回の中央値)。
 //!
 //! 他の重い処理と同時に流すと値が揺れるので、測るときは単独で流す。
 
@@ -294,4 +296,79 @@ fn one_bit_changes_wake_only_the_assigns_that_read_it() {
         let wide = |i: u32| format!("assign y[{i}] = ^c[{}:{i}];\n", (i + 2000).min(n - 1));
         top(n, lines(n, |i| if i % 64 == 0 { wide(i) } else { bit(i) }))
     });
+}
+
+/// `src` を 3 回流し、1 行目が `want` であることと、中央値が `limit` 秒以内 (release だけ) であることを調べる。
+fn check_limit(name: &str, src: &str, want: &str, limit: f64) {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("t.v"), src).unwrap();
+    let args = vec!["run".to_string(), "t.v".into()];
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        let o = run_svsim(d.path(), &args, Duration::from_secs(600));
+        assert_eq!(o.code, Some(0), "{}", o.stderr);
+        assert_eq!(o.stdout_str().lines().next(), Some(want), "{name}");
+        times.push(o.elapsed);
+    }
+    let m = median(times.clone()).as_secs_f64();
+    println!("{name}: runs {times:.3?}, median {m:.3} s (limit {limit} s)");
+    if !cfg!(debug_assertions) {
+        assert!(m <= limit, "{name}: median {m:.3} s > {limit} s");
+    }
+}
+
+// M2-TC53 の (1) (PERF-2): 32 ビットのバスに 8 個のトライステート。値の変わる書き込みは 100 万回以上。
+#[test]
+#[ignore = "performance measurement; run with --release -- --ignored"]
+fn perf2_tristate_bus() {
+    let drivers = lines(8, |k| format!("assign bus = oe[{k}] ? d[{k}] : 32'bz;\n"));
+    let src = format!(
+        "module top; wire [31:0] bus; reg [7:0] oe; reg [31:0] d [0:7]; integer i;\n{drivers}\
+         initial begin\n\
+         for (i = 0; i < 8; i = i + 1) d[i] = i * 32'h01010101;\n\
+         for (i = 0; i < 1000000; i = i + 1) begin oe = 8'b1 << (i % 8); #1; end\n\
+         $display(\"%h\", bus); $finish; end\nendmodule\n"
+    );
+    // i = 999999 → oe = 1 << 7。
+    check_limit("perf2 tristate bus", &src, "07070707", 5.0);
+}
+
+// M2-TC53 の (2) (PERF-2): pullup とオープンドレイン 4 個 (強度の解決)。
+#[test]
+#[ignore = "performance measurement; run with --release -- --ignored"]
+fn perf2_open_drain() {
+    let drivers = lines(4, |k| format!("assign (strong0, highz1) sda = q[{k}];\n"));
+    let src = format!(
+        "module top; wire sda; reg [3:0] q; integer i, lo; pullup (sda);\n{drivers}\
+         initial begin q = 4'hf; lo = 0; #1;\n\
+         for (i = 0; i < 1000000; i = i + 1) begin\n\
+           q[i % 4] = ~q[i % 4]; #1; if (sda === 1'b0) lo = lo + 1; end\n\
+         $display(\"%b %v %h %0d\", sda, sda, q, lo); $finish; end\nendmodule\n"
+    );
+    // q は f, e, c, 8, 0, 1, 3, 7 を 125,000 周する。全部 1 (f) は 8 回に 1 回だけ。
+    check_limit("perf2 open drain", &src, "1 Pu1 f 875000", 10.0);
+}
+
+// M2-TC11 (PERF-3 (1)): 2 ドライバのビットは n[1023] だけ。他のビットの書き込みでベクタ全体を解かない。
+#[test]
+#[ignore = "performance measurement; run with --release -- --ignored"]
+fn perf3_1_only_written_bits_are_resolved() {
+    for (name, drivers) in [
+        (
+            "perf3_1 part driver",
+            "assign n[1022:0] = src[1022:0]; assign n[1023] = a; assign n[1023] = b;",
+        ),
+        (
+            "perf3_1 whole driver",
+            "assign n = src; assign n[1023] = a;",
+        ),
+    ] {
+        let src = format!(
+            "module top; reg [1023:0] src; reg a, b; wire [1023:0] n; integer i;\n{drivers}\n\
+             initial begin a = 0; b = 0; src = 0;\n\
+             for (i = 0; i < 1000000; i = i + 1) begin src[i % 1023] = ~src[i % 1023]; #1; end\n\
+             $display(\"%b\", n[1023]); $finish; end\nendmodule\n"
+        );
+        check_limit(name, &src, "0", 5.0);
+    }
 }

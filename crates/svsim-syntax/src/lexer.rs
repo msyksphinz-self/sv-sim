@@ -46,6 +46,8 @@ pub struct Lexer<'s> {
     pos: u32,
     /// 直前に基数 (`'h` 等) を返したとき、その基数の文字 (小文字)。次のトークンを数字列として読む。
     pending_base: Option<u8>,
+    /// `` `define`` の行の中。本体は改行で終わる (§22.5.1) ので、本体の最後の基数は次の行の語を桁にしない。
+    in_define: bool,
     /// 直前のトークンの後に改行があったか (ファイル先頭は `true`)。
     line_start: bool,
     trivia: Vec<Trivia>,
@@ -94,6 +96,7 @@ impl<'s> Lexer<'s> {
             file,
             pos: 0,
             pending_base: None,
+            in_define: false,
             line_start: true,
             trivia: Vec::new(),
         }
@@ -189,6 +192,14 @@ impl<'s> Lexer<'s> {
         }
     }
 
+    /// 改行 (行の継続でないもの) を読んだ。
+    fn end_line(&mut self) {
+        self.line_start = true;
+        if std::mem::take(&mut self.in_define) {
+            self.pending_base = None;
+        }
+    }
+
     /// トリビアを読み進める (§5.3 空白、§5.4 注釈)。
     fn lex_trivia(&mut self, diags: &mut DiagSink) {
         // ファイル先頭の UTF-8 BOM (R-15)。
@@ -203,12 +214,12 @@ impl<'s> Lexer<'s> {
                 b'\n' => {
                     self.pos += 1;
                     self.push_trivia(TriviaKind::Newline, lo);
-                    self.line_start = true;
+                    self.end_line();
                 }
                 b'\r' if self.peek(1) == b'\n' => {
                     self.pos += 2;
                     self.push_trivia(TriviaKind::Newline, lo);
-                    self.line_start = true;
+                    self.end_line();
                 }
                 b' ' | b'\t' | 0x0C | b'\r' => {
                     while !self.at_end() {
@@ -528,6 +539,7 @@ impl<'s> Lexer<'s> {
             self.pos += 1;
             self.eat_while(is_ident_continue);
             let name = &self.text[lo as usize + 1..self.pos as usize];
+            self.in_define |= name == b"define";
             let kind = if directive_kind(name).is_some() {
                 TokenKind::Directive
             } else {

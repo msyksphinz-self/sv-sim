@@ -644,8 +644,9 @@ fn reduce_op(c: &Cx<'_>, r: ReduceOp) -> Logic {
 }
 
 /// `c ? t : f` (§11.4.11、両方を評価した形)。条件が X/Z なら、整数はビットごとに合成し
-/// (両方 0 → 0、両方 1 → 1、それ以外 X。z と z も X [要VCS確認 V-8])、実数は 0.0 にする
-/// (§11.4.11: どちらかが real なら結果は 0)。
+/// (両方 0 → 0、両方 1 → 1、それ以外 X。z と z も X [要VCS確認 V-8])、実数は、両方が等しければその値、
+/// 等しくなければ 0.0 にする (§11.4.11: 論理的に等しければどちらかの式を返し、そうでなければ、整数以外は型の
+/// 既定値 (表 7-1) を返す。1364-2005 §5.1.13 は実数ならいつも 0 としていた)。
 fn cond_op(c: &Cx<'_>, out: &mut [u64]) {
     let (w, ty) = (c.w, c.ty);
     let pick = |i: usize, out: &mut [u64]| {
@@ -657,7 +658,8 @@ fn cond_op(c: &Cx<'_>, out: &mut [u64]) {
         Logic::L0 => pick(2, out),
         _ => {
             if ty == VType::Real {
-                put_real(out, 0.0);
+                let (t, f) = (c.r(1), c.r(2));
+                put_real(out, if t == f { t } else { 0.0 });
             } else if (1..=64).contains(&w) {
                 let (t, f) = (c.a(1), c.a(2));
                 if t.four() || f.four() {
@@ -887,9 +889,20 @@ mod tests {
         }
     }
 
-    /// §11.4.11: 条件が X のとき、実数の結果は 0.0。
+    /// §11.4.11: 条件が X のとき、実数は両辺が等しければその値、等しくなければ 0.0。
     #[test]
-    fn cond_x_real_is_zero() {
+    fn cond_x_real_compares_the_branches() {
+        for (t, f, want) in [
+            (2.5, 2.5, 2.5),
+            (2.5, 2.25, 0.0),
+            (-1.0, 1.0, 0.0),
+            (f64::NAN, f64::NAN, 0.0),
+        ] {
+            assert_eq!(cond_x_real(t, f), want, "{t} {f}");
+        }
+    }
+
+    fn cond_x_real(tv: f64, fv: f64) -> f64 {
         let mut buf = vec![1u64, 1u64]; // 1 ビットの X
         let c = Val {
             ty: VType::LOGIC1,
@@ -899,13 +912,13 @@ mod tests {
             ty: VType::Real,
             at: buf.len(),
         };
-        buf.push(2.5f64.to_bits());
+        buf.push(tv.to_bits());
         let f = Val {
             ty: VType::Real,
             at: buf.len(),
         };
-        buf.push(2.5f64.to_bits());
+        buf.push(fv.to_bits());
         let out = run(MirOp::Cond, &[c, t, f], &buf, VType::Real);
-        assert_eq!(f64::from_bits(out[0]), 0.0);
+        f64::from_bits(out[0])
     }
 }

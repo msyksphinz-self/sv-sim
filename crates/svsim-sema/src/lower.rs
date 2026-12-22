@@ -25,6 +25,7 @@ use svsim_common::diag::{DiagCode, DiagSink, Diagnostic, Label};
 use svsim_common::intern::{Interner, Symbol};
 use svsim_common::source::{SourceMap, Span};
 use svsim_common::{Idx, IndexVec};
+use svsim_logic::literal::LiteralError;
 use svsim_mir::{ArgKind, ArgRule, Support, SysFuncId, SysTaskId, TaskExec};
 use svsim_syntax::ast::AstNode;
 use svsim_syntax::ast::expr::{
@@ -42,6 +43,7 @@ use svsim_syntax::cst::{NodeId, NodeRef, SyntaxTree, TokenRef};
 use svsim_syntax::keywords::Keyword;
 use svsim_syntax::syntax_kind::SyntaxKind;
 use svsim_syntax::token::{Punct, TokenKind};
+use svsim_syntax::trivia::TriviaKind;
 
 use crate::codes;
 use crate::hir::*;
@@ -1760,6 +1762,8 @@ impl Cx<'_> {
         ExprKind::Error
     }
 
+    /// リテラル (§5.7〜§5.9)。基数付きの数値のほかは 1 トークン。使わなかったトークンは誤りにする
+    /// (黙って捨てると値が変わる)。
     fn literal(&mut self, l: LiteralExpr<'_>, span: Span) -> ExprKind {
         let sm = self.sm;
         let toks: Vec<TokenRef<'_>> = l.tokens().collect();
@@ -1767,36 +1771,29 @@ impl Cx<'_> {
         let Some(first) = toks.first() else {
             return ExprKind::Error;
         };
+        if l.is_based() {
+            return self.based_literal(&toks, span);
+        }
+        if let Some(extra) = toks.get(1) {
+            let t = text(extra);
+            self.error(
+                codes::SM0036,
+                extra.span(),
+                format!("unexpected `{t}` in a literal (§5.7.1)"),
+            );
+            return ExprKind::Error;
+        }
         match first.kind() {
             TokenKind::UnsizedDecimal => {
                 ExprKind::IntLit(Box::new(IntLit::Decimal(text(first).into())))
             }
-            TokenKind::IntSize | TokenKind::IntBase => {
-                let mut size = None;
-                let mut base = None;
-                let mut digits = None;
-                for t in &toks {
-                    match t.kind() {
-                        TokenKind::IntSize => size = Some(text(t).into_boxed_str()),
-                        TokenKind::IntBase => base = Some(text(t).into_boxed_str()),
-                        TokenKind::IntDigits => digits = Some(text(t).into_boxed_str()),
-                        _ => {}
-                    }
-                }
-                match (base, digits, size) {
-                    (Some(base), Some(digits), size) => {
-                        ExprKind::IntLit(Box::new(IntLit::Based { size, base, digits }))
-                    }
-                    // 遅延 `#` の直下の `IntSize` 1 トークン (`#1 'h5` の `1`。M1-T6e)。値は 10 進の
-                    // 符号なし整数 (unsigned_number、A.8.7) なので、サイズなしの `'d` として読む。
-                    (None, None, Some(size)) => ExprKind::IntLit(Box::new(IntLit::Based {
-                        size: None,
-                        base: "'d".into(),
-                        digits: size,
-                    })),
-                    _ => ExprKind::Error,
-                }
-            }
+            // 遅延 `#` の直下の `IntSize` 1 トークン (`#1 'h5` の `1`。M1-T6e)。値は 10 進の
+            // 符号なし整数 (unsigned_number、A.8.7) なので、サイズなしの `'d` として読む。
+            TokenKind::IntSize => ExprKind::IntLit(Box::new(IntLit::Based {
+                size: None,
+                base: "'d".into(),
+                digits: text(first).into(),
+            })),
             TokenKind::RealLit => {
                 let t = text(first);
                 let s: String = t.chars().filter(|c| *c != '_').collect();
@@ -1841,6 +1838,81 @@ impl Cx<'_> {
             }
             _ => ExprKind::Error,
         }
+    }
+
+    /// 基数付きの数値 `[size] base digits` (§5.7.1)。
+    ///
+    /// 部品はマクロ展開でばらばらのトークンになることがある (`` `W'h`V``、`` 4'`B``) ので、`'` から後ろの
+    /// 綴りをつないでから基数と桁に分ける。桁の並びの中に空白があるもの (`` 8'h `A `B``) は誤り。
+    fn based_literal(&mut self, toks: &[TokenRef<'_>], span: Span) -> ExprKind {
+        let sm = self.sm;
+        let text = |t: &TokenRef<'_>| String::from_utf8_lossy(t.text(sm)).into_owned();
+        let (size, rest) = match toks {
+            [t, rest @ ..]
+                if matches!(t.kind(), TokenKind::IntSize | TokenKind::UnsizedDecimal) =>
+            {
+                (Some(text(t)), rest)
+            }
+            _ => (None, toks),
+        };
+        // 空白の無いところでつないだ綴り。先頭は `'` で始まる基数。
+        let mut words: Vec<String> = Vec::new();
+        for (i, t) in rest.iter().enumerate() {
+            let glued = t
+                .leading_trivia()
+                .iter()
+                .all(|x| x.kind == TriviaKind::MacroUsage);
+            match words.last_mut() {
+                Some(w) if glued && i > 0 => w.push_str(&text(t)),
+                _ => words.push(text(t)),
+            }
+        }
+        let head = words.first().map_or("", String::as_str);
+        let signed = head[1.min(head.len())..].starts_with(['s', 'S']);
+        let n = if signed { 3 } else { 2 }.min(head.len());
+        let (Some(base), Some(tail)) = (head.get(..n), head.get(n..)) else {
+            return ExprKind::Error; // 字句解析の誤り (英数字でない)
+        };
+        let base_ok = base.len() == n
+            && base.starts_with('\'')
+            && base.ends_with(['b', 'B', 'o', 'O', 'd', 'D', 'h', 'H']);
+        let digits = match (tail, &words[1.min(words.len())..]) {
+            ("", [d]) => Some(d.as_str()),
+            ("", _) => None,
+            (d, []) => Some(d),
+            _ => None,
+        };
+        let Some(digits) = digits.filter(|_| base_ok) else {
+            // `'b` の後に桁が無いものは構文解析が診断済み。
+            let diagnosed = matches!(rest, [t] if t.kind() == TokenKind::IntBase);
+            if !diagnosed {
+                let all = words.join(" ");
+                self.error(
+                    codes::SM0036,
+                    span,
+                    format!("`{all}` is not a base followed by one group of digits (§5.7.1)"),
+                );
+            }
+            return ExprKind::Error;
+        };
+        // 1 トークンの桁は字句解析が検査済み (`LX0004`)。サイズの誤りは型検査が診断する。
+        let lexed = matches!(rest, [_, d] if d.kind() == TokenKind::IntDigits);
+        if !lexed
+            && let Err(e) = crate::typeck::parse_lit_based(None, base, digits)
+            && !matches!(e, LiteralError::TooWide { .. })
+        {
+            self.error(
+                codes::SM0036,
+                span,
+                format!("invalid based number `{base}{digits}`: {e} (§5.7.1)"),
+            );
+            return ExprKind::Error;
+        }
+        ExprKind::IntLit(Box::new(IntLit::Based {
+            size: size.map(String::into_boxed_str),
+            base: base.into(),
+            digits: digits.into(),
+        }))
     }
 
     fn sys_call_expr(&mut self, s: SystemCallExpr<'_>, span: Span) -> ExprKind {

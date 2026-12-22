@@ -100,6 +100,13 @@ pub struct TExpr {
     pub effects: bool,
 }
 
+impl TExpr {
+    /// 回数 0 の複製 (§11.4.12.1: 要素を 1 回評価し、値は連結に入れない) か。
+    pub fn is_zero_repl(&self) -> bool {
+        matches!(self.kind, TExprKind::Repl { count: 0, .. })
+    }
+}
+
 /// 文脈決定の単項演算子 (§11.4.3、§11.4.8)。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TUnaryOp {
@@ -332,9 +339,11 @@ pub enum TExprKind {
         /// 偽。
         e: TExprId,
     },
-    /// 連結 (先頭が MSB 側。回数 0 の複製は取り除いてある)。
+    /// 連結 (先頭が MSB 側)。回数 0 の複製は、副作用が無ければ取り除いてある。あれば `count` が 0 の
+    /// [`TExprKind::Repl`] で残る ([`TExpr::is_zero_repl`]。値には入れない)。
     Concat(Vec<TExprId>),
-    /// 複製 (`count` ≥ 1)。
+    /// 複製。`count` が 0 なら、要素を 1 回評価して値を捨てる (§11.4.12.1)。連結・複製の要素にだけ現れ、
+    /// 型は意味を持たない (1 ビット)。
     Repl {
         /// 回数。
         count: u32,
@@ -1730,7 +1739,7 @@ impl<'a> TyCx<'a> {
                 self.error(codes::SM0106, sp, "literal size must not be zero");
                 self.err_node(LOGIC1, sp)
             }
-            // 桁の誤りは字句解析 (LX0004/LX0005) が診断済み。
+            // 桁の誤りは字句解析 (LX0004/LX0005) か lowering (SM0036) が診断済み。
             Err(_) => self.err_node(LOGIC1, sp),
         }
     }
@@ -1928,10 +1937,22 @@ impl<'a> TyCx<'a> {
         let mut f = false;
         let mut bad = false;
         for &it in items {
-            if let ExprKind::Repl { count, .. } = &m.exprs[it].kind
+            if let ExprKind::Repl { count, items } = &m.exprs[it].kind
                 && self.count(*count) == Some(0)
             {
-                continue; // §11.4.12.1: 回数 0 の複製は無視する
+                // §11.4.12.1: 回数 0 の複製は値としては無視するが、オペランドは 1 回評価する。
+                // 副作用が無ければ評価しても見えないので取り除く。
+                if items.iter().any(|&i| has_effects(m, i)) {
+                    let sp = self.espan(it);
+                    match self.concat_items(items) {
+                        Some((items, _, _)) => {
+                            let kind = TExprKind::Repl { count: 0, items };
+                            parts.push(self.push(kind, LOGIC1, sp));
+                        }
+                        None => bad = true,
+                    }
+                }
+                continue;
             }
             if let ExprKind::IntLit(l) = &m.exprs[it].kind
                 && !matches!(&**l, IntLit::Based { size: Some(_), .. })
@@ -2687,6 +2708,42 @@ impl<'a> TyCx<'a> {
     }
 }
 
+/// 式 `e` の評価に副作用 (利用者の関数の呼び出し、副作用のあるシステム関数) がありうるか。
+fn has_effects(m: &ModuleDef, e: ExprId) -> bool {
+    let mut work = vec![e];
+    while let Some(e) = work.pop() {
+        match &m.exprs[e].kind {
+            ExprKind::IntLit(_)
+            | ExprKind::RealLit { .. }
+            | ExprKind::StrLit(_)
+            | ExprKind::Name(_)
+            | ExprKind::HierName(_)
+            | ExprKind::Error => {}
+            ExprKind::Unary { arg, .. } => work.push(*arg),
+            ExprKind::Binary { lhs, rhs, .. } => work.extend([*lhs, *rhs]),
+            ExprKind::Cond {
+                cond,
+                then_e,
+                else_e,
+            } => work.extend([*cond, *then_e, *else_e]),
+            ExprKind::Concat(v) | ExprKind::Repl { items: v, .. } => work.extend(v),
+            ExprKind::Index { base, index } => work.extend([*base, *index]),
+            ExprKind::Slice {
+                base, left, right, ..
+            } => work.extend([*base, *left, *right]),
+            ExprKind::MinTypMax { min, typ, max } => work.extend([*min, *typ, *max]),
+            ExprKind::Call { .. } => return true,
+            ExprKind::SysCall { func, args } => {
+                if func.info().has_side_effects {
+                    return true;
+                }
+                work.extend(args.iter().flatten());
+            }
+        }
+    }
+    false
+}
+
 /// 選択の連鎖 `a[i][j]…` (内側から順) と根の式。
 fn select_chain(m: &ModuleDef, e: ExprId) -> (Vec<ExprId>, ExprId) {
     let mut chain = Vec::new();
@@ -2762,7 +2819,8 @@ enum Probe {
 }
 
 /// 基数付きリテラルの綴りを解析する (§5.7.1)。
-fn parse_lit_based(
+/// 基数付きの数値の部品から値を作る (§5.7.1)。
+pub(crate) fn parse_lit_based(
     size: Option<&str>,
     base: &str,
     digits: &str,
