@@ -86,9 +86,18 @@ impl DeclType {
         }
     }
 
-    /// 誤りのときに使う型 (1 ビットの 4 値の符号なし)。
+    /// 誤りのときに使う型 (1 ビットの 4 値の符号なし)。範囲 `[0:0]` を付けて、選択してもスカラの選択の誤り
+    /// (§11.5.1) を重ねて報告しないようにする。
     pub fn error() -> Self {
-        DeclType::scalar(VType::LOGIC1)
+        DeclType {
+            packed: Some(Bounds::new(0, 0)),
+            ..DeclType::scalar(VType::LOGIC1)
+        }
+    }
+
+    /// 範囲の無い 1 ビットの宣言 (`reg r;`、`wire w;`) か。ビット選択・部分選択はできない (§11.5.1)。
+    pub fn is_scalar_bit(&self) -> bool {
+        self.packed.is_none() && self.vtype.width() == Some(1)
     }
 
     /// unpacked 配列か。

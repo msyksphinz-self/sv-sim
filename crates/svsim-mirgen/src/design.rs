@@ -1524,7 +1524,7 @@ fn target_inst(t: HierTarget) -> Option<InstId> {
 }
 
 /// **一時的なガード** ([`codes::UN0499`]): M2a の構文で、まだ実行しないものがあれば `UN0499` を出して `false`。
-/// 残りは、幅の違うネットどうしの接続で両方向に値が伝わるもの。`%v` は本体を下ろすときに止める (`subr.rs`)。
+/// 残りは、幅の違うネットどうしの接続で両方向に値が伝わるもの。
 fn m2a_not_wired_guard(elab: &ElabDesign, judged: &nets::Judged, diags: &mut DiagSink) -> bool {
     let mut ok = true;
     for span in one_way_conflicts(elab, judged) {

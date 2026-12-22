@@ -20,7 +20,7 @@ use svsim_common::{IndexVec, Interner};
 use svsim_elab::{ElabDesign, NetDecl};
 use svsim_mir::{
     ArgRange, BlockId, Inst, Operand, OverrideKind, OverrideSite, OverrideSiteId, Place, SensItem,
-    SensList, SignalId, SignalInfo, SignalKind, StoreKind, Terminator, VType,
+    SensList, SignalId, SignalInfo, SignalKind, StoreKind, Terminator, UnitId, VType,
 };
 use svsim_sema::hir::{DeclKind, ExprId, ProcContKind};
 
@@ -137,11 +137,13 @@ pub(crate) fn mark(
     let mut set: BTreeSet<SignalId> = BTreeSet::new();
     // `set` にはほかの対象と単位を共有する信号も入るので、単位をたどったかは別に覚える。
     let mut followed: BTreeSet<SignalId> = BTreeSet::new();
+    // 展開した単位。1 ビットに N 個の別名がつながり、それぞれが対象でも、メンバの表をたどるのは単位ごとに 1 回。
+    let mut expanded: BTreeSet<UnitId> = BTreeSet::new();
     for o in &elab.drivers.overrides {
         let sig = sig_of((o.inst, o.decl));
         set.insert(sig);
         if o.kind == ProcContKind::Force && followed.insert(sig) {
-            shared(b, signals, sig, &mut set);
+            shared(b, signals, sig, &mut expanded, &mut set);
         }
     }
     for s in set {
@@ -149,17 +151,21 @@ pub(crate) fn mark(
     }
 }
 
-/// 信号 `sig` と単位を共有する信号を `set` に足す。
+/// 信号 `sig` と単位を共有する信号を `set` に足す。`expanded` にある単位は展開済みなので飛ばす。
 fn shared(
     b: &Built,
     signals: &IndexVec<SignalId, SignalInfo>,
     sig: SignalId,
+    expanded: &mut BTreeSet<UnitId>,
     set: &mut BTreeSet<SignalId>,
 ) {
     let Some(net) = &signals[sig].net else {
         return;
     };
     for g in &b.table.sig_segs[net.segs.start as usize..net.segs.end as usize] {
+        if !expanded.insert(g.unit) {
+            continue;
+        }
         let m = &b.table.units[g.unit].members;
         let ms = &b.table.members[m.start as usize..m.end as usize];
         set.extend(ms.iter().map(|m| m.sig));

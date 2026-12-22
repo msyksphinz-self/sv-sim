@@ -2,7 +2,7 @@
 //! (IEEE 1800-2023 §28.8、§28.13、§28.14、§6.6.4。M2 plan.md §4.9)。
 //!
 //! 6 種類のスイッチを、最上位・子 (連結か名前だけの `inout` ポート)・孫 (ポートの部分選択) に混ぜて置き、節点は
-//! スカラ・ベクタのビット・子の中のネット (階層名) に散らす。ネットの種別、駆動強度、`force`/`release`、
+//! スカラ・ベクタのビット・子の中のネット (階層名) に散らす。駆動は連続代入・`pullup`/`pulldown`・ゲート・MOS。ネットの種別、駆動強度、`force`/`release`、
 //! `trireg` の電荷も混ぜる。1 刻みごとに入力を 1 つだけ変え、落ち着いた後の強度付きの値を全節点で比べる。
 //!
 //! 参照モデルに渡す網は、生成したときの表 (どの節点とどの節点を何でつないだか) から直接作る。sema・elab・mirgen の
@@ -20,7 +20,9 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use design_util::{Gen, gen_full};
-use svsim_logic_ref::strength::{RefSVal, RefStrength, RefWired, from_logic, resolve};
+use svsim_logic_ref::strength::{
+    RefGateFn, RefSVal, RefStrength, RefWired, from_logic, gate_bufif, gate_mos, gate_nary, resolve,
+};
 use svsim_logic_ref::switch_net::{RefNetNode, RefSwitch, RefSwitchKind, settle_network_detail};
 use svsim_logic_ref::value::RefLogic;
 use svsim_runtime::{ExitReason, MemorySink, RuntimeError, SchedOrder, SimOptions, Simulation};
@@ -114,6 +116,54 @@ struct Switch {
     ctl: Ctl,
 }
 
+/// 駆動するゲート (§28.4〜§28.7、§28.13、§28.14)。データの入力は [`Drive::src`]。
+#[derive(Clone, Copy)]
+enum DriveGate {
+    Bufif1,
+    Notif0,
+    Nmos,
+    Rpmos,
+    Nand,
+    Xor,
+}
+
+impl DriveGate {
+    const ALL: [DriveGate; 6] = [
+        DriveGate::Bufif1,
+        DriveGate::Notif0,
+        DriveGate::Nmos,
+        DriveGate::Rpmos,
+        DriveGate::Nand,
+        DriveGate::Xor,
+    ];
+    fn name(self) -> &'static str {
+        match self {
+            DriveGate::Bufif1 => "bufif1",
+            DriveGate::Notif0 => "notif0",
+            DriveGate::Nmos => "nmos",
+            DriveGate::Rpmos => "rpmos",
+            DriveGate::Nand => "nand",
+            DriveGate::Xor => "xor",
+        }
+    }
+    /// 駆動強度を書けるか (MOS は書けない。A.3.1)。
+    fn has_strength(self) -> bool {
+        !matches!(self, DriveGate::Nmos | DriveGate::Rpmos)
+    }
+    /// データ `v`、制御 (か 2 つ目の入力) `c` の出力。入力はレジスタなので strong。
+    fn out(self, v: RefLogic, c: RefLogic, s0: RefStrength, s1: RefStrength) -> RefSVal {
+        let data = from_logic(v, RefStrength::Strong, RefStrength::Strong);
+        match self {
+            DriveGate::Bufif1 => gate_bufif(false, true, v, c, s0, s1),
+            DriveGate::Notif0 => gate_bufif(true, false, v, c, s0, s1),
+            DriveGate::Nmos => gate_mos(true, false, data, c),
+            DriveGate::Rpmos => gate_mos(false, true, data, c),
+            DriveGate::Nand => from_logic(gate_nary(RefGateFn::Nand, &[v, c]), s0, s1),
+            DriveGate::Xor => from_logic(gate_nary(RefGateFn::Xor, &[v, c]), s0, s1),
+        }
+    }
+}
+
 /// 節点 `node` への駆動 1 ビット。
 struct Drive {
     node: usize,
@@ -121,6 +171,8 @@ struct Drive {
     s1: RefStrength,
     /// レジスタか、定数。
     src: Result<usize, RefLogic>,
+    /// ゲートの出力なら、その種類と 2 つ目の入力のレジスタ。
+    gate: Option<(DriveGate, usize)>,
 }
 
 #[derive(Default)]
@@ -261,6 +313,7 @@ fn generate(r: &mut Rng) -> Design {
                     s0: s,
                     s1: s,
                     src: Err(v),
+                    gate: None,
                 });
             } else if width > 1 && r.pct(50) {
                 // ベクタの全体。右辺はビットごとのレジスタの連結 (最上位が先)。
@@ -274,11 +327,27 @@ fn generate(r: &mut Rng) -> Design {
                         s0,
                         s1,
                         src: Ok(k),
+                        gate: None,
                     });
                 }
             } else {
                 let k = d.reg();
                 let e = d.node_expr(node);
+                if r.pct(45) {
+                    // ゲートの出力を網の節点に直接つなぐ。
+                    let c = d.reg();
+                    let gate = r.pick(&DriveGate::ALL);
+                    let st = if gate.has_strength() { &st } else { "" };
+                    let _ = writeln!(d.items, "  {} {st} ({e}, r{k}, r{c});", gate.name());
+                    d.drives.push(Drive {
+                        node,
+                        s0,
+                        s1,
+                        src: Ok(k),
+                        gate: Some((gate, c)),
+                    });
+                    continue;
+                }
                 if r.pct(25) {
                     // 子のポートを通した駆動。
                     let m = d.drives.len();
@@ -297,6 +366,7 @@ fn generate(r: &mut Rng) -> Design {
                     s0,
                     s1,
                     src: Ok(k),
+                    gate: None,
                 });
             }
         }
@@ -460,7 +530,13 @@ fn ref_nodes(d: &Design, st: &State) -> Vec<RefNetNode> {
             .drives
             .iter()
             .filter(|x| x.node == n)
-            .map(|x| from_logic(x.src.map_or_else(|v| v, |k| st.regs[k]), x.s0, x.s1))
+            .map(|x| {
+                let v = x.src.map_or_else(|v| v, |k| st.regs[k]);
+                match x.gate {
+                    Some((g, c)) => g.out(v, st.regs[c], x.s0, x.s1),
+                    None => from_logic(v, x.s0, x.s1),
+                }
+            })
             .collect();
         match g.kind {
             "tri0" => v.push(RefSVal::point(false, RefStrength::Pull)),

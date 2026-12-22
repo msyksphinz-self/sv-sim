@@ -211,3 +211,48 @@ fn strength_arguments() {
     assert!(matches!(strobe[1], SysArgSlot::StrengthOf { .. }));
     assert!(matches!(strobe[2], SysArgSlot::Val { .. }));
 }
+
+/// §21.2.1.5: ネットの定数でない選択の `%v` は strong と出るので警告 `EL0409`。変数 (strong が正しい) と、
+/// `%v` でない変換・定数の選択には出さない。
+#[test]
+fn dynamic_strength_select_warns() {
+    let warnings = |body: &str| {
+        let mut g = gen_src(&format!(
+            "module c; wire [3:0] n; reg [3:0] r; endmodule\n\
+             module top; wire [3:0] w; wire m [3:0]; reg [3:0] r; integer i; c u();\n\
+               initial begin {body} end endmodule\n"
+        ));
+        let d = g.gen_bodies().unwrap();
+        g.assert_verified();
+        let c: Vec<_> = d.iter().map(|d| d.code.unwrap().0).collect();
+        c
+    };
+    for one in [
+        "$display(\"%v\", w[i]);",
+        "$display(\"%b %v\", w[i], w[i+:2]);",
+        "$display(\"%v\", m[i]);",
+        "$display(\"%v\", u.n[i]);",
+        "$strobe(\"%v\", w[i]);",
+    ] {
+        assert_eq!(warnings(one), ["EL0409"], "{one}");
+    }
+    let none = "$display(\"%v %b %v %v %v\", w[1], w[i], m[2], r[i], u.r[i]);";
+    assert!(warnings(none).is_empty());
+}
+
+/// §10.6.2、V-90: 1 ビットにつながる多くの別名がそれぞれ `force` の対象でも、全部を `Overridable` にする
+/// (単位のメンバをたどるのは 1 回。以前は個数の 2 乗の時間がかかった)。
+#[test]
+fn many_targets_on_one_unit() {
+    let n = 3_000;
+    let insts: String = (0..n).map(|i| format!("  c u{i}(b[0]);\n")).collect();
+    let g = gen_src(&format!(
+        "module c(inout p); initial #5 force p = 0; endmodule\n\
+         module top; wire [1:0] b;\n{insts}endmodule\n"
+    ));
+    let store = |h: &str, n: &str| g.d().signals[g.sig(h, n)].store;
+    assert_eq!(store("top", "b"), StoreKind::Overridable);
+    for i in [0, 1, n / 2, n - 1] {
+        assert_eq!(store(&format!("top.u{i}"), "p"), StoreKind::Overridable);
+    }
+}

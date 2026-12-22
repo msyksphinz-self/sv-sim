@@ -175,6 +175,66 @@ fn implicit_nets_6_10() {
     assert!(l.decl(l.module("m"), "x").1.implicit);
 }
 
+/// §6.10: 暗黙のネットは連結・複製・選択の中の識別子にも及ぶ (ポートの接続、ゲートの端子、連続代入の左辺)。
+/// `default_nettype none` (§22.8) なら、どれも SM0005。
+#[test]
+fn implicit_nets_inside_expressions_6_10() {
+    let child = "module c(inout [1:0] a, input b); endmodule\n";
+    let cases: [(&str, &[&str]); 7] = [
+        ("c u({n1, n2}, {n3});", &["n1", "n2", "n3"]),
+        ("c u(.a({n1, {n2}}), .b((n3)));", &["n1", "n2", "n3"]),
+        ("c u(, {2{n1}});", &["n1"]),
+        ("wire [3:0] w; c u(, w[n1]);", &["n1"]),
+        ("wire [3:0] w; c u(w[n1 +: 2], );", &["n1"]),
+        ("and g(n1, {n2, n3}, {n4});", &["n1", "n2", "n3", "n4"]),
+        ("assign {n1, {n2, n3}} = 3'b101;", &["n1", "n2", "n3"]),
+    ];
+    for (body, names) in cases {
+        let l = lower(&format!("module m; {body} endmodule\n{child}"));
+        l.assert_clean();
+        for n in names {
+            let (_, d) = l.decl(l.module("m"), n);
+            assert!(d.implicit, "{body}: {n}");
+            assert_eq!(d.ty, HirType::implicit());
+        }
+        let l = lower(&format!(
+            "`default_nettype none\nmodule m; {} endmodule\n`default_nettype wire\n{child}",
+            body.replace("wire [3:0] w;", "wire [3:0] w; wire k;")
+        ));
+        assert_eq!(l.errors(), vec!["SM0005"; names.len()], "{body}");
+    }
+    // 1 度作れば、後の参照は同じネット。
+    let l = lower(&format!(
+        "module m; wire y; c u({{n1, n1}}, n1); assign y = n1; endmodule\n{child}"
+    ));
+    l.assert_clean();
+}
+
+/// §6.10: 暗黙のネットにならない位置: 連続代入の右辺、パラメータの値、手続きの代入、演算子の式と
+/// 呼び出しの引数 ([要VCS確認 V-71])、定数でなければならない位置 (複製の回数、部分選択の範囲・幅)。
+#[test]
+fn not_implicit_nets_6_10() {
+    for body in [
+        "wire y; assign y = {n1};",
+        "wire y; assign {y} = n1;",
+        "c #(.P({n1})) u();",
+        "reg r; initial {r, n1} = 0;",
+        "c u(, !n1);",
+        "c u(, {~n1});",
+        "c u(, $signed(n1));",
+        "wire y; and g(y, ~n1);",
+        "c u(, {n1{1'b0}});",
+        "wire [3:0] w; c u(w[n1:0], );",
+        "wire [3:0] w; c u(w[0 +: n1], );",
+    ] {
+        let l = lower(&format!(
+            "module m; {body} endmodule\n\
+             module c(inout [1:0] a, input b); parameter P = 1; endmodule\n"
+        ));
+        assert_eq!(l.errors(), vec!["SM0001"], "{body}");
+    }
+}
+
 /// §22.8: `default_nettype` の型で暗黙のネットを作る。`none` なら SM0005。
 #[test]
 fn default_nettype_22_8() {

@@ -27,6 +27,9 @@ pub const EL0407: DiagCode = DiagCode("EL0407");
 /// 内部エラー: 1 つの特殊化のインスタンスの間で、連続のドライバの書き込み先の形が違う (本体を共有できない。M2
 /// plan.md §4.3)。正しいエラボの結果では起きない。
 pub const EL0408: DiagCode = DiagCode("EL0408");
+/// (警告) `%v` の引数が、ネットの定数でない選択 (`w[i]`)。値だけを読むので、強度は strong と出る (§21.2.1.5。
+/// MIR の `StrengthOf` は定数の選択だけ)。
+pub const EL0409: DiagCode = DiagCode("EL0409");
 // UN0401 は欠番 (`unconnected_drive` の下の未接続の入力ポート。M2-T14a で実装した)。
 // UN0404 は欠番 (代入内の `repeat` イベント制御・ノンブロッキングの代入内イベント制御に予定したが、
 // sema の `UN0210` が先に止めて mirgen には来ないので使わない。M1-T14c-fix)。
@@ -51,8 +54,8 @@ pub const UN0499: DiagCode = DiagCode("UN0499");
 ///
 /// コードを足したら `pub const XX0000: DiagCode = DiagCode("XX0000");` を定義し、ここにも並べる。
 pub const ALL: &[DiagCode] = &[
-    EL0401, EL0402, EL0403, EL0404, EL0405, EL0406, EL0407, EL0408, UN0405, UN0406, UN0407, UN0408,
-    UN0409, UN0499,
+    EL0401, EL0402, EL0403, EL0404, EL0405, EL0406, EL0407, EL0408, EL0409, UN0405, UN0406, UN0407,
+    UN0408, UN0409, UN0499,
 ];
 
 #[cfg(test)]

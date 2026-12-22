@@ -201,7 +201,10 @@ pub(crate) struct DeclAux {
 pub(crate) enum NameCtx {
     /// 値。
     Value,
-    /// 暗黙のネットを作ってよい位置 (ポートの接続、連続代入の左辺。§6.10)。
+    /// 暗黙のネットを作ってよい位置 (ポートの接続、ゲートの端子、連続代入の左辺。§6.10)。連結・複製・選択の中の
+    /// 識別子にも及ぶ。次には及ばない (値として扱う)。
+    /// - 演算子の式と呼び出しの引数 (`.r(!r)`): 暫定で未宣言の誤りにする [要VCS確認 V-71]。
+    /// - 定数でなければならない位置 (複製の回数、部分選択の範囲・幅): ネットを作っても必ず誤りになる。
     ImplicitNet,
     /// システムタスクのスコープ引数 (`$dumpvars(0, tb)`)。解決できない名前はエラボに回す。
     ScopeArg,
@@ -827,28 +830,26 @@ impl Cx<'_> {
         }
     }
 
-    /// 接続の並び (§23.3.2、§23.10.2)。`ports` ならポートの接続 (単純な名前は暗黙のネットになりうる)。
+    /// 接続の並び (§23.3.2、§23.10.2)。`ports` ならポートの接続 ([`NameCtx::ImplicitNet`]。§6.10)。
     fn conns<'t>(&mut self, it: impl Iterator<Item = Connection<'t>>, ports: bool) -> Conns {
         let mut ordered: Vec<Option<ExprId>> = Vec::new();
         let mut named: Vec<NamedConn> = Vec::new();
         // 名前 → 最初の接続の位置 (重複の検査。§23.3.2.2)。
         let mut seen: HashMap<Symbol, Span> = HashMap::new();
         let mut mixed = false;
+        let ctx = if ports {
+            NameCtx::ImplicitNet
+        } else {
+            NameCtx::Value
+        };
         for c in it {
-            let ctx_of = |e: &Option<AExpr<'_>>| {
-                if ports && matches!(e, Some(AExpr::Name(_))) {
-                    NameCtx::ImplicitNet
-                } else {
-                    NameCtx::Value
-                }
-            };
             match c {
                 Connection::Ordered(o) => {
                     if !named.is_empty() {
                         mixed = true;
                     }
                     let e = o.expr();
-                    let id = e.map(|x| self.expr(Some(x), ctx_of(&Some(x))));
+                    let id = e.map(|x| self.expr(Some(x), ctx));
                     ordered.push(id);
                 }
                 Connection::Named(n) => {
@@ -861,7 +862,7 @@ impl Cx<'_> {
                     let Some(t) = n.name() else { continue };
                     let name = self.tok_sym(t);
                     let e = n.expr();
-                    let expr = e.map(|x| self.expr(Some(x), ctx_of(&Some(x))));
+                    let expr = e.map(|x| self.expr(Some(x), ctx));
                     if let Some(&ps) = seen.get(&name) {
                         let s = self.name_str(name);
                         self.diags.emit(
@@ -1655,6 +1656,12 @@ impl Cx<'_> {
     #[inline(never)]
     fn expr_other(&mut self, e: AExpr<'_>, ctx: NameCtx, sub: NameCtx) -> ExprId {
         let span = self.span_of(e.syntax());
+        // 連結・複製・選択の中の文脈: 暗黙のネットの位置はここにも及ぶ (§6.10)。
+        let inner = if ctx == NameCtx::ImplicitNet {
+            ctx
+        } else {
+            sub
+        };
         let kind = match e {
             AExpr::Name(n) => match n.name() {
                 Some(t) => self.name_value(t, ctx),
@@ -1670,7 +1677,12 @@ impl Cx<'_> {
             }
             AExpr::Concat(c) => {
                 let items: Vec<AExpr<'_>> = c.items().collect();
-                ExprKind::Concat(items.into_iter().map(|x| self.expr(Some(x), sub)).collect())
+                ExprKind::Concat(
+                    items
+                        .into_iter()
+                        .map(|x| self.expr(Some(x), inner))
+                        .collect(),
+                )
             }
             AExpr::Replicate(r) => {
                 let count = self.expr(r.count(), sub);
@@ -1678,12 +1690,15 @@ impl Cx<'_> {
                     r.concat().map(|c| c.items().collect()).unwrap_or_default();
                 ExprKind::Repl {
                     count,
-                    items: items.into_iter().map(|x| self.expr(Some(x), sub)).collect(),
+                    items: items
+                        .into_iter()
+                        .map(|x| self.expr(Some(x), inner))
+                        .collect(),
                 }
             }
             AExpr::Index(i) => {
-                let base = self.expr(i.base(), sub);
-                let index = self.expr(i.index(), sub);
+                let base = self.expr(i.base(), inner);
+                let index = self.expr(i.index(), inner);
                 ExprKind::Index { base, index }
             }
             AExpr::PartSelect(p) => {
@@ -1692,8 +1707,12 @@ impl Cx<'_> {
                     Some(TokenKind::Punct(Punct::MinusColon)) => SliceKind::MinusIdx,
                     _ => SliceKind::Fixed,
                 };
-                let base = self.expr(p.base(), sub);
-                let left = self.expr(p.left(), sub);
+                let base = self.expr(p.base(), inner);
+                let left_ctx = match kind {
+                    SliceKind::Fixed => sub,
+                    SliceKind::PlusIdx | SliceKind::MinusIdx => inner,
+                };
+                let left = self.expr(p.left(), left_ctx);
                 let right = self.expr(p.right(), sub);
                 ExprKind::Slice {
                     base,

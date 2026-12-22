@@ -472,7 +472,8 @@ pub struct Sink<'a> {
 /// [`build`] の結果。
 #[derive(Debug, Default)]
 pub struct Built {
-    /// ネットの表 ([`build`] の時点ではゲートと網は空)。
+    /// ネットの表。[`build`] は単位・メンバ・枠・タップまでを作り、ゲート (`gates::build`) とスイッチの網
+    /// (`switches.rs`) は後の段階が同じ表に書き足す。
     pub table: NetTable,
     /// ドライバ (`DriverTable::drivers` の添字) → 枠。
     pub slot_of: HashMap<u32, DrvSlotId>,

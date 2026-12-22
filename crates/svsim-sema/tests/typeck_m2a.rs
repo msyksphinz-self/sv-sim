@@ -246,6 +246,16 @@ fn constant_function_in_static_delay() {
         vec!["UN0222"]
     );
     assert_eq!(body_codes(&format!("{g} wire #(g(1)) w;")), vec!["UN0222"]);
+    // 評価の打ち切りは「定数でない」とは別の誤り: 終わらない関数は SM0110、終わらない再帰は SM0109。
+    let h =
+        "function integer h(input integer n); begin h = 0; while (1) h = h + 1; end endfunction";
+    assert_eq!(body_codes(&format!("{h} wire #(h(1)) w;")), vec!["SM0110"]);
+    assert_eq!(
+        body_codes(&format!("{h} wire a, b; and #(1, h(1)) (a, b, b);")),
+        vec!["SM0110"]
+    );
+    let k = "function automatic integer k(input integer n); k = k(n + 1); endfunction";
+    assert_eq!(body_codes(&format!("{k} wire #(k(1)) w;")), vec!["SM0109"]);
 }
 
 /// 遅延の値の個数 (A.3.1: n 入力・n 出力・tranif は delay2、bufif・MOS・cmos は delay3。

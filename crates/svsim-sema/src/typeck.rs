@@ -2346,6 +2346,16 @@ impl<'a> TyCx<'a> {
             self.error(codes::SM0104, ssp, what);
             return self.err_node(LOGIC1, ssp);
         };
+        // §11.5.1: スカラの選択は誤り。型の無いパラメータ (`parameter P = 1'b1;`) は値の幅の範囲を持つ
+        // (§6.20.2) ので除く。
+        if dt.is_scalar_bit() && !matches!(self.texprs[node].kind, TExprKind::Const(_)) {
+            self.error(
+                codes::SM0104,
+                ssp,
+                "a bit-select or part-select of a scalar is not allowed (§11.5.1)",
+            );
+            return self.err_node(LOGIC1, ssp);
+        }
         let bf = fs(dt.vtype);
         let clamp = |x: i128| x.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
         match &m.exprs[s].kind {
@@ -3088,22 +3098,39 @@ pub fn check_stmt_tree(cx: &mut TyCx<'_>, root: StmtId) {
 
 /// 静的な遅延 (ゲート・ネット。§28.16、§6.7): 各値を自己決定で型付けし、定数でなければ `UN0222`
 /// (M2 の制限。plan.md §4.11: 遅延は静的な表に持つ)。実行時に評価しない位置なので、定数関数の呼び出し
-/// (§13.4.3) も定数とみなす (値はエラボが評価する)。
+/// (§13.4.3) も定数とみなす (値はエラボが評価する)。評価を打ち切ったとき (終わらない定数関数など) は、「定数でない」では
+/// なく打ち切りの誤り (`SM0110`・`SM0109`) を、遅延の式と打ち切った位置を示して出す。
 fn check_static_delay(cx: &mut TyCx<'_>, d: &HirDelay, what: &str) {
     for v in d.values() {
         let id = typeck_expr(cx, v, Ctx::SelfDetermined);
-        if cx.probe_const(id) == Probe::NotConst {
-            let sp = cx.espan(v);
-            cx.error(
-                codes::UN0222,
-                sp,
-                format!(
-                    "unsupported: {what} that is not a constant expression (§28.16; planned for a \
-                     later milestone)"
-                ),
-            );
-            return;
-        }
+        let sp = cx.espan(v);
+        let (code, at, why) = match eval_const(cx, id) {
+            Ok(_) | Err(ConstError::Diagnosed) => continue,
+            Err(ConstError::FuelExhausted(at)) => (
+                codes::SM0110,
+                at,
+                "did not finish (fuel exhausted; a constant function may never return)",
+            ),
+            Err(ConstError::DepthExceeded(at)) => (codes::SM0109, at, "is nested too deeply"),
+            Err(ConstError::NotConstant(_) | ConstError::Unsupported(..)) => {
+                cx.error(
+                    codes::UN0222,
+                    sp,
+                    format!(
+                        "unsupported: {what} that is not a constant expression (§28.16; planned \
+                         for a later milestone)"
+                    ),
+                );
+                return;
+            }
+        };
+        cx.diags.emit(
+            Diagnostic::error(format!("the constant evaluation of {what} {why} (§13.4.3)"))
+                .with_code(code)
+                .with_label(Label::primary(sp, ""))
+                .with_label(Label::secondary(at, "evaluation stopped here")),
+        );
+        return;
     }
 }
 

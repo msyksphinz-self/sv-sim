@@ -936,3 +936,22 @@ fn inout_port_default_is_rejected() {
         &["SM0035"],
     );
 }
+
+/// §6.10: 連結の中の未宣言の名前も暗黙のネットになり、インスタンスとゲートの間をつなぐ。
+#[test]
+fn implicit_nets_in_concatenations() {
+    let l = run(r#"
+module inv(input a, output y); assign y = ~a; endmodule
+module top;
+  reg [1:0] a; wire y;
+  assign {n1, n2} = a;
+  inv i1({n1}, {n3});
+  and g(y, n3, {n2});
+  initial begin
+    a = 2'b01; #1 $display("%b %b", y, n3);
+    a = 2'b11; #1 $display("%b %b", y, n3);
+  end
+endmodule
+"#);
+    assert_eq!(l, ["1 1", "0 0"]);
+}

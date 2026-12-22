@@ -31,8 +31,8 @@
 use svsim_mir::fmt::{FmtArg, FmtConv, FmtItem, FormatSpec, unescape};
 use svsim_mir::{
     ArgDir, CallTarget, FuncId, FuncKind, Inst, LocalSigId, ParamDir, Place, ScopeRef, SigPlace,
-    SigRef, Support, SysArg, SysArgRange, SysArgSlot, SysFuncId, SysTaskId, TaskExec, Terminator,
-    VType,
+    SigRef, SignalKind, Support, SysArg, SysArgRange, SysArgSlot, SysFuncId, SysTaskId, TaskExec,
+    Terminator, VType,
 };
 use svsim_sema::hir::{Callee, DeclKind, ExprId, ExprKind, StmtId};
 use svsim_sema::typeck::{TCallee, TExprId, TExprKind};
@@ -408,19 +408,38 @@ fn is_strength_arg(spec: &FormatSpec, k: usize) -> bool {
     })
 }
 
+/// 局所番号 `slot` の信号がネットか (信号の種類は特殊化の全インスタンスで同じ)。
+fn is_net_slot(lw: &Lw<'_, '_>, slot: LocalSigId) -> bool {
+    let mut insts = lw.d.insts.iter_enumerated();
+    insts
+        .find(|(_, i)| i.spec == lw.spec)
+        .is_some_and(|(id, _)| lw.d.signals[lw.d.slot(id, slot).sig].kind == SignalKind::Net)
+}
+
 /// `%v` の引数 `r` が信号 (の定数の選択) なら、強度付きで読む場所 (M2 plan.md §3.7、R-3)。それ以外の式は `None` で、
-/// 4 値の値を渡す (strong とみなす)。
+/// 4 値の値を渡す (strong とみなす)。ネットの定数でない選択 (`w[i]`) もこの扱いになるので、警告 `EL0409` を出す。
 fn strength_place(lw: &mut Lw<'_, '_>, src: Src<'_>, r: TExprId) -> Option<SigPlace> {
     let mut e = r;
     while let TExprKind::Select { base, .. } = &src.typed.texprs[e].kind {
         e = *base;
     }
-    if !matches!(
-        src.typed.texprs[e].kind,
-        TExprKind::Signal(_) | TExprKind::Hier(_)
-    ) || !ty_of(src, r).is_int()
-        || crate::slots::has_dynamic_select(src.typed, r)
-    {
+    let net = match &src.typed.texprs[e].kind {
+        TExprKind::Signal(d) => matches!(src.m.decls[*d].kind, DeclKind::Net(_)),
+        TExprKind::Hier(h) => src.hier_slot(*h).is_some_and(|s| is_net_slot(lw, s)),
+        _ => return None,
+    };
+    if !ty_of(src, r).is_int() {
+        return None;
+    }
+    if crate::slots::has_dynamic_select(src.typed, r) {
+        if net {
+            lw.warn(
+                codes::EL0409,
+                src.typed.texprs[r].span,
+                "`%v` of a net select whose index is not a constant shows the value with `strong` \
+                 strength, not the actual strength of the net (§21.2.1.5)",
+            );
+        }
         return None;
     }
     match lvalue(lw, src, r).single() {

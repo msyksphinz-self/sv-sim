@@ -294,13 +294,8 @@ impl Cx<'_> {
         for na in ca.assigns() {
             let span = na.syntax().span().unwrap_or(h);
             self.here = span;
-            let l = na.lhs();
-            let ctx = if matches!(l, Some(AExpr::Name(_))) {
-                NameCtx::ImplicitNet
-            } else {
-                NameCtx::Value
-            };
-            let lhs = self.expr(l, ctx);
+            // §6.10: 左辺の未宣言の識別子 (連結の中も) は暗黙のネット。
+            let lhs = self.expr(na.lhs(), NameCtx::ImplicitNet);
             let rhs = self.expr(na.rhs(), NameCtx::Value);
             self.check_lvalue(lhs, false);
             self.m.cont_assigns.push(ContAssign {
@@ -371,15 +366,8 @@ impl Cx<'_> {
             let terms: Vec<Option<AExpr<'_>>> = inst.terminals().collect();
             let terminals: Vec<ExprId> = terms
                 .into_iter()
-                .map(|t| {
-                    // §6.10: 端子の未宣言の単純な識別子は暗黙のネット (m-8)。
-                    let ctx = if matches!(t, Some(AExpr::Name(_))) {
-                        NameCtx::ImplicitNet
-                    } else {
-                        NameCtx::Value
-                    };
-                    self.expr(t, ctx)
-                })
+                // §6.10: 端子の未宣言の識別子 (連結・選択の中も) は暗黙のネット (m-8)。
+                .map(|t| self.expr(t, NameCtx::ImplicitNet))
                 .collect();
             let n = terminals.len();
             if n < min || max.is_some_and(|x| n > x) {

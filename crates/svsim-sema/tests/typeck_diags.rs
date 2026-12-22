@@ -55,6 +55,50 @@ fn decl_too_wide() {
     assert_eq!(codes("reg [16777216:0] a;", ""), vec!["SM0106"]);
 }
 
+/// §11.5.1: スカラのビット選択・部分選択は誤り (読みも書きも。配列の要素がスカラのときも)。実数 (§6.12) も同じ。
+/// 範囲 `[0:0]` のベクタ、`integer`・`time`、型の無いパラメータ (§6.20.2) は選択できる。
+#[test]
+fn scalar_select_11_5_1() {
+    let d = "reg s, t; reg sa [1:0]; reg [0:0] v; integer i; time tm; real x; real xa [1:0]; \
+             parameter P = 1'b1; wire w;";
+    for bad in [
+        "t = s[0];",
+        "t = s[0:0];",
+        "t = s[0+:1];",
+        "t = s[0-:1];",
+        "t = s[i];",
+        "t = w[0];",
+        "s[0] = t;",
+        "s[0:0] = t;",
+        "s[i] <= t;",
+        "t = sa[0][0];",
+        "sa[1][0+:1] = t;",
+        "t = x[0];",
+        "t = x[1:0];",
+        "x[0] = t;",
+        "t = xa[0][1];",
+        "xa[0][1] = t;",
+    ] {
+        assert_eq!(codes(d, bad), vec!["SM0104"], "{bad}");
+    }
+    for ok in [
+        "t = v[0];",
+        "v[0:0] = t;",
+        "t = sa[1];",
+        "t = i[3];",
+        "t = tm[63];",
+        "t = P[0];",
+        "x = xa[1];",
+    ] {
+        assert!(codes(d, ok).is_empty(), "{ok}");
+    }
+    // 宣言が誤りなら、選択の誤りは重ねない。
+    assert_eq!(
+        codes("reg [16777216:0] a; reg b;", "b = a[0];"),
+        vec!["SM0106"]
+    );
+}
+
 /// 最左が x/z のサイズなしリテラルは文脈の幅まで x/z で広がる (§5.7.1)。
 #[test]
 fn unsized_xz_extends() {
